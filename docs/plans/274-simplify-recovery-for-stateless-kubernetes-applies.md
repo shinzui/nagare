@@ -15,6 +15,11 @@ provenance:
       at: 2026-11-21T05:58:44Z
       mode: "update"
       note: "Applied the parent review to D2 with whole-review eligibility, mixed-scope verification and two-client acceptance."
+    - model: "claude-opus-5-5"
+      harness: "claude-code"
+      at: 2026-11-27T20:59:34Z
+      mode: "update"
+      note: "Recorded D2a's readiness fix as delivered by 95453e9d, dropped the lighter convergence proof and parked D2b behind an observed trigger."
   reviews:
     - model: "gpt-6.2-astra"
       harness: "codex-cli"
@@ -25,29 +30,35 @@ provenance:
 
 # Simplify recovery for stateless Kubernetes applies
 
-**Status (2026-11-21):** this plan changes Nagare's recovery behaviour, so it left
+**Status (2026-11-27):** D2a's readiness fix landed as commit `95453e9d` and shipped in v0.30.0.
+The lighter convergence proof is dropped. D2b is parked until its trigger below is observed. This plan
+changes Nagare's recovery behaviour, so it left
 [MasterPlan 37](../masterplans/37-make-releases-routine-by-deleting-what-nagare-does-not-need.md) when the operator
-limited that plan to release engineering. It has no master plan yet.
+limited that plan to release engineering. It has no master plan.
 
 ## Purpose / Big Picture
 
-A slow Deployment rollout should be able to become Ready and finish the original review. Later, an
-engineer whose ordinary stateless apply stops should be able to plan again while a colleague applies an
-unrelated change in the same context. This plan has two releases of observation between the readiness fix
-(D2a) and the change to the transaction contract (D2b).
+A slow Deployment rollout should be able to become Ready and finish the original review; since v0.30.0
+it does. Later, an engineer whose ordinary stateless apply stops should be able to plan again while a
+colleague applies an unrelated change in the same context. That change to the transaction contract (D2b)
+waits for evidence that the block still happens.
 
 
 ## Progress
 
-- [ ] D2a. A slow owned Deployment update finishes on readiness without a second write. A healthy
-  unchanged stateless scope can recover convergence without one journal operation per member. A strict or
-  mixed scope still requires its evidence.
-- [ ] Release gate. Record two real releases running D2a, with their revisions, stateless rollout
-  outcomes, and successful seeded-row rehearsal records. Record the disposition of the stateless findings
-  before starting D2b.
-- [ ] D2b. Two independent store clients demonstrate interruption, unrelated apply and safe replan. The
-  review-level audit, concurrent-writer cases, lifecycle facts, existing transaction recovery and
-  strict-path tests pass.
+- [x] D2a. A slow owned Deployment update finishes on readiness without a second write (2026-11-26,
+  `95453e9d`, released in v0.30.0). Evidence:
+  [InventoryReadinessAwaitSpec.hs](../../cli/nagarectl/test/InventoryReadinessAwaitSpec.hs) covers the
+  reviewed digest live on the reviewed object awaiting readiness, another writer's digest staying
+  unresolved, the rollout wait having no fixed timeout, and resume converging behind a dependent
+  Deployment with each operation written once.
+- Dropped (2026-11-27): a lighter convergence proof for a healthy unchanged stateless scope. See the
+  Decision Log.
+- [ ] D2b, parked. Start only when the trigger in the Decision Log is observed, two real releases have
+  run D2a with their stateless rollout outcomes and rehearsal records, and the stateless findings have a
+  recorded disposition. Acceptance: two independent store clients demonstrate interruption, unrelated
+  apply and safe replan; the review-level audit, concurrent-writer cases, lifecycle facts, existing
+  transaction recovery and strict-path tests pass.
 
 
 ## Surprises & Discoveries
@@ -56,6 +67,11 @@ The Kubernetes adapter maps a matching Ready, NotReady or Failed object to the s
 `ObservedPresent`. The executor's `continueReadiness` also returns `StoppedAmbiguous` when the waiting
 operation is an update. Removing the adapter's Knative check alone would leave the original symptom in the
 driver.
+
+2026-11-26: the v0.29.0 upgrade stopped this way while the lifecycle worker read a large journal. The fix
+(`95453e9d`) was made outside this plan and changed both places: the adapter classes a Deployment update
+like a Knative one, and the driver's `awaitReadiness` waits through the executor's registered readiness
+await and completes only on the adapter's proof.
 
 
 ## Decision Log
@@ -68,10 +84,25 @@ data fences and one meaning for a completed review.
 Change the evidence that can advance it for an eligible scope. The lifecycle producer compares the
 previous converged revision with the new one to identify a deployment or rollback.
 
+2026-11-27. Record D2a's readiness fix as delivered by `95453e9d`. The waiting outcome for an expired
+time budget no longer applies: a Deployment's wait is `kubectl rollout status` with no timeout, which
+ends on rollout completion or the Deployment's progress deadline.
+
+2026-11-27. Drop the lighter convergence proof, the `VerifyResource` narrowing in
+[Changes.hs](../../cli/nagarectl/src/Nagare/Inventory/Plan/Changes.hs). A `VerifyResource` on a
+healthy member completes and on a failed member correctly refuses, so the saving is a few journal entries
+per review. The cost is a change to a data-guarding planner path, with mixed-scope, artifact and
+transition tests and a mutation check.
+
+2026-11-27. Park D2b. Its trigger is an engineer blocked by another engineer's stopped stateless apply on
+the same context, seen after v0.30.0's readiness fix and
+[EP-287](287-recover-from-a-failed-deploy-hook-by-deploying-again.md)'s redeploy recovery for failed
+deploy hooks, the two stops seen so far. Without that trigger the redesign removes no observed pain.
+
 
 ## Outcomes & Retrospective
 
-Implementation and the two release observations are pending.
+Not complete. D2a's readiness fix shipped in v0.30.0, the lighter proof is dropped and D2b is parked.
 
 
 ## Context and Orientation
@@ -105,40 +136,23 @@ transition in [ADR 6](../adr/0006-version-platform-state-across-cli-payload-cont
 
 ## Plan of Work
 
-### D2a. Recover the landed update and verify only what needs proof
+### D2a. Recover the landed update (delivered)
 
-Start with the v0.24.1 shape in
-[InventoryKubernetesRecoverySpec.hs](../../cli/nagarectl/test/InventoryKubernetesRecoverySpec.hs). Prepare
-a Deployment update, return a timeout after its write lands, observe the reviewed UID, owner and new
-digest while NotReady, then make it Ready. In
-[Kubernetes.hs](../../cli/nagarectl/src/Nagare/Inventory/Adapters/Kubernetes.hs) recognize only the
-eligible update after the existing exact-object and digest checks. In
-[Driver.hs](../../cli/nagarectl/src/Nagare/Inventory/Execute/Driver.hs) and
-[Recovery.hs](../../cli/nagarectl/src/Nagare/Inventory/Execute/Recovery.hs) handle the bounded wait and
-subsequent resume. Exercise the public apply/resume path. Expect one mutation, a distinct waiting outcome
-if the time budget expires, and completion when Ready. A changed UID, owner or another writer's digest
-must still refuse. Dependents wait until their prerequisite is Ready.
-
-In [Changes.hs](../../cli/nagarectl/src/Nagare/Inventory/Plan/Changes.hs) narrow the branch that emits
-`VerifyResource` for every unchanged member of an unconverged scope. Consider a scope for lighter proof
-only if all its managed members meet the stateless kind and policy boundary below, and all required
-operations and health checks are accounted for. Use the existing review validations and fresh admission
-observation for members removed from the operation list. Supply fresh positive health evidence for
-readiness-bearing kinds. A matching digest on a failed or unready Deployment cannot advance convergence.
-Keep missing or foreign objects, failed observations and drift visible. Preserve bootstrap validations and
-required-topic verification.
-
-Use the result for that selected scope in `reverifiedScopes` and conditional claim release. Keep the
-strict proof for a scope containing a durable or otherwise excluded resource.
-[Transition.hs](../../cli/nagarectl/src/Nagare/Platform/Transition.hs) and the release harness must still
-refuse to commit an unproved moved scope. Keep artifact verification from commit `4fe9b48b` wherever the
-artifact executor can still receive `VerifyResource`. Test a stopped mixed scope containing an artifact
-and an ineligible Kubernetes member, an all-eligible scope and a second untouched scope. Only a freshly
-proved selected scope advances; the resulting replan has no redundant operations.
+Commit `95453e9d` delivered this. In
+[Kubernetes.hs](../../cli/nagarectl/src/Nagare/Inventory/Adapters/Kubernetes.hs) a Deployment update
+whose reviewed digest is live on the reviewed object, with the reviewed owner, recovers as
+`RecoveryAwaitingReadiness`; any other digest stays unresolved. In
+[Driver.hs](../../cli/nagarectl/src/Nagare/Inventory/Execute/Driver.hs) `awaitReadiness` calls the
+executor's readiness await, registered by `kubernetesReadinessAwait` in
+[KubernetesApplication.hs](../../cli/nagarectl/src/Nagare/Inventory/Adapters/KubernetesApplication.hs),
+and completes the operation only on the adapter's proof. The readiness wait in
+[KubernetesRuntime.hs](../../cli/nagarectl/src/Nagare/Inventory/Adapters/KubernetesRuntime.hs) has no
+fixed timeout.
 
 ### Release observation and ledger decision
 
-Identify the two D2a release records and the actual stateless operations observed. A CLI-only release with
+v0.30.0 is the first release running D2a. Identify the two D2a release records and the actual stateless
+operations observed. A CLI-only release with
 zero operations provides no rollout evidence. Confirm the rehearsal's seeded and read-back values match.
 Retain the specific slow-update regression even when both releases were uneventful. Consult
 [the findings ledger](../audits/mp23-findings.md), especially F37, F56, F64, F73 and F130. F73 already
@@ -186,7 +200,7 @@ fact once and the consumer can resume from its checkpoint. If release facts cann
 for a class of review, keep that class strict. Preserve supported old transactions and older-reader
 refusal for any new persisted representation. Remove stateless-only stop states, replay rules and tests
 after demonstrating these exits. Retain shared constructors and recovery evidence required by strict
-callers. Report actual source and test deltas against the master plan's estimates.
+callers. Report the actual source and test deltas.
 
 
 ## Concrete Steps
@@ -195,7 +209,7 @@ From the repository root use the existing development shell and test suites. The
 the adapter cases during development. Run the full relevant suites for each accepted milestone.
 
 ```bash
-nix develop -c cabal test nagarectl-test --project-dir=cli/nagarectl --test-options='-p recovery' --test-show-details=direct
+nix develop -c cabal test nagarectl-test --project-dir=cli/nagarectl --test-options='-p readiness' --test-show-details=direct
 nix develop -c cabal test nagarectl-test --project-dir=cli/nagarectl --test-show-details=direct
 nix develop -c cabal test nagare-harness-test --project-dir=cli/nagare-harness --test-show-details=direct
 ```
@@ -209,9 +223,8 @@ under the repository's [release runbook](../runbooks/releases.md).
 
 ## Validation and Acceptance
 
-For D2a, demonstrate the slow Deployment, foreign-write refusal, mixed scope and healthy all-stateless
-replan through the normal planner and executor. The release transition must refuse a failed workload even
-when its stamp matches. Record the release tags and results separately from suite success.
+D2a's acceptance is the readiness-await suite named in Progress. Record the release tags and their
+stateless rollout outcomes separately from suite success.
 
 For D2b use two deployers on the same test context, with unrelated declared applications A and B. Save and
 apply A's review, interrupt it after the first conditional write, and then have B plan against the
@@ -249,6 +262,6 @@ from stores created by the previous supported release before removing a decoder 
 ## Interfaces and Dependencies
 
 D2a has no implementation dependency on D1 or D3. Its release observations may use the existing pipeline
-or the revised one. D2b starts only after both D2a releases and the ledger decision. D1 owns
+or the revised one. D2b starts only after its trigger, both D2a releases and the ledger decision. D1 owns
 installed-content identity, D3 owns the rehearsal and public release record, and this plan owns the
 convergence result they consume. D5 may archive the findings ledger after this plan records its decision.
