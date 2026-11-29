@@ -131,7 +131,7 @@ Ordered by payoff per effort.
   on one screen.
   Done 2026-10-20: "Prepare a candidate" lists `release.json` and `docs/releases/vX.Y.Z.md` (and
   its `CHANGELOG.md` link); the skill is 34 lines; the runbook's Validation rule is one sentence.
-- [ ] M2. The notes are not a gate input. One file per release, `docs/releases/vX.Y.Z.md`, is
+- [x] M2. The notes are not a gate input. One file per release, `docs/releases/vX.Y.Z.md`, is
   the notes and the changelog entry; `docs/releases/` and `CHANGELOG.md` leave the carry-forward
   read set; `check-release.sh` reads the notes file alone. Pass: a notes-only commit after the
   bump lands with its ancestor's record (no gate), and `just release-candidate X.Y.Z --revision
@@ -142,7 +142,8 @@ Ordered by payoff per effort.
   A scratch commit on `b9600557` editing `docs/releases/v0.9.0.md` and `CHANGELOG.md` (not
   landed) was landable without a gate: "carried forward from b9600557…: 2 changed paths, all
   inert documentation". The `--revision` half is observed on the next release.
-- [ ] M3. `release.json` is the only place the version is written. The six Cabal `version:`
+  Observed: v0.11.0's candidate and tag are the notes-only commit `5ccf0026` after its bump.
+- [x] M3. `release.json` is the only place the version is written. The six Cabal `version:`
   fields stay constant, `Nagare.Version` reports the version read from `release.json` at build
   time, the `PlatformSpec.hs` fixture reads it, the Nix package names take it from
   `release.json`, and `check-release.sh` drops the Cabal-equality rule. Pass: the prepare
@@ -153,6 +154,9 @@ Ordered by payoff per effort.
   and reported 0.9.1; `nix build .#nagarectl` built `nagarectl-0.9.0` reporting 0.9.0. Its own
   fast gate built from scratch once for the new package ids (`nagarectl-build` 555 s); the next
   commit in that slot built in 4.0 s. The bump's timing is observed on the next release.
+  Observed: the released Cabal packages are still `0.0.0` at v0.31.0's prepare commit, and every
+  prepare commit since touches only `release.json`, the notes and the `CHANGELOG.md` link (for
+  example `bc535f81`, v0.30.0).
 - [ ] M4. A release never blocks the operator. `release-candidate.sh` fetches again before it
   creates the evidence commit, so a land during the run does not fail it; the run touches no
   checkout but its own worktrees; the operator repository receives commits by explicit path
@@ -162,7 +166,7 @@ Ordered by payoff per effort.
   run from the run's worktrees; the rehearsal record goes to the run directory
   (`NAGARE_RELEASE_REHEARSAL_RECORD`); `git fetch` precedes the evidence worktree. The pass is
   observed on the next release.
-- [ ] M5. The intranet step is part of the candidate run and the tag requires it (finishes
+- [x] M5. The intranet step is part of the candidate run and the tag requires it (finishes
   EP-201). `scripts/release-intranet.sh VERSION` pins the operator repository to the candidate
   revision, runs the transition until a plan has no operations, commits it, checks an exact
   platform status, a converged inventory and a 302 from the protected URL, and writes
@@ -176,6 +180,10 @@ Ordered by payoff per effort.
   a missing or foreign record. The read-only checks ran against the real intranet through the
   operator shell from an empty environment on 2026-10-20 and passed on v0.9.0 (`exact`, 58 of 58
   scopes converged, protected-hello 302 to `/login`). The pass is observed on the next release.
+  Observed on every release since: each run directory from v0.24.1 to v0.30.0 under
+  `~/.local/state/nagare/releases/` holds `intranet.json` (v0.30.0's checked at 18:13:41Z, eleven
+  seconds before the tag), and `mori://tan/tan-ng-labs` has exactly two pin commits per release,
+  the candidate upgrade and the published-tag pin (`2067af1` and `3fe160c` for v0.30.0).
 
 ## Decision Log
 
