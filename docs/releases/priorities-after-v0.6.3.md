@@ -1,5 +1,7 @@
 # Priorities after v0.6.3
 
+Superseded on 2026-11-29 by [priorities](priorities.md); kept for its history.
+
 Dated 2026-10-14. The [production readiness checklist](production-readiness-checklist.md) is
 complete and the intranet runs v0.6.3. This file ranks the unfinished work by what it moves toward
 the operator's requirement: developers deploy and log in, and the operator changes and upgrades

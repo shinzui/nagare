@@ -1,5 +1,7 @@
 # Near-complete plans
 
+Superseded on 2026-11-29 by [priorities](priorities.md); kept for its history.
+
 Dated 2026-11-10. This is the working list for closing the MasterPlans that are nearly done, in the
 order to take them. It was built by checking every open box against the repository's plans, audits
 and release evidence. No live cluster was queried. `mina master-plan remaining --all` shows what is

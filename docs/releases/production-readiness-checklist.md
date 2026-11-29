@@ -31,7 +31,7 @@ drill log. Nothing is ticked on an estimate.
   every accepted scope converged, protected-hello redirects to login); the operator's last recorded
   sign-in is on v0.19.2 (2026-11-12).
 
-What comes after this list is ranked in [priorities after v0.6.3](priorities-after-v0.6.3.md).
+What comes after this list is ranked in [priorities](priorities.md).
 
 ## 1. The ledger is reliable day to day (MP-23)
 
