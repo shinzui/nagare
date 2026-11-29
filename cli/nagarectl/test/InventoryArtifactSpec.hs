@@ -490,6 +490,36 @@ inventoryArtifactTests =
           prepared <- adapterPrepare adapter publishOperation >>= expectRight
           adapterPreflight adapter publishOperation prepared >>= expectRight
           adapterExecute adapter publishOperation prepared >>= (@?= AdapterEffectCompleted)
+    , testCase "EP-272: artifact observation runs at most eight transports at once, in order" $
+        withSystemTempDirectory "nagare-artifact-width" $ \temporary -> do
+          let executable = temporary </> "artifact-transport"
+              resources = [mintResourceId scope (logicalKey ("image-" <> Text.pack (show n))) (name "gce-image") | n <- [1 .. 24 :: Int]]
+              selected = Map.fromList [(resource, ArtifactExecutionSpec GceImageArtifact (resourceIdText resource) expectedDigest expectedDigest False Nothing) | resource <- resources]
+              failing = resources !! 9
+          writeFile executable . unlines $
+            [ "#!/bin/sh"
+            , "set -eu"
+            , "request=$(cat)"
+            , "resource=$(printf '%s' \"$request\" | jq -er .resource)"
+            , "test \"$resource\" != \"${FAIL_RESOURCE:-}\" || { echo \"refused $resource\" >&2; exit 1; }"
+            , "slot=" <> temporary </> "inflight/$$"
+            , "mkdir -p " <> temporary </> "inflight"
+            , "touch \"$slot\""
+            , "ls " <> temporary </> "inflight | wc -l >>" <> temporary </> "peaks"
+            , "sleep 0.2"
+            , "rm -f \"$slot\""
+            , "jq -nc --arg digest \"$(printf '%s' \"$request\" | jq -er .expectedDigest)\" '{tag:\"TransportMissing\",contents:$digest}'"
+            ]
+          setFileMode executable 0o700
+          observed <- artifactObserveResources (mkArtifactRuntimeOps (ArtifactRuntimeConfig executable [] selected)) resources >>= expectRight
+          Map.keys (observationMap observed) @?= Set.toList (Set.fromList resources)
+          forM_ resources $ \resource -> Map.lookup resource (observationMap observed) @?= Just (ConfirmedAbsent expectedDigest)
+          peaks <- map (read :: String -> Int) . lines <$> readFile (temporary </> "peaks")
+          assertBool ("peak in flight " <> show (maximum peaks)) (maximum peaks <= 8 && maximum peaks >= 2)
+          refused <- artifactObserveResources (mkArtifactRuntimeOps (ArtifactRuntimeConfig executable [("FAIL_RESOURCE", Text.unpack (resourceIdText failing))] selected)) resources
+          case refused of
+            Left err -> assertBool (Text.unpack err) (("refused " <> resourceIdText failing) `Text.isInfixOf` err)
+            Right _ -> assertFailure "a failing member was observed"
     , testCase "EP-237: a transport refusal is a known no-effect failure, whatever the message" $
         withStatefulTransport ["echo 'release image is not in the cache' >&2", "exit 3"] $ \adapter _ -> do
           prepared <- adapterPrepare adapter publishOperation >>= expectRight

@@ -11,7 +11,9 @@ module Nagare.Inventory.Adapters.ArtifactRuntime
   )
 where
 
-import Control.Exception (IOException, try)
+import Control.Concurrent.Async (mapConcurrently)
+import Control.Concurrent.QSem (newQSem, signalQSem, waitQSem)
+import Control.Exception (IOException, bracket_, try)
 import Data.Aeson
 import Data.ByteString qualified as BS
 import Data.Map.Strict (Map)
@@ -80,9 +82,18 @@ observeKubeconfigProjectionAt destination spec
               Left "current-root kubeconfig differs from the accepted content digest"
           | otherwise -> ObservedPresent <$> mkPhysicalIdentity ("kubeconfig://" <> T.pack destination)
 
+-- | At most this many artifact transports observe at once (EP-272), as
+-- 'Nagare.Inventory.Store.readImmutableObjectsEach' bounds its reads (EP-218).
+artifactObserveWidth :: Int
+artifactObserveWidth = 8
+
+-- | Observe every resource, at most 'artifactObserveWidth' at a time. The
+-- results keep input order, so the first failure reported is the first in
+-- input order, as it was when the observations ran one after another.
 observeResources :: ArtifactRuntimeConfig -> [ResourceId] -> IO (Either Text ObservationSet)
 observeResources config resources = do
-  observations <- traverse observe resources
+  width <- newQSem artifactObserveWidth
+  observations <- mapConcurrently (bracket_ (waitQSem width) (signalQSem width) . observe) resources
   pure (sequence observations >>= observationSet)
   where
     observe resource = case Map.lookup resource (runtimeArtifactSpecs config) of
