@@ -1,6 +1,7 @@
 # Bundle Update Log
 
 ## 2026-11-29
+* **Update**: Link [IR-52](enable-lifecycle-events-through-the-standard-cloud-rollout.md) to ExecPlan 279 (docs/plans/279-enable-lifecycle-events-on-an-existing-cloud-context-through-the-standard-reviewed-rollout.md) and move it to in-progress: v0.28.0 shipped the worker's own-transport listing, early probe listener, feed prefix fix and En tenant rendering; the admin API feed binding, the offline proofs and the native IAM matrix remain.
 * **Update**: Withdraw [IR-37](profile-the-complete-image-publication-and-site-deployment-path.md) with ExecPlan 219, never implemented: its tracing shipped through ExecPlan 224 and the publication path's profiling through ExecPlan 222.
 
 ## 2026-11-26

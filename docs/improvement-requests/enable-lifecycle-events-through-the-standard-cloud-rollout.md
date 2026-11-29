@@ -7,7 +7,8 @@ generated:
   by: process:codex
   at: "2026-11-23T05:07:33Z"
 requestId: IR-52
-status: proposed
+status: in-progress
+targetPlan: docs/plans/279-enable-lifecycle-events-on-an-existing-cloud-context-through-the-standard-reviewed-rollout.md
 origin: mori://tan/tan-ng-labs/plans/24-show-nagare-change-events-in-the-portal-admin
 originPlan: mori://tan/tan-ng-labs/plans/24-show-nagare-change-events-in-the-portal-admin
 acceptanceCriteria:

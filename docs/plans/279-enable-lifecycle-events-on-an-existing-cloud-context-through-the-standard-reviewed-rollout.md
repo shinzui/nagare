@@ -54,19 +54,33 @@ Four defects stand between today and that outcome. Each one is a deliverable bel
 
 ## Progress
 
-- [ ] M1 (AC-1): a lifecycle opt-in review of a context that declares En tenants saves, applies
+- [x] M1 (AC-1): a lifecycle opt-in review of a context that declares En tenants saves, applies
   and leaves every field but the lifecycle settings byte-identical; an unknown key is still
   refused.
+  Shipped in v0.28.0 (`eda5bbe8`): `nagarectl init` renders the declared En tenants, so a
+  re-rendered context keeps them ("init renders the declared En tenants, so a re-rendered context
+  keeps them" in `cli/nagarectl/test/Nagare/Test/Init.hs`).
 - [ ] M2 (AC-2, offline): the Pulumi worker grants and the worker's runtime use the same feed
   prefix for bare and nested inventory roots. The admin API reader gets object reads on the
   feed's head, segments and indexes only. The worker's GCS requests carry no billing project.
+  Partly shipped in v0.28.0 (`eda5bbe8`): a bare `inventory` root maps to `lifecycle/v1` in the
+  worker's grants (`infra/pulumi/test/lifecycleWorkerResources.test.ts`). Open: the admin API
+  reader's feed binding, which `NagareLifecycleWorker` does not declare yet, and a test that the
+  worker's requests carry no billing project.
 - [ ] M3 (AC-3, offline): the worker opens the inventory through its own read-only transport,
   which lists and batch-reads. Its probes answer from process start, and readiness waits for
   activation. Activation plus the first receipt cycle read the journal once and each converged
   review and schedule revision at most once, on a fixture with at least 12,478 journal entries
   and several historical backup schedules.
+  Partly shipped in v0.28.0: the worker lists and reads the journal through its own transport,
+  and its probe listener starts before activation (`eda5bbe8`); schedule history reads each
+  converged review once and keeps only its desired revisions (`eda5bbe8`, `1df506bc`); backup
+  archives stream to scratch instead of memory (`0e75a36a`). Open: the request-count proof on a
+  fixture of at least 12,478 journal entries.
 - [ ] Release: a Nagare release that carries M1 to M3 is published through the `nagare-release`
   skill and the intranet runs it.
+  v0.28.0 carries what shipped, and the intranet runs it (that release's `intranet.json`: inventory
+  converged). The M2 binding still needs a release.
 - [ ] M4 (AC-2 native, AC-3 native, AC-4): on a disposable cloud context, with the released CLI
   and images and delivery off, the standard reviewed workflow enables the feed. The native IAM
   allow and deny matrix passes. The worker becomes ready within the 180 s rollout deadline,
@@ -130,6 +144,15 @@ Four defects stand between today and that outcome. Each one is a deliverable bel
   disposable context cannot honestly hold 12,478 entries, and copying another context's journal
   would break its binding. Labs is the context where the slow start was measured.
   Date: 2026-11-23
+
+- Decision: the shipped worker supersedes the no-`startupProbe` decision above and its rule that
+  start-up fit the 180 s apply. It keeps a `startupProbe` on `/health/live` (90 × 10 s) for a cold
+  first journal read. It also requests 256Mi with a 2Gi memory limit, which this plan did not
+  provide for, because at 512Mi the intranet's worker was OOM-killed in its collection cycle
+  during the v0.28.0 transition.
+  Rationale: this is what v0.28.0 shipped (`eda5bbe8`, `2c9bb741`) and the intranet runs. The
+  worker's memory growth is EP-281's.
+  Date: 2026-11-29
 
 
 ## Outcomes & Retrospective
