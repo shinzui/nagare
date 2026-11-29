@@ -137,7 +137,7 @@ After this plan:
   - Earlier runs found two defects, fixed and landed: fb3dcbf0 makes a plan refusal print the
     drift reason, and 4b5739fd keeps the backup schedule revision when access changes (both in
     the Decision Log).
-- [ ] M6 (release). The change ships in a release (it may share one with
+- [x] M6 (release). The change ships in a release (it may share one with
   [EP-205](205-quiesce-one-app-database-and-back-it-up-on-demand.md)). The intranet is upgraded
   on the candidate before the tag. Kansoku's app databases then declare their exceptions in
   `mori://tan/tan-ng-labs`, re-plan, and `kansoku-ch-migrate` loads its ledger. IR-30 and IR-32
@@ -145,7 +145,11 @@ After this plan:
   Released 2026-10-20 as v0.8.0 (signed tag on `a6004f22`, evidence `dfe9ad72`); the intranet
   upgraded on the candidate before the tag (`mori://tan/tan-ng-labs` `8c8289c`, pinned to the tag
   in `fde80f3`), status exact, and the operator's passkey login worked. IR-30 and IR-32 are completed in the
-  improvement-request log. Remaining: Kansoku's exceptions declared in tan-ng-labs and `kansoku-ch-migrate` loading its ledger, owned by the tan-ng-labs Kansoku plan.
+  improvement-request log. Downstream done 2026-10-20 on v0.8.0: Kansoku declares its exceptions and limits in
+  `apps/kansoku/nagare/Databases.hs` (both configs re-plan to `no operations`), and
+  `kansoku-ch-migrate up --initialize-ledger` applied 25 of 25 with `verify --require-current
+  --guarded` ok (Milestone 3 of
+  `mori://tan/tan-ng-labs/plans/2-deploy-kansoku-to-the-intranet-as-a-shared-analytics-service-for-nagare-apps`).
 
 
 ## Surprises & Discoveries
@@ -347,7 +351,12 @@ After this plan:
 
 ## Outcomes & Retrospective
 
-(None yet.)
+An app database can now declare reviewed exceptions from a closed allow-list (PostgreSQL
+`pg_monitor`; ClickHouse system-table reads and arbitrary temporary tables) and per-user limits
+that the server enforces, and hand changes to either are drift. The native smoke confirmed it,
+v0.8.0 shipped it after the intranet ran the candidate, and Kansoku declared its exceptions and
+limits and initialized its ClickHouse ledger on that release. Nothing remains. The rule extends
+ADR 30.
 
 
 ## Context and Orientation

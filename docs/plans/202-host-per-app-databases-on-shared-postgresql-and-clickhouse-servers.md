@@ -131,7 +131,7 @@ and scratch restore of each app.
   (`9c34f2f3`), restore target pins (`8dd3abf4`), own-scratch access as drift (`b718a92a`), and
   Job pods selected by the server Service (`8ef10a73`). The rebuilt-server restore is proven by
   M6's tests, not natively.
-- [ ] M8. A release containing this plan is installed on the intranet, following EP-201's
+- [x] M8. A release containing this plan is installed on the intranet, following EP-201's
   intranet-first order. The tan-ng-labs Kansoku plan can provision `labs-postgres` and
   `labs-clickhouse` with its app databases using the documented commands.
   Release done 2026-10-19: v0.7.0 published (signed tag on `cf14893a`, evidence `d1425f66`) after
@@ -139,8 +139,10 @@ and scratch restore of each app.
   the version stamp and the en-db and shomei-db backup CronJobs, then an empty plan; commit →
   `exact`; node Ready, `/signup` 404, protected-hello 302 to login, the operator's passkey login
   worked (`mori://tan/tan-ng-labs`, commits `3b7d88e` and `fc46f7a`). F127's kubeconfig symlink
-  was replaced by an identical copy for the stages and restored. Open: the tan-ng-labs Kansoku
-  plan's Milestone 2 on 0.7.0.
+  was replaced by an identical copy for the stages and restored. The Kansoku plan's Milestone 2
+  is done (2026-10-20, finished on the v0.9.0 candidate): `labs-postgres` and `labs-clickhouse`
+  host `kansoku-pg`, `kansoku-ch` and two probe tenants with two-way denial and per-app backup
+  and restore (`mori://tan/tan-ng-labs/plans/2-deploy-kansoku-to-the-intranet-as-a-shared-analytics-service-for-nagare-apps`).
 
 
 ## Surprises & Discoveries
@@ -351,7 +353,15 @@ and scratch restore of each app.
 
 ## Outcomes & Retrospective
 
-(To be filled at completion.)
+An operator now declares an app database on a shared PostgreSQL or ClickHouse server, and one
+reviewed transaction creates the logical database, a runtime and a migration user confined to it
+and their two Secrets; a deploy injects only the runtime Secret, and each app database has its own
+scheduled backup and scratch restore. The two-app local smoke proved own-database access, two-way
+denial and per-app recovery on both engines, v0.7.0 shipped it after the intranet ran the
+candidate, and Kansoku's Milestone 2 then ran on `labs-postgres` and `labs-clickhouse`. Nothing
+remains here; the privilege, quiesce and reader gaps Kansoku found went to EP-204, EP-205,
+EP-206 and EP-208. The
+model is ADR 30.
 
 
 ## Context and Orientation

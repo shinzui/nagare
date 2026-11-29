@@ -107,13 +107,17 @@ pending, and do not wedge the app database. For Kansoku, the reader is `dashboar
   disposable local context `transition`. The native run found two refusals the interpreter
   missed, both fixed before the pass: an on-demand backup counted as a reader's binder
   (`e9759407`), and so did every runtime binder (`8575cd0f`).
-- [ ] M7 (release). The change ships in a release. The intranet is upgraded on the candidate
+- [x] M7 (release). The change ships in a release. The intranet is upgraded on the candidate
   before the tag. `kansoku-ch` declares its `dashboards` reader in `mori://tan/tan-ng-labs`.
   IR-33 is completed in `docs/improvement-requests/log.md`.
   Released 2026-10-20 as v0.8.0 (signed tag on `a6004f22`, evidence `dfe9ad72`); the intranet
   upgraded on the candidate before the tag (`mori://tan/tan-ng-labs` `8c8289c`, pinned to the tag
   in `fde80f3`), status exact, and the operator's passkey login worked. IR-33 is completed in the
-  improvement-request log. Remaining: `kansoku-ch` declaring its `dashboards` reader in tan-ng-labs.
+  improvement-request log.
+  - [-] `kansoku-ch` declares its `dashboards` reader in `mori://tan/tan-ng-labs`. Voided
+    2026-11-29: the Kansoku plan skipped Kansoku's reader role ("no SQL consumers yet") and lists
+    Grafana dashboards over the reader views as a follow-up outside its acceptance
+    (`mori://tan/tan-ng-labs/plans/2-deploy-kansoku-to-the-intranet-as-a-shared-analytics-service-for-nagare-apps`). {disposition=out-of-scope}
 
 
 ## Surprises & Discoveries
@@ -352,7 +356,12 @@ pending, and do not wedge the app database. For Kansoku, the reader is `dashboar
 
 ## Outcomes & Retrospective
 
-(None yet.)
+An app database can now declare named read-only readers, each limited by grants to its declared
+tables or views, with server-enforced limits, its own rotatable Secret and an explicit list of
+consumer apps that may bind it. The native smoke confirmed it on both engines, and v0.8.0 shipped
+it after the intranet ran the candidate. Kansoku's `dashboards` reader was voided, not delivered:
+the Kansoku plan has no SQL consumer yet and lists Grafana dashboards as a later follow-up, so a
+reader can be declared when one exists. Nothing remains here. The rule extends ADR 30.
 
 
 ## Context and Orientation
