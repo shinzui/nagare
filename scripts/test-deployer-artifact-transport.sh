@@ -25,6 +25,7 @@ case " \$* " in
   *" login "*) cat >/dev/null ;;
   *" inspect --raw "*docker://*) cat "$work/manifest" ;;
   *" inspect "*docker-archive:*) echo "sha256:\$FAKE_DIGEST" ;;
+  *" inspect "*docker://*broken*) echo "connection reset" >&2; exit 1 ;;
   *" inspect "*docker://*)
     [ -e "$work/registry" ] && echo "sha256:\$FAKE_DIGEST" || { echo "manifest unknown" >&2; exit 1; } ;;
   *" copy "*) touch "$work/registry" ;;
@@ -106,5 +107,51 @@ printf ' ' >>"$work/manifest"
 if run_reference observe "$reference"; then fail "digest reference accepted different registry bytes"; fi
 rm "$work/manifest"
 if run_reference observe "$reference"; then fail "digest reference accepted a missing manifest"; fi
+
+# EP-272: run_batch [VAR=value...] -- DESTINATION...: one observe-batch over
+# members r1, r2, ... in order.
+run_batch() {
+  local -a vars=()
+  while [ "$1" != -- ]; do vars+=("$1"); shift; done
+  shift
+  : >"$calls"
+  rm -f "$work/registry"
+  { [ "$#" = 0 ] || printf '%s\n' "$@"; } |
+    jq -R . | jq -sc --arg d "$digest" --arg s "$archive_digest" \
+      '[to_entries[] | {version:1,resource:("r" + ((.key + 1) | tostring)),kind:"OciImageArtifact",destination:.value,expectedDigest:$d,specDigest:$s,archive:null,plan:null}]' |
+    env -i PATH="$work/bin:$PATH" HOME="$work" TMPDIR="$work" XDG_CONFIG_HOME="$work/config" \
+      XDG_STATE_HOME="$work/state" NAGARE_CONTEXT=deployer-test NAGARE_INVENTORY_ADAPTER_CHILD=artifact \
+      FAKE_DIGEST="$digest" ${vars[@]+"${vars[@]}"} bash "$script" observe-batch >"$work/out" 2>"$work/err"
+}
+
+repo=us-west1-docker.pkg.dev/proj/kotei-ci
+run_batch NAGARE_DEPLOYER=kotei-ci -- "$repo/a:1" "$repo/b:1" "$repo/c:1" || fail "batch observe failed"
+[ "$(grep -c ' login ' "$calls")" = 1 ] || fail "batch logged in more than once"
+[ "$(grep ' inspect ' "$calls" | while IFS= read -r line; do printf '%s\n' "${line##*docker://}"; done)" = "$(printf '%s\n' "$repo/a:1" "$repo/b:1" "$repo/c:1")" ] ||
+  fail "batch did not inspect each destination once, in request order"
+jq -e 'length == 3 and all(.[]; .tag == "TransportMissing")' "$work/out" >/dev/null || fail "batch did not return three observations"
+[ "$(jq -r '.[0].contents' "$work/out")" != "$(jq -r '.[2].contents' "$work/out")" ] || fail "batch members shared one absence proof"
+
+run_batch -- "$repo/a:1" "$repo/b:1" || fail "batch of mismatched members failed"
+jq -e 'length == 2 and all(.[]; .tag == "TransportOwnershipMismatch")' "$work/out" >/dev/null ||
+  fail "batch of mismatched members was not refused per member"
+[ ! -s "$calls" ] || fail "batch of mismatched members reached the registry"
+
+if run_batch NAGARE_DEPLOYER=kotei-ci CLOUDSDK_CORE_PROJECT=other -- "$repo/a:1" "$repo/b:1"; then
+  fail "batch ran under a refusing guard"
+fi
+grep -q "does not match the active context's declared project" "$work/err" || fail "batch failed for another reason than the guard"
+[ ! -s "$calls" ] || fail "batch reached the registry under a refusing guard"
+[ ! -s "$work/out" ] || fail "batch printed observations under a refusing guard"
+
+if run_batch NAGARE_DEPLOYER=kotei-ci -- "$repo/a:1" "$repo/broken:1" "$repo/c:1"; then
+  fail "batch with a failing member succeeded"
+fi
+[ ! -s "$work/out" ] || fail "batch with a failing member printed observations"
+grep -q 'artifact r2: observation failed' "$work/err" || fail "batch did not name its failing member"
+! grep -q "$repo/c:1" "$calls" || fail "batch observed past its failing member"
+
+run_batch -- || fail "empty batch failed"
+[ "$(cat "$work/out")" = "[]" ] || fail "empty batch did not print an empty array"
 
 printf '%s\n' 'deployer artifact transport passed'

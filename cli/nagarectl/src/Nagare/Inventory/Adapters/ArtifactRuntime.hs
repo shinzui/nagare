@@ -12,8 +12,7 @@ module Nagare.Inventory.Adapters.ArtifactRuntime
 where
 
 import Control.Concurrent.Async (mapConcurrently)
-import Control.Concurrent.QSem (newQSem, signalQSem, waitQSem)
-import Control.Exception (IOException, bracket_, try)
+import Control.Exception (IOException, try)
 import Data.Aeson
 import Data.ByteString qualified as BS
 import Data.Map.Strict (Map)
@@ -87,20 +86,38 @@ observeKubeconfigProjectionAt destination spec
 artifactObserveWidth :: Int
 artifactObserveWidth = 8
 
--- | Observe every resource, at most 'artifactObserveWidth' at a time. The
--- results keep input order, so the first failure reported is the first in
--- input order, as it was when the observations ran one after another.
+-- | Observe every resource through at most 'artifactObserveWidth' concurrent
+-- @observe-batch@ transports, each over a contiguous run of the requests, so
+-- each process runs the project guard and the registry login once (EP-272).
+-- A resource without a specification fails first, in input order; otherwise
+-- the first failing batch, in input order, names its first failing member.
 observeResources :: ArtifactRuntimeConfig -> [ResourceId] -> IO (Either Text ObservationSet)
-observeResources config resources = do
-  width <- newQSem artifactObserveWidth
-  observations <- mapConcurrently (bracket_ (waitQSem width) (signalQSem width) . observe) resources
-  pure (sequence observations >>= observationSet)
+observeResources config resources = case traverse withSpec resources of
+  Left err -> pure (Left err)
+  Right [] -> pure (observationSet [])
+  Right members -> do
+    batches <- mapConcurrently observeBatch (contiguousChunks artifactObserveWidth members)
+    pure (sequence batches >>= observationSet . concat)
   where
-    observe resource = case Map.lookup resource (runtimeArtifactSpecs config) of
-      Nothing -> pure (Left ("artifact resource is absent from the execution specification: " <> resourceIdText resource))
-      Just spec -> do
-        result <- runTransport config "observe" (requestFor resource spec Nothing)
-        pure ((resource,) . toResourceObservation <$> result)
+    withSpec resource = case Map.lookup resource (runtimeArtifactSpecs config) of
+      Nothing -> Left ("artifact resource is absent from the execution specification: " <> resourceIdText resource)
+      Just spec -> Right (resource, spec)
+    observeBatch batch = do
+      result <- runTransportBatch config [requestFor resource spec Nothing | (resource, spec) <- batch]
+      pure (zipWith (\(resource, _) observation -> (resource, toResourceObservation observation)) batch <$> result)
+
+-- | Split a list into at most @width@ contiguous runs of near-equal length,
+-- the longer runs first.
+contiguousChunks :: Int -> [a] -> [[a]]
+contiguousChunks width values = go 0 values
+  where
+    count = max 1 (min width (length values))
+    (base, extra) = length values `divMod` count
+    go index remaining
+      | index >= count = []
+      | otherwise =
+          let (chunk, after) = splitAt (base + fromEnum (index < extra)) remaining
+           in chunk : go (index + 1) after
 
 prepareMutation :: ArtifactRuntimeConfig -> PlannedOperation -> IO (Either Text ArtifactMutationPlan)
 prepareMutation config operation = pure $ do
@@ -172,14 +189,38 @@ transportRefusedExit = 3
 
 runTransport :: ArtifactRuntimeConfig -> String -> TransportRequest -> IO (Either Text TransportObservation)
 runTransport config action request =
-  first renderFailure <$> runTransportClassified config action request
-  where
-    renderFailure = \case
-      TransportRefused err -> err
-      TransportUnknown err -> err
+  first renderTransportFailure <$> runTransportClassified config action request
 
 runTransportClassified :: ArtifactRuntimeConfig -> String -> TransportRequest -> IO (Either TransportFailure TransportObservation)
 runTransportClassified config action request = do
+  result <- runTransportProcess config action (toJSON request)
+  pure (result >>= decodeTransportOutput)
+
+-- | One @observe-batch@ run: a JSON array of requests in, the same number of
+-- observations out, in the same order.
+runTransportBatch :: ArtifactRuntimeConfig -> [TransportRequest] -> IO (Either Text [TransportObservation])
+runTransportBatch config requests = do
+  result <- runTransportProcess config "observe-batch" (toJSON requests)
+  pure $ case first renderTransportFailure (result >>= decodeTransportOutput) of
+    Left err -> Left err
+    Right observations
+      | length observations /= length requests ->
+          Left ("artifact transport returned " <> T.pack (show (length observations)) <> " observations for " <> T.pack (show (length requests)) <> " requests")
+      | otherwise -> Right observations
+
+renderTransportFailure :: TransportFailure -> Text
+renderTransportFailure = \case
+  TransportRefused err -> err
+  TransportUnknown err -> err
+
+decodeTransportOutput :: (FromJSON a) => String -> Either TransportFailure a
+decodeTransportOutput output =
+  first (TransportUnknown . ("invalid artifact transport response: " <>) . T.pack) (eitherDecodeStrict (TE.encodeUtf8 (T.strip (T.pack output))))
+
+-- | Run the transport with one canonical document on stdin and return its
+-- stdout on success.
+runTransportProcess :: ArtifactRuntimeConfig -> String -> Value -> IO (Either TransportFailure String)
+runTransportProcess config action document = do
   environment <- getEnvironment
   let marker = ("NAGARE_INVENTORY_ADAPTER_CHILD", "artifact")
       additions = filter ((/= fst marker) . fst) (runtimeArtifactEnvironment config)
@@ -188,7 +229,7 @@ runTransportClassified config action request = do
       -- Through bash on PATH, not the script's #!/usr/bin/env line: a hosted
       -- deployer's image has no /usr/bin/env (EP-248).
       command = (proc "bash" [runtimeArtifactExecutable config, action]) {env = Just childEnvironment}
-  case canonicalValue (toJSON request) of
+  case canonicalValue document of
     Left err -> pure (Left (TransportUnknown err))
     Right bytes -> do
       result <- try (readCreateProcessWithExitCode command (T.unpack (TE.decodeUtf8 bytes)))
@@ -197,7 +238,7 @@ runTransportClassified config action request = do
         Right (ExitFailure code, output, errors)
           | code == transportRefusedExit -> Left (TransportRefused (T.strip (T.pack errors)))
           | otherwise -> Left (TransportUnknown ("artifact transport exited " <> T.pack (show code) <> ": " <> T.strip (T.pack (errors <> "\n" <> output))))
-        Right (ExitSuccess, output, _) -> first (TransportUnknown . ("invalid artifact transport response: " <>) . T.pack) (eitherDecodeStrict (TE.encodeUtf8 (T.strip (T.pack output))))
+        Right (ExitSuccess, output, _) -> Right output
 
 toResourceObservation :: TransportObservation -> ResourceObservation
 toResourceObservation = \case

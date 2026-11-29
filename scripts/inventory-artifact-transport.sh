@@ -10,20 +10,32 @@ if [ "${NAGARE_INVENTORY_ADAPTER_CHILD:-}" != "artifact" ]; then
 fi
 
 action="${1:-}"
-case "${action}" in observe|publish) ;; *) echo "usage: $0 {observe|publish}" >&2; exit 2 ;; esac
+case "${action}" in observe|observe-batch|publish) ;; *) echo "usage: $0 {observe|observe-batch|publish}" >&2; exit 2 ;; esac
 
-request="$(cat)"
-version="$(jq -er '.version' <<<"${request}")"
-kind="$(jq -er '.kind' <<<"${request}")"
-destination="$(jq -er '.destination' <<<"${request}")"
-expected="$(jq -er '.expectedDigest' <<<"${request}")"
-source_digest="$(jq -er '.specDigest' <<<"${request}")"
-archive="$(jq -r '.archive // empty' <<<"${request}")"
-if [ "${version}" != 1 ] && { [ "${version}" != 2 ] || [ "${kind}" != BuildJobArtifact ]; }; then
-  echo "unsupported artifact transport version" >&2; exit 2
+# Parse and validate one canonical request into the per-request globals. It
+# assigns every one of them on each call, so a batch member never sees the
+# previous member's values.
+load_request() {
+  request="$1"
+  version="$(jq -er '.version' <<<"${request}")"
+  kind="$(jq -er '.kind' <<<"${request}")"
+  destination="$(jq -er '.destination' <<<"${request}")"
+  expected="$(jq -er '.expectedDigest' <<<"${request}")"
+  source_digest="$(jq -er '.specDigest' <<<"${request}")"
+  archive="$(jq -r '.archive // empty' <<<"${request}")"
+  if [ "${version}" != 1 ] && { [ "${version}" != 2 ] || [ "${kind}" != BuildJobArtifact ]; }; then
+    echo "unsupported artifact transport version" >&2; exit 2
+  fi
+  [[ "${expected}" =~ ^[0-9a-f]{64}$ ]] || { echo "invalid expected artifact digest" >&2; exit 2; }
+  [[ "${source_digest}" =~ ^[0-9a-f]{64}$ ]] || { echo "invalid source artifact digest" >&2; exit 2; }
+}
+
+if [ "${action}" = observe-batch ]; then
+  batch="$(cat)"
+  jq -e 'type == "array"' <<<"${batch}" >/dev/null || { echo "artifact observe-batch requires a JSON array of requests" >&2; exit 2; }
+else
+  load_request "$(cat)"
 fi
-[[ "${expected}" =~ ^[0-9a-f]{64}$ ]] || { echo "invalid expected artifact digest" >&2; exit 2; }
-[[ "${source_digest}" =~ ^[0-9a-f]{64}$ ]] || { echo "invalid source artifact digest" >&2; exit 2; }
 if [ "${action}" = publish ]; then
   jq -e '
     .plan.version == 1
@@ -53,6 +65,40 @@ if [ -n "${NAGARE_DEPLOYER:-}" ]; then
 else
   app_image_prefix="${NAGARE_REGISTRY_PREFIX:-}"
 fi
+
+# EP-272: per process, the cloud guard runs once, before the first cloud OCI
+# member's ownership check, and the registry login once, before its first
+# registry read. One EXIT trap removes the private directory the login made and,
+# for a batch, names the member that failed.
+guard_passed=false
+observe_private_dir=""
+observe_authfile=""
+batch_dir=""
+batch_resource=""
+on_exit() {
+  local status=$?
+  if [ "${status}" -ne 0 ] && [ -n "${batch_resource}" ]; then
+    echo "artifact ${batch_resource}: observation failed" >&2
+  fi
+  if [ -n "${observe_private_dir}" ]; then rm -rf "${observe_private_dir}"; fi
+  if [ -n "${batch_dir}" ]; then rm -rf "${batch_dir}"; fi
+}
+trap on_exit EXIT
+
+require_guard_once() {
+  if "${guard_passed}"; then return 0; fi
+  _require_target_project || exit 1
+  guard_passed=true
+}
+
+registry_authfile_once() {
+  if [ -n "${observe_authfile}" ]; then return 0; fi
+  observe_private_dir="$(mktemp -d "${TMPDIR:-/tmp}/nagare-artifact-observe.XXXXXX")"
+  chmod 700 "${observe_private_dir}"
+  gcloud auth print-access-token | skopeo login --username oauth2accesstoken \
+    --password-stdin --authfile "${observe_private_dir}/auth.json" "${NAGARE_REGISTRY_HOST}" >/dev/null || exit 1
+  observe_authfile="${observe_private_dir}/auth.json"
+}
 
 # SHA-256 of a file, or of standard input with no argument, as 64 hex
 # characters. GNU coreutils' sha256sum where it exists (a Linux deployer image
@@ -108,7 +154,7 @@ observe_gce_image() {
   fi
 }
 
-observe_oci_image() (
+observe_oci_image() {
   local output status
   local tls_args=()
   local auth_args=()
@@ -149,18 +195,13 @@ observe_oci_image() (
     fi
     tls_args+=(--tls-verify=false)
   else
-    _require_target_project
+    require_guard_once
     case "${destination}" in
       "${app_image_prefix}/"*) ;;
       *) emit_owner_mismatch "oci://${destination}" "registry destination differs from the selected project"; return ;;
     esac
-    local private_dir
-    private_dir="$(mktemp -d "${TMPDIR:-/tmp}/nagare-artifact-observe.XXXXXX")"
-    chmod 700 "${private_dir}"
-    trap 'rm -rf "${private_dir}"' EXIT
-    gcloud auth print-access-token | skopeo login --username oauth2accesstoken \
-      --password-stdin --authfile "${private_dir}/auth.json" "${NAGARE_REGISTRY_HOST}" >/dev/null
-    auth_args=(--authfile "${private_dir}/auth.json")
+    registry_authfile_once
+    auth_args=(--authfile "${observe_authfile}")
   fi
   if "${reference}"; then
     observe_oci_reference skopeo inspect --raw "${tls_args[@]}" "${auth_args[@]}" "docker://${destination}"
@@ -172,7 +213,7 @@ observe_oci_image() (
     return 1
   fi
   emit_present "oci://${destination}" "$(tail -n 1 <<<"${output}")"
-)
+}
 
 observe_oci_reference() (
   local private_dir bytes
@@ -588,4 +629,27 @@ publish() {
   observe
 }
 
-if [ "${action}" = observe ]; then observe; else publish; fi
+# EP-272: observe every request of a JSON array in one process and print the
+# observations as one array in the same order. It is all or nothing: a member's
+# failure ends the script with that member's status and prints no array. Each
+# member's observe is a plain statement, never inside if, ||, &&, ! or $(...),
+# because bash ignores set -e there and a refused guard must stop the script.
+observe_batch() {
+  batch_dir="$(mktemp -d "${TMPDIR:-/tmp}/nagare-artifact-batch.XXXXXX")"
+  chmod 700 "${batch_dir}"
+  : >"${batch_dir}/observations"
+  local member
+  while IFS= read -r member <&3; do
+    load_request "${member}"
+    batch_resource="$(jq -r '.resource' <<<"${member}")"
+    observe >>"${batch_dir}/observations"
+  done 3< <(jq -c '.[]' <<<"${batch}")
+  batch_resource=""
+  jq -sc . "${batch_dir}/observations"
+}
+
+case "${action}" in
+  observe) observe ;;
+  observe-batch) observe_batch ;;
+  publish) publish ;;
+esac

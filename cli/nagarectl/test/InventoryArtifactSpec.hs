@@ -441,10 +441,12 @@ inventoryArtifactTests =
             unlines
               [ "#!/bin/sh"
               , "set -eu"
-              , "request=$(cat)"
+              , "if [ \"$1\" = observe-batch ]; then request=$(jq -c '.[0]'); else request=$(cat); fi"
               , "test \"$(printf '%s' \"$request\" | jq -er .version)\" = \"$EXPECTED_VERSION\""
               , "if [ \"$1\" = publish ]; then"
               , "  jq -nc --arg physical \"$EXPECTED_PHYSICAL\" --arg digest \"$(printf '%s' \"$request\" | jq -er .expectedDigest)\" '{tag:\"TransportPresent\",contents:[$physical,$digest]}'"
+              , "elif [ \"$1\" = observe-batch ]; then"
+              , "printf '%s\\n' '[{\"tag\":\"TransportMissing\",\"contents\":\"" <> Text.unpack (digestText absent) <> "\"}]'"
               , "else"
               , "printf '%s\\n' '{\"tag\":\"TransportMissing\",\"contents\":\"" <> Text.unpack (digestText absent) <> "\"}'"
               , "fi"
@@ -473,6 +475,8 @@ inventoryArtifactTests =
                   , "printf '%s' \"$request\" | grep -F '" <> Text.unpack (digestText expectedDigest) <> "' >/dev/null"
                   , "if [ \"$1\" = publish ]; then"
                   , "  printf '%s\\n' '{\"tag\":\"TransportPresent\",\"contents\":[\"gce://projects/example/global/images/nagare-image-abc\",\"" <> Text.unpack (digestText expectedDigest) <> "\"]}'"
+                  , "elif [ \"$1\" = observe-batch ]; then"
+                  , "  printf '%s\\n' '[{\"tag\":\"TransportMissing\",\"contents\":\"" <> Text.unpack (digestText absent) <> "\"}]'"
                   , "else"
                   , "  printf '%s\\n' '{\"tag\":\"TransportMissing\",\"contents\":\"" <> Text.unpack (digestText absent) <> "\"}'"
                   , "fi"
@@ -490,25 +494,25 @@ inventoryArtifactTests =
           prepared <- adapterPrepare adapter publishOperation >>= expectRight
           adapterPreflight adapter publishOperation prepared >>= expectRight
           adapterExecute adapter publishOperation prepared >>= (@?= AdapterEffectCompleted)
-    , testCase "EP-272: artifact observation runs at most eight transports at once, in order" $
+    , testCase "EP-272: artifact observation runs at most eight batched transports at once, in order" $
         withSystemTempDirectory "nagare-artifact-width" $ \temporary -> do
           let executable = temporary </> "artifact-transport"
               resources = [mintResourceId scope (logicalKey ("image-" <> Text.pack (show n))) (name "gce-image") | n <- [1 .. 24 :: Int]]
               selected = Map.fromList [(resource, ArtifactExecutionSpec GceImageArtifact (resourceIdText resource) expectedDigest expectedDigest False Nothing) | resource <- resources]
-              failing = resources !! 9
+              failingMember = resources !! 9
           writeFile executable . unlines $
             [ "#!/bin/sh"
             , "set -eu"
-            , "request=$(cat)"
-            , "resource=$(printf '%s' \"$request\" | jq -er .resource)"
-            , "test \"$resource\" != \"${FAIL_RESOURCE:-}\" || { echo \"refused $resource\" >&2; exit 1; }"
+            , "echo \"$1\" >>" <> temporary </> "actions"
+            , "batch=$(cat)"
+            , "if printf '%s' \"$batch\" | jq -e --arg failing \"${FAIL_RESOURCE:-}\" 'any(.[]; .resource == $failing)' >/dev/null; then echo \"refused $FAIL_RESOURCE\" >&2; exit 1; fi"
             , "slot=" <> temporary </> "inflight/$$"
             , "mkdir -p " <> temporary </> "inflight"
             , "touch \"$slot\""
             , "ls " <> temporary </> "inflight | wc -l >>" <> temporary </> "peaks"
             , "sleep 0.2"
             , "rm -f \"$slot\""
-            , "jq -nc --arg digest \"$(printf '%s' \"$request\" | jq -er .expectedDigest)\" '{tag:\"TransportMissing\",contents:$digest}'"
+            , "printf '%s' \"$batch\" | jq -c '[.[] | {tag:\"TransportMissing\",contents:.expectedDigest}]'"
             ]
           setFileMode executable 0o700
           observed <- artifactObserveResources (mkArtifactRuntimeOps (ArtifactRuntimeConfig executable [] selected)) resources >>= expectRight
@@ -516,9 +520,11 @@ inventoryArtifactTests =
           forM_ resources $ \resource -> Map.lookup resource (observationMap observed) @?= Just (ConfirmedAbsent expectedDigest)
           peaks <- map (read :: String -> Int) . lines <$> readFile (temporary </> "peaks")
           assertBool ("peak in flight " <> show (maximum peaks)) (maximum peaks <= 8 && maximum peaks >= 2)
-          refused <- artifactObserveResources (mkArtifactRuntimeOps (ArtifactRuntimeConfig executable [("FAIL_RESOURCE", Text.unpack (resourceIdText failing))] selected)) resources
+          actions <- lines <$> readFile (temporary </> "actions")
+          assertBool ("transport runs " <> show actions) (length actions <= 8 && all (== "observe-batch") actions)
+          refused <- artifactObserveResources (mkArtifactRuntimeOps (ArtifactRuntimeConfig executable [("FAIL_RESOURCE", Text.unpack (resourceIdText failingMember))] selected)) resources
           case refused of
-            Left err -> assertBool (Text.unpack err) (("refused " <> resourceIdText failing) `Text.isInfixOf` err)
+            Left err -> assertBool (Text.unpack err) (("refused " <> resourceIdText failingMember) `Text.isInfixOf` err)
             Right _ -> assertFailure "a failing member was observed"
     , testCase "EP-237: a transport refusal is a known no-effect failure, whatever the message" $
         withStatefulTransport ["echo 'release image is not in the cache' >&2", "exit 3"] $ \adapter _ -> do
@@ -566,7 +572,8 @@ withStatefulTransport onPublish check =
       ]
         <> map ("  " <>) onPublish
         <> [ "fi"
-           , "if [ -e \"$state\" ]; then printf '%s\\n' '" <> present <> "'; else printf '%s\\n' '" <> absent <> "'; fi"
+           , "if [ -e \"$state\" ]; then observation='" <> present <> "'; else observation='" <> absent <> "'; fi"
+           , "if [ \"$1\" = observe-batch ]; then printf '[%s]\\n' \"$observation\"; else printf '%s\\n' \"$observation\"; fi"
            ]
     setFileMode executable 0o700
     let adapter = mkArtifactAdapter specs (mkArtifactRuntimeOps (ArtifactRuntimeConfig executable [] specs))
