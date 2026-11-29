@@ -47,14 +47,15 @@ then observe a batch of images (about 10 s). The operator sees it in the wall ti
 
 ## Progress
 
-- [ ] M1: `observeResources` in `cli/nagarectl/src/Nagare/Inventory/Adapters/ArtifactRuntime.hs`
+- [x] M1 (2026-11-29, `f4860981`): `observeResources` in `cli/nagarectl/src/Nagare/Inventory/Adapters/ArtifactRuntime.hs`
   runs at most eight transport processes at once, keeps results in input order, and reports the
   first failing resource in input order, exactly as today. Pass: a new `InventoryArtifactSpec`
   case, "EP-272: artifact observation runs at most eight transports at once, in order". Its fake
   transport records the peak number in flight over 24 resources: peak is at most 8 and at least 2,
   results are in input order, and one failing member yields that member's error. `just
-  gate-commit` is green.
-- [ ] M2: the transport gains an `observe-batch` action. Its stdin is a JSON array of today's
+  gate-commit` is green. Evidence: the case passes (peak in flight between 2 and 8, 21 of 21
+  artifact adapter tests green).
+- [x] M2 (2026-11-29, `9e37a21e`): the transport gains an `observe-batch` action. Its stdin is a JSON array of today's
   requests, and its stdout is a JSON array of today's observations in the same order. Per process
   it runs `_require_target_project` once, before its first cloud OCI member's ownership check, and
   `gcloud auth print-access-token | skopeo login` once, before its first registry read.
@@ -68,7 +69,10 @@ then observe a batch of images (about 10 s). The operator sees it in the wall ti
   batch whose second member fails exits non-zero, prints no observation array, and names that
   member's resource on stderr. In `InventoryArtifactSpec`, M1's case now shows 24 requests
   reaching the fake transport in at most eight processes, every one `observe-batch`, and the
-  existing fake transports answer both actions. `just gate-commit` is green.
+  existing fake transports answer both actions. `just gate-commit` is green. Evidence:
+  `scripts/test-deployer-artifact-transport.sh` passes with the batch cases plus an empty batch
+  printing `[]`; the M1 case shows at most eight `observe-batch` runs; `just mutation-check
+  9e37a21e 51304b51` selects no record.
 - [ ] M3: native confirmation, read-only, on labs, with a development build of M2's commit
   running M2's transport script (see Concrete Steps: status runs the script from the context's
   prepared platform workspace, not from the checkout). The pass line is `time nagarectl --context
@@ -80,10 +84,16 @@ then observe a batch of images (about 10 s). The operator sees it in the wall ti
 
 ## Surprises & Discoveries
 
-(None yet.)
+(None.)
 
 
 ## Decision Log
+
+- 2026-11-29: M3 is confirmed on the released binary, not a development build. Timing a
+  development build needs a prepared platform workspace for its payload digest, and preparing one
+  is a planning command that may write a review to the intranet's store. Once a release carrying
+  `9e37a21e` runs on the intranet, `time nagarectl --context intranet inventory status` is a plain
+  read.
 
 - 2026-11-20: The operator asked for both changes in one plan: bounded concurrency (M1) and one
   guard plus login per transport run (M2). M1 lands alone first because it is a few lines and
