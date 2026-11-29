@@ -7,8 +7,10 @@ generated:
   by: process:claude-code
   at: "2026-10-31T17:49:52Z"
 requestId: IR-39
-status: in-progress
+status: completed
 targetPlan: docs/plans/237-publish-release-images-for-the-auth-plane-and-admin-api.md
+completedAt: "2026-11-02T10:32:04Z"
+resolution: "ExecPlan 237 (D1 to D9, finished in ed1a8858) builds en, Shomei, nagare-access and the admin API with Nix once per release, moves them through the binary cache into each context's Artifact Registry by digest, and rolls them with the platform; the intranet adopted them in v0.15.0 with no pins and no Cloud Build run. The remaining caveat is F134: AC-1's clean rebuild of the binaries from the tag is unproven, while re-running the OCI conversion from v0.15.0's archives reproduced all four digests and every blob."
 origin: mori://tan/tan-ng-labs
 acceptanceCriteria:
   - id: AC-1
