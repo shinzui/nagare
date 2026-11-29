@@ -63,37 +63,43 @@ nagarectl inventory apply SITE_REVIEW --yes
 
 ## Progress
 
-- [ ] M1: Phase tracing. A dependency-leaf trace core records uniquely identified spans (one
+- [-] M1: Phase tracing. A dependency-leaf trace core records uniquely identified spans (one
   invocation of a phase), explicit parents, monotonic intervals and fixed outcomes. Pass:
   `InventoryTraceSpec` proves nested and inherited worker attribution, overlapping repeated
   labels, inclusive and exclusive time, interval-union accounting, typed refusals, thrown
   failures, interruption and `ExitSuccess`, one final summary, session restoration, a failing
   sink that preserves results, and silence with tracing off.
-- [ ] M2: The four commands are instrumented. Pass: fake transport start/finish events are
+  Voided 2026-11-29: superseded by EP-224's command trace (`Nagare.Inventory.Trace`, codec `Nagare.Contract.Trace`). {disposition=superseded-by, by=docs/plans/224-make-a-platform-transition-take-minutes-and-keep-its-cost-traced.md}
+- [-] M2: The four commands are instrumented. Pass: fake transport start/finish events are
   observable before child exit; a delayed/failing copy and delayed/failing kubectl wait retain
   their correct parent and outcome; journal intent and completion writes are both counted;
   traced/untraced plan and apply fixtures preserve stdout, review bytes, normalized journals
   and exit behavior. Invalid, truncated and secret-bearing diagnostic input cannot become
   trace output. The real shell transport also passes with fake provider executables.
-- [ ] M3: Reproducible profile. A checked-in profiling runner prepares the disposable local
+  Voided 2026-11-29: superseded by EP-224, whose `tracePhase` and `traceProcess` instrument any command and `NAGARE_TRACE_FILE` writes the trace document. {disposition=superseded-by, by=docs/plans/224-make-a-platform-transition-take-minutes-and-keep-its-cost-traced.md}
+- [-] M3: Reproducible profile. A checked-in profiling runner prepares the disposable local
   fixture and captures the four commands for published v0.10.0 and the M1/M2 candidate, with
   one cold and at least three matched warm samples per binary. Pass: source/version, archive
   digest and size, target architecture, inventory and cache state, actual create/update/verify
   work, per-command outer times, summaries and operator gaps are recorded. Add fake-cloud
   call-count/attribution evidence; mark cloud latency as unmeasured until M6 supplies it.
-- [ ] M4: Selected costs removed or explained. Pass: each cost selected by M3 has a targeted
+  Voided 2026-11-29: superseded by EP-222's traced publication drill (`docs/audits/ep222-static-publication.md`). {disposition=superseded-by, by=docs/plans/222-package-and-publish-static-site-updates-through-a-fast-repeatable-workflow.md}
+- [-] M4: Selected costs removed or explained. Pass: each cost selected by M3 has a targeted
   regression proof and matched warm before/after traces; all other costs have a reason in the
   Decision Log, including cloud-only candidates awaiting real timing. No change is required
   if none meets the selection rule. `just gate-fast <implementation-commit>` passes.
-- [ ] M5: Operator documentation. Pass: `docs/runbooks/inventory-operations.md` has a "Profiling
+  Voided 2026-11-29: superseded by EP-222, which judged the publication path's measured costs by this plan's selection rule. {disposition=superseded-by, by=docs/plans/222-package-and-publish-static-site-updates-through-a-fast-repeatable-workflow.md}
+- [-] M5: Operator documentation. Pass: `docs/runbooks/inventory-operations.md` has a "Profiling
   a slow release" section naming the four commands, `NAGARE_TRACE=1`, inclusive/exclusive,
   concurrent and unattributed time, outer timers, and the safe evidence to send with a report.
-- [ ] M6: Intranet confirmation on the next ordinary authorized protected-site release using
+  Voided 2026-11-29: superseded by EP-224; `docs/runbooks/inventory-operations.md` documents `NAGARE_TRACE=1`. {disposition=superseded-by, by=docs/plans/224-make-a-platform-transition-take-minutes-and-keep-its-cost-traced.md}
+- [-] M6: Intranet confirmation on the next ordinary authorized protected-site release using
   a released Nagare containing M1 to M4. Pass: outer times, summaries, operator gaps and cache
   state are recorded, compared with the historical v0.9.0 interval with its limits stated.
   Reclassify cloud-only costs from these measurements; any newly selected optimization needs
   its own M4 proof and before/after confirmation before closure. No release is made solely for
   this measurement. M1–M5 can ship first; the plan and IR-37 AC-1 remain open until M6.
+  Voided 2026-11-29: superseded with M1 to M4; no release is made for this measurement. {disposition=superseded-by, by=docs/plans/222-package-and-publish-static-site-updates-through-a-fast-repeatable-workflow.md}
 
 Review handoff (2026-10-23): this update validates and repairs the design only. No phase
 tracing or optimization is implemented, and no native performance result is claimed.
@@ -152,7 +158,12 @@ Admission still reads the current head under the writer lock; no head/history cr
 
 ## Outcomes & Retrospective
 
-(Not used; operator decision 2026-10-10.)
+Voided 2026-11-29, never implemented. Its phase tracing shipped through EP-224
+(`Nagare.Inventory.Trace`, `NAGARE_TRACE=1`, `NAGARE_TRACE_FILE`), and EP-222 profiled the image
+publication and site deployment path with those traces and judged its optimization candidates by
+this plan's selection rule. What remains outside both: the typed-config load, 1.4 s of an unchanged publish
+in EP-222's drill, which EP-222 left to this plan; compiling site configurations ahead of time is
+EP-275 and IR-49. IR-37 is withdrawn with this plan. Nothing moved to an ADR.
 
 
 ## Context and Orientation

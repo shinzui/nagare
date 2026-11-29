@@ -49,7 +49,7 @@ naming the missing record.
 
 ## Progress
 
-- [ ] M1. `scripts/release-intranet-record.sh VERSION` (recipe `just release-intranet VERSION`),
+- [-] M1. `scripts/release-intranet-record.sh VERSION` (recipe `just release-intranet VERSION`),
   run from the operator shell of the release context, writes `<run>/intranet.json` for the latest
   candidate run of VERSION. It refuses, writing nothing, unless all of these hold:
   - the CLI, payload, host and cluster all report VERSION at the candidate's revision, and the
@@ -59,17 +59,21 @@ naming the missing record.
   - the operator passes `--login-confirmed`.
 
   A test drives each refusal and the success path against canned `nagarectl` output.
-- [ ] M2. `scripts/release-publish.sh` refuses before signing unless `<run>/intranet.json` exists,
+  Voided 2026-11-29: superseded by EP-210 M5's `scripts/release-intranet.sh`, which writes the record with no `--login-confirmed` flag (EP-210 Decision Log, 2026-10-20). {disposition=superseded-by, by=docs/plans/210-make-a-release-a-short-unattended-run-that-never-waits-on-the-operator-or-blocks-their-work.md}
+- [-] M2. `scripts/release-publish.sh` refuses before signing unless `<run>/intranet.json` exists,
   names the run's version and revision, and records an exact status and a confirmed login. A test
   covers a missing record, a record for another revision, and a valid record.
-- [ ] M3. `docs/runbooks/releases.md` describes the order: candidate, intranet at the revision,
+  Voided 2026-11-29: superseded by EP-210 M5; `release-publish.sh` refuses without the run's `intranet.json`. {disposition=superseded-by, by=docs/plans/210-make-a-release-a-short-unattended-run-that-never-waits-on-the-operator-or-blocks-their-work.md}
+- [-] M3. `docs/runbooks/releases.md` describes the order: candidate, intranet at the revision,
   intranet record, publish. It also covers the fix-forward loop: fix, a new candidate at the same
   version, the intranet plan with the new candidate superseding the open transition, a new record,
   then publish. Release notes no longer say the intranet upgrade follows publication.
   `mori://tan/tan-ng-labs` `docs/runbooks/operations.md` pins the candidate's revision for an
   upgrade (artifact-level URI pending).
-- [ ] M4. The next release ships in this order. Its run directory holds `intranet.json` dated
+  Voided 2026-11-29: superseded by EP-210 M1 and M5, which put the intranet step inside the candidate run. {disposition=superseded-by, by=docs/plans/210-make-a-release-a-short-unattended-run-that-never-waits-on-the-operator-or-blocks-their-work.md}
+- [-] M4. The next release ships in this order. Its run directory holds `intranet.json` dated
   before the tag, and `git log` shows the tag on the revision the intranet ran.
+  Voided 2026-11-29: superseded by EP-210 M5; every release run directory from v0.24.1 to v0.30.0 holds an `intranet.json` checked before its tag, at the tagged revision. {disposition=superseded-by, by=docs/plans/210-make-a-release-a-short-unattended-run-that-never-waits-on-the-operator-or-blocks-their-work.md}
 
 
 ## Surprises & Discoveries
@@ -100,7 +104,12 @@ naming the missing record.
 
 ## Outcomes & Retrospective
 
-(To be filled during and after implementation.)
+Voided 2026-11-29, never implemented here. EP-210 folded M1 to M4 into its M5 on 2026-10-20 and
+dropped the passkey-login confirmation as a tag input: `scripts/release-intranet.sh` upgrades the
+intranet on the candidate inside `just release-candidate` and writes `<run>/intranet.json`, and
+`release-publish.sh` refuses without it. Every release from v0.24.1 to v0.30.0 has that record,
+checked before its tag at the tagged revision. Nothing remains, and nothing moved to an ADR from
+this plan.
 
 
 ## Context and Orientation

@@ -7,8 +7,9 @@ generated:
   by: process:codex-cli
   at: "2026-10-23T02:09:00Z"
 requestId: IR-37
-status: proposed
+status: withdrawn
 targetPlan: mori://shinzui/nagare/plans/219-profile-the-image-publication-and-site-deployment-path-and-remove-its-measured-waste
+resolution: "Withdrawn 2026-11-29 with ExecPlan 219, which was never implemented. The opt-in tracing AC-2 and AC-3 ask for shipped through ExecPlan 224 (Nagare.Inventory.Trace, NAGARE_TRACE=1 and NAGARE_TRACE_FILE, documented in docs/runbooks/inventory-operations.md), and ExecPlan 222 profiled the image publication and site deployment path with those traces (docs/audits/ep222-static-publication.md). The typed-config load that dominates an unchanged publish is left to ExecPlan 275 and IR-49."
 origin: mori://tan/tan-ng-labs
 acceptanceCriteria:
   - id: AC-1

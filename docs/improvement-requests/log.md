@@ -1,5 +1,8 @@
 # Bundle Update Log
 
+## 2026-11-29
+* **Update**: Withdraw [IR-37](profile-the-complete-image-publication-and-site-deployment-path.md) with ExecPlan 219, never implemented: its tracing shipped through ExecPlan 224 and the publication path's profiling through ExecPlan 222.
+
 ## 2026-11-26
 * **Update**: Complete [IR-55](provision-app-object-storage-isolated-content-domains-and-rotating-signing-keys.md) through docs/masterplans/39-provision-app-object-storage-isolated-content-domains-and-rotating-signing-keys.md (commit 9fa0b262): app object buckets with keyless per-workload cloud identities, isolated wildcard content domains, and rotating signing key sets.
 
