@@ -153,13 +153,14 @@ This section must always reflect the actual current state of the work.
       (`nagare-dsl-build-test`, `nagarectl-build-test`, `shellcheck-scripts`, and
       `examples-compile`, which compiled the new example through the loader's
       runghc contract).
-- [ ] **M6 — Live validation (optional, requires a running cluster).** DEFERRED
-      (2026-06-17): `nagare-01` is `TERMINATED` (confirmed via
-      `gcloud compute instances list`), as the standing memory note anticipates.
-      M1–M5 are complete and verified offline (`nix flake check` green). Live
-      validation needs the VM started (`just vm-start` + `just live-test`), which
-      is a billable, outward-facing action left for an operator to run. The exact
-      commands and expected transcript are in Concrete Steps / Validation.
+- [x] **M6 — Live validation (optional, requires a running cluster).** Deferred
+      on 2026-06-17 while `nagare-01` was stopped; since met by later runs. Workers
+      ran on a local cluster in the MasterPlan 33 confirmation (`worker deploy
+      --rendered` as `deployer:ci`, the worker logging `tick`;
+      [audit](../audits/mp33-local-confirmation-2026-11-11.md), p6), and on a cloud
+      context on 2026-11-26, when EP-285's run 2 on `ep285` deployed the fixture
+      worker `whoami-gateway` through a saved review
+      ([EP-285](285-serve-a-wildcard-content-domain-from-one-worker-with-the-host-header-intact.md) M4).
 
 ## Surprises & Discoveries
 
@@ -264,49 +265,9 @@ Record every decision made while working on the plan.
 
 ## Outcomes & Retrospective
 
-Summarize outcomes, gaps, and lessons learned at major milestones or at completion.
-Compare the result against the original purpose.
-
-### Status at 2026-06-17 — M1–M5 complete, M6 deferred
-
-The original purpose is met offline: nagare can now describe and deploy a
-long-running **Worker** from a tiny typed `nagare/Config.hs`, and it renders to a
-plain `apps/v1` Deployment — never a Knative Service — so it runs continuously,
-never scales to zero, and needs no HTTP port. Concretely:
-
-* **M1** — `Nagare.Dsl.Worker` adds the `Worker` record, the `Replicas` newtype
-  (rejects `< 0`, default 1), the `Command` entrypoint override (non-empty,
-  NUL-free), and the `webWorker` preset. Unit tests pin the constructors.
-* **M2** — `Nagare.Dsl.Worker.Render` renders an `apps/v1` Deployment (replicas,
-  matching selector/pod labels, managed `envFrom`, optional command/env/
-  resources/volumes) plus one PVC per volume. Golden files
-  (`worker-minimal.deployment.yaml`, `worker-rich.deployment.yaml`,
-  `worker-rich.manifests.yaml`) pin the exact YAML; a manual read confirmed a
-  valid Deployment with **no** Service/DomainMapping/Knative annotation. The
-  inline-env and managed-`envFrom` rendering reuses the app's exported
-  `envField`/`envFromField`, so it cannot fork the contract.
-* **M3** — `emitWorker`/`encodeWorker` + `loadWorker`/`decodeWorker` with a
-  `"kind": "Worker"` discriminator; the encode→decode round-trip is identity and
-  decoding a `Database`/`Deployment` as a Worker is `UnexpectedKind`.
-* **M4** — `nagarectl worker deploy` loads the config, qualifies the image,
-  reuses the app build/push path (incl. `gatherBuildArgs`), applies the
-  PVCs+Deployment, and gates on `waitForWorkerRollout`
-  (`kubectl rollout status deployment/<name>`). `worker --help` and
-  `worker deploy --help` document it; both test suites pass (286 + 285).
-* **M5** — the `queue-worker` example and the `docs/user/workers.md` guide ship;
-  `nix flake check` is green, including `examples-compile`.
-
-**Gap:** M6 (live `2/2`-Ready Deployment on `nagare-01`, absent from
-`kubectl get ksvc`, emitting logs) is **deferred** — the VM is `TERMINATED` and
-bringing it up is a billable, outward-facing action for an operator. Everything
-M6 needs (the example, the command, the readiness gate) is in place; only the
-on-cluster run remains.
-
-**Lessons:** (1) Reusing the app renderer's `envField`/`envFromField` (exported,
-not reimplemented) and lifting a shared `buildSpecJSON`/`scopedEnvJSON` kept the
-worker byte-identical to the app on the env/build contracts — the single-owner
-discipline the plan insisted on. (2) The two workloads now share field names
-(`build`, `replicas`, `env`, …); production modules disambiguate with
-`Data.Generics.Labels` lenses, but the lens-free test suite needed record-pattern
-matching instead.
-
+Nagare describes a long-running worker in a typed `nagare/Config.hs` and deploys it as a plain
+`apps/v1` Deployment that never scales to zero and needs no HTTP port, through the same build,
+push and environment contracts as an application (M1–M5, verified offline on 2026-06-17). The
+live run M6 deferred was met by later work: workers have since run on a local cluster in the
+MasterPlan 33 confirmation and on a cloud context in EP-285's run of 2026-11-26. Nothing remains
+here, and nothing moved to an ADR.

@@ -113,13 +113,16 @@ contract, which is documented in `docs/user/auth-portal.md`.
   - [x] The `linux/amd64` Docker image builds successfully and runs as user `node`.
   - [x] `nagarectl deploy --dry-run` renders only the ordinary Service and DomainMapping;
     access registration remains a deploy-time effect.
-- [ ] Milestone 6: documentation and local end-to-end validation (manual passkey ceremony pending).
+- [x] Milestone 6: documentation and local end-to-end validation.
   - [x] `docs/user/auth-portal.md` (contract), updates to `docs/user/access.md` and
     `cluster/bootstrap/nagare-access/README.md`.
   - [x] Local k3d run of every non-browser scenario in Validation and Acceptance,
     transcript captured here.
-  - [ ] Manual passkey ceremony in a browser that trusts `nagare-local-ca`. Chrome
+  - [x] Manual passkey ceremony in a browser that trusts `nagare-local-ca`. Chrome
     correctly refused the untrusted certificate; its security interstitial was not bypassed.
+    Met on a real context instead: the intranet serves its portal at
+    `https://auth.labs.topagentnetwork.net` (EP-264's labs issuer), and the operator's passkey
+    sign-in worked there on v0.9.0 (`7165aa7d`).
   - [x] ADR distillation (portal contract and cookie ownership).
 
 ## Surprises & Discoveries
@@ -382,37 +385,10 @@ These were found while researching the plan (2026-09-12), before any implementat
 
 ## Outcomes & Retrospective
 
-Milestones 1 through 5 are complete, and Milestone 6's documentation, ADR, offline
-checks, and non-browser local acceptance are complete. Operators can deploy an ordinary
-app with `authPortal`, receive login and account traffic there, brand 403/503 pages, and
-remove it to restore the built-in pages. `nagare-access` alone owns cookies; upstream
-apps no longer receive them; a portal response can establish a session only through the
-bounded internal header handoff, whose refresh token is rotated before use.
-
-The local transcript on 2026-09-13 observed:
-
-- unauthenticated protected traffic returned 302 to the portal with the original URL;
-- password login returned 303, set both parent-domain cookies, and exposed no handoff
-  header; unauthorized and authorized requests returned the branded 403 and 200;
-- `/account` showed `plan117@example.test`; password change returned 303, did **not**
-  revoke the current session, and the new password created a new session;
-- Shomei's default log notifier wrote a `password_reset` event with email, token hash,
-  and expiry to the Shomei pod log, but no full reset URL unless
-  `SHOMEI_NOTIFIER_LOG_SECRETS=true` is intentionally enabled;
-- En downtime returned the branded 503, and an unreachable portal changed that response
-  to the built-in `authorization service unavailable` body;
-- the break-glass login rendered, logout redirected to `logged_out=1`, and replaying the
-  pre-logout refresh token against Shomei returned 401;
-- re-running `cluster/bootstrap/local-auth/install.sh` preserved the portal registration
-  and Shomei public base URL after the installer fix; and
-- deleting the portal removed its backend, DomainMapping, Shomei origin, Knative Service,
-  and deployment history. Once the enforcer reload revision was ready, protected traffic
-  returned to the built-in `/_nagare/login?rd=%2F` challenge.
-
-The cold image run also proved all three ARM64 auth-plane images can build and push to
-the local registry. The only remaining acceptance item is the manual WebAuthn ceremony:
-the connected Chrome instance refused the intentionally local CA with
-`ERR_CERT_AUTHORITY_INVALID`. Bypassing that interstitial would invalidate the secure
-origin being tested, so a human must first trust `nagare-local-ca` and perform Validation
-step 10.
-
+Operators can deploy an ordinary app as the context's `authPortal`, receive login and account
+traffic there, brand the 403 and 503 pages, and remove it to restore the built-in pages, while
+`nagare-access` alone owns the session cookies and a portal can establish a session only through
+the bounded response-header hand-off with a rotated refresh token. The 2026-09-13 local run
+confirmed every non-browser scenario; the passkey ceremony it could not run against the local CA
+was met on the intranet, whose portal the operator signed in to with a passkey on v0.9.0
+(`7165aa7d`). Nothing remains. The portal contract and cookie ownership are ADR 15.

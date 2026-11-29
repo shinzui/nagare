@@ -63,7 +63,7 @@ repository holds operator development material from now on, including the Pulumi
 - [x] Milestone 3 (2026-09-12T23:55Z, `faa60f7`): removed `nixos/hosts/nagare-01/secrets/nagare-01.yaml` and `cluster/secrets/*.yaml`; the fixture now reads `secrets/example.yaml`, encrypted to example recipient `age13dryrvm279xsxwtuun8xuy6u9eehjthz78e0823excrf6yrn6u0s5ssw63` (private key discarded), which both `.sops.yaml` files name. Updated `docs/user/{secrets,reference,onboarding-bring-your-own-project,accessing-the-host,cdn,static-hosting}.md` and `docs/runbooks/disaster-recovery.md`. Gates: `./nixos` fixture evaluates and `nix flake check ./nixos --no-build --all-systems` passes; `just docs-validate` OK; recipient grep empty outside `docs/plans/`; only `example.yaml` tracked under the secrets paths.
 - [x] Milestone 4 (2026-09-13T00:05Z): fresh clones of both repositories in the session scratchpad, scratch `XDG_CONFIG_HOME`/`XDG_STATE_HOME`, wired per the private `README.md`. Target check OK; backend `gs://tan-nb-exp-nagare-pulumi-state/nagare/tan-nb-exp`; `pulumi preview --refresh` = `31 unchanged`; `scripts/host-switch.sh --dry-run` resolves the scratch host flake into the `nagare-ops` clone; cluster secrets resolve into the clone. Private repo PRIVATE, with no keys, passphrases, or state tracked. ADR 13 written.
 - [x] Documentation pass (2026-09-13): `docs/user/contexts.md` (passphrase file, reload after migration, private operator repositories), `docs/user/provisioning-with-pulumi.md`, `docs/runbooks/disaster-recovery.md`, ADR 9 amendment (`--raw`), `docs/guides/running-multiple-clusters.md`, `CLAUDE.md` (GCS backend, operator material rule), and the `nagare-ops` README (`3407dbb`).
-- [ ] Deferred to the operator: delete `~/.local/state/nagare/tan-nb-exp/state.migrated-to-gcs-20260912T233425Z` and the rotation/private-repo backups once satisfied (kept for now).
+- [-] Deferred to the operator: delete `~/.local/state/nagare/tan-nb-exp/state.migrated-to-gcs-20260912T233425Z` and the rotation/private-repo backups once satisfied (kept for now). Voided 2026-11-29: deleting local backups on the operator's laptop is an operator chore, not a deliverable of this plan. {disposition=out-of-scope}
 
 ## Surprises & Discoveries
 
@@ -204,36 +204,12 @@ were not printed):
 
 ## Outcomes & Retrospective
 
-Completed 2026-09-13. The purpose holds: a private `shinzui/nagare-ops` repository plus the public
-repository and gcloud credentials operate `tan-nb-exp` from a clean checkout. Pulumi state lives in a
-versioned GCS bucket, and the public repository ships no operator secret or recipient. All three
-acceptance observations were made in Milestone 4: a no-change preview against GCS, a host flake
-resolved from the private repository, and an empty recipient grep outside historical plans.
-
-The move surfaced three latent tooling defects that would have bitten any operator:
-
-- Pulumi passphrase handling made a real passphrase unusable. An empty variable was forced
-  everywhere, and `nagarectl` truncated the passphrase file.
-- Two context writers turned a symlinked context into a detached regular file.
-- The ADR 9 bucket-ownership guard refused every bucket on current gcloud.
-
-All three are fixed with tests (`9cc4764`, `ed238ba`). The operator chose to keep the empty
-passphrase for this cluster.
-
-Lessons:
-
-- Stale shell environments silently override context files, which nearly produced a false
-  "migrated" gate.
-- Rehearse gates from a scrubbed environment.
-- A guard refusal that turns out to be a tooling bug is still reported before re-running.
-
-Durable context is recorded in
-[ADR 13](../adr/0013-operator-deployment-material-lives-in-a-private-repository-with-remote-state.md).
-
-Not done:
-
-- Removing `.claude/hooks/guard_host_mutation.py`, which the operator asked for, was blocked by the
-  harness safety classifier and remains in place.
-- The old local state and backups await operator confirmation before deletion.
-- The 8 `AppDeploySpec` failures (duplicate `nagare-dsl` package registration) predate this plan.
-
+Completed 2026-09-13. A private `shinzui/nagare-ops` repository, the public repository and gcloud
+credentials operate `tan-nb-exp` from a clean checkout; Pulumi state lives in a versioned GCS
+bucket; the public repository ships no operator secret or recipient. The move fixed, with tests,
+three latent defects: a real Pulumi passphrase was unusable, context writers detached symlinked
+contexts, and the ADR 9 bucket-ownership guard refused every bucket on current gcloud (`9cc4764`,
+`ed238ba`). The agent guard hook this plan could not remove was removed by the operator in
+`2515c5db` (ADR 11's 2026-09-13 amendment). Nothing remains here: deleting the old local state and
+backups is left to the operator, and the 8 `AppDeploySpec` failures predated this plan. The durable
+rule is ADR 13.
