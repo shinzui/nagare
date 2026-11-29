@@ -220,7 +220,7 @@ found to apply.
 |---|-------|------|-----------|-----------|--------|
 | 162 | Define team operating requirements and decide availability for the intranet PaaS | [docs/plans/162-define-team-operating-requirements-and-decide-availability-for-the-intranet-paas.md](https://github.com/shinzui/nagare/blob/940c1481caa27e7b267f070b623201c5da31e64f/docs/plans/162-define-team-operating-requirements-and-decide-availability-for-the-intranet-paas.md) | None | None | Complete (2026-10-10: UC-3 confirmed, ADR 28 accepted) |
 | 163 | Evaluate established tooling against Nagare's managed-resource layers | [docs/plans/163-evaluate-established-tooling-against-nagare-s-managed-resource-layers.md](https://github.com/shinzui/nagare/blob/940c1481caa27e7b267f070b623201c5da31e64f/docs/plans/163-evaluate-established-tooling-against-nagare-s-managed-resource-layers.md) | EP-162 M1 (before EP-163 M3) | EP-162 | Complete (2026-10-10: RES-6 accepted; M2 partial by operator decision) |
-| 183 | Close the intranet gaps left by v0.4.0: HTTPS login, volume backups, retention and service rebuild | docs/plans/183-close-the-intranet-gaps-left-by-v0-4-0-https-login-volume-backups-retention-and-service-rebuild.md | None | EP-162 M1 | In Progress (M1 and M4 under way; M2 targets confirmed) |
+| 183 | Close the intranet gaps left by v0.4.0: HTTPS login, volume backups, retention and service rebuild | docs/plans/183-close-the-intranet-gaps-left-by-v0-4-0-https-login-volume-backups-retention-and-service-rebuild.md | None | EP-162 M1 | In Progress (M1 done; M2–M4 code shipped in v0.5.0; the native runs remain open) |
 
 Status values: Not Started, In Progress, Complete, Cancelled.
 Hard Deps and Soft Deps reference other rows by their # prefix (e.g., EP-162).
