@@ -116,6 +116,16 @@ than keep copies of the refusal tests. The regression is the `mkSiteName`, decod
 `SiteName`, and stays.
 
 
+## Outcomes & Retrospective
+
+`nagarectl` now refuses, at configuration load, a site name that begins with `preview-`, contains
+`-pr-` or ends with `-pr`, and a preview whose Service name would exceed 63 characters, so every
+site and preview maps to a distinct scope, Knative Service name and preview prefix; F99's
+over-long preview hostnames are refused in the same change (`8dc0c4b5`, first released in
+v0.6.4). M1 showed that every collision failed closed and that the intranet held no affected
+scope, so no existing identity changed. Nothing remains, and nothing moved to an ADR.
+
+
 ## Context and Orientation
 
 Run commands from the repository root. A *scope* is an independently versioned set of resource

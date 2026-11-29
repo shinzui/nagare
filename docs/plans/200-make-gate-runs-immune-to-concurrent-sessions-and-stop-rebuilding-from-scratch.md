@@ -147,6 +147,14 @@ land" behave exactly as today.
 
 ## Outcomes & Retrospective
 
+Every gate now runs on a commit in one of two kept gate slots, so another session's edits, builds
+or commits can no longer turn it red, and a warm slot rebuilds only what changed (`nagarectl-build`
+12.5 s against 500–630 s cold; `8ab97b56`). The full gate reuses the same tree's fast record
+(`fa3205be`, `0ed88c6b`), local auth-plane image builds are incremental (`d70a12db`), and, with the
+operator's approval, the flake check tests `nagarectl` only on x86_64-linux (`36ea3e5c`), which
+took a post-land full gate from 873 s to 598 s. Nothing remains; the landing and record rules are
+unchanged, so nothing moved to an ADR.
+
 
 ## Context and Orientation
 

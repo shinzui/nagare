@@ -90,6 +90,15 @@ restored and pruned. A restore of such a run uses the databases the run actually
   pruned as current.
   Date: 2026-10-20
 
+## Outcomes & Retrospective
+
+Ingest, freshness and prune now accept a scheduled run signed under any converged revision of its
+schedule, and an app-database restore uses the databases the run actually holds, so adding a
+logical database or changing a server image no longer strands earlier recovery points
+(`5fc3bf7d`). The native app-database smoke confirmed it on a disposable local context, and it
+shipped in v0.8.0, which the intranet runs. Nothing remains, and nothing moved to an ADR.
+
+
 ## Context and Orientation
 
 - `cli/nagarectl/src/Nagare/Inventory/BackupReceipt.hs`: `scheduledExpectationWith` and the

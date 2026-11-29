@@ -412,7 +412,12 @@ queue and serves `/health/live` as the runtime user, with one config change in
 
 ## Outcomes & Retrospective
 
-(None yet.)
+An app database can now declare, reviewed like the rest of its declaration, privileges that stay
+inside its own databases: PostgreSQL `CREATE` on named schemas or on the database, with the
+migration user made a member of the runtime role, and ClickHouse database-scoped privileges for
+either user; workloads named in `owners` receive the migration Secret. The native smoke proved
+IR-35's criteria, and v0.9.0 shipped it: on the candidate Kansoku declared `createIn = [pgmq]` and
+`kansoku-server` created its queue as the runtime user. Nothing remains. The rule is ADR 31.
 
 
 ## Context and Orientation
