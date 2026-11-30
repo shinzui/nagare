@@ -142,15 +142,16 @@ spec:
             capabilities:
               drop:
                 - ALL
-          # The work intranet's worker exceeded 512Mi in its collection cycle on 2026-11-23
-          # (OOMKilled within minutes of activation); 2Gi bounds it while that is profiled.
+          # EP-281: with archives streamed to scratch, a collection cycle at the intranet's
+          # 48k backup objects peaks near 140 MB with a 1 GiB archive. Each cycle still lists
+          # every backup object (about 1.6 KB resident each), so 512Mi lasts to roughly 190k.
           resources:
             requests:
               cpu: 100m
               memory: 256Mi
             limits:
               cpu: "1"
-              memory: 2Gi
+              memory: 512Mi
           # The first activation may need a cold download of the inventory journal.
           startupProbe:
             httpGet:

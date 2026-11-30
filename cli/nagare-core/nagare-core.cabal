@@ -143,10 +143,44 @@ library
     network,
     process,
     ram,
+    streamly-core >=0.2.3 && <0.4,
     temporary,
     text,
     time,
     tls,
     unix,
     vector,
+    yaml,
+
+-- EP-281: a heap profile of one activation and three backup collection
+-- cycles at the intranet's scale. Never part of a gate; see the module.
+benchmark events-memory
+  import: common
+  type: exitcode-stdio-1.0
+  main-is: EventsMemory.hs
+  hs-source-dirs: bench
+  -- Linked as nagare-events is: threaded, default RTS options.
+  ghc-options:
+    -threaded
+    -rtsopts
+    -fno-full-laziness
+
+  build-depends:
+    aeson,
+    base,
+    bytestring,
+    containers,
+    crypton,
+    generic-lens,
+    gogol,
+    gogol-storage,
+    http-types,
+    nagare-core,
+    nagare-dsl,
+    temporary,
+    text,
+    time,
+    vector,
+    wai,
+    warp,
     yaml,

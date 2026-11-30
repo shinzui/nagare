@@ -11,6 +11,8 @@ module Nagare.Inventory.Store.S3
   , S3Response (..)
   , S3Transport
   , s3HttpTransport
+  , S3Download
+  , s3HttpDownload
   , s3ObjectOps
   , s3ObjectOpsWith
   , ensureBucket
@@ -48,6 +50,9 @@ import Nagare.Inventory.ScheduledStore (StoredObject (..), VersionedObject (..),
 import Nagare.Inventory.Store.ObjectOps
 import Network.HTTP.Client qualified as HTTP
 import Network.HTTP.Types (Method, methodGet, methodPut, statusCode)
+import Streamly.Data.Fold qualified as Fold
+import Streamly.Data.Stream qualified as Stream
+import System.IO (IOMode (WriteMode), withBinaryFile)
 import System.Posix.Files (fileMode, getFileStatus)
 import Text.Printf (printf)
 
@@ -159,30 +164,75 @@ s3ObjectOps endpoint credentials = (`s3ObjectOpsWith` endpoint) <$> s3HttpTransp
 -- at every request, so a workstation forward that exited is reopened.
 s3HttpTransport :: IO (Either Text (Text, Text)) -> S3Credentials -> IO S3Transport
 s3HttpTransport reach credentials = do
-  manager <- HTTP.newManager HTTP.defaultManagerSettings {HTTP.managerResponseTimeout = HTTP.responseTimeoutMicro 30000000}
+  manager <- s3Manager
   pure $ \method path query extra payload ->
-    reach >>= \case
+    signedRequest reach credentials method path query extra payload >>= \case
       Left reason -> pure (Left reason)
-      Right (baseUrl, hostName) -> do
-        now <- getCurrentTime
-        let headers = signedHeaders credentials "us-east-1" now method hostName path query extra payload
+      Right prepared -> do
         result <- try $ do
-          initial <- HTTP.parseRequest (T.unpack (baseUrl <> TE.decodeUtf8 (encode False path)))
-          let prepared =
-                initial
-                  { HTTP.method = method
-                  , HTTP.requestHeaders = [(CI.mk name, value) | (name, value) <- headers, name /= "host"]
-                  , HTTP.requestBody = HTTP.RequestBodyBS payload
-                  , HTTP.queryString = if null query then "" else "?" <> BS.intercalate "&" [encode True k <> "=" <> encode True v | (k, v) <- sortOn fst query]
-                  }
           response <- HTTP.httpLbs prepared manager
           pure
             ( S3Response
                 (statusCode (HTTP.responseStatus response))
-                [(CI.foldedCase name, value) | (name, value) <- HTTP.responseHeaders response]
+                (foldedHeaders response)
                 (LBS.toStrict (HTTP.responseBody response))
             )
-        pure (first (\(err :: SomeException) -> "object store request failed: " <> T.pack (takeWhile (/= '\n') (show err))) result)
+        pure (first requestFailure result)
+
+-- | One signed GET whose body, once its status and lower-cased headers are
+-- accepted, goes to a file as it arrives: the bytes written, or why nothing
+-- or not all of it was. A refused answer's body is not read.
+type S3Download = Text -> [(Text, Text)] -> (Int -> [(ByteString, ByteString)] -> Either Text FilePath) -> IO (Either Text Integer)
+
+-- | 'S3Download' over HTTP. A backup archive can be larger than the
+-- lifecycle worker's memory limit, so its body is never held whole (EP-281).
+s3HttpDownload :: IO (Either Text (Text, Text)) -> S3Credentials -> IO S3Download
+s3HttpDownload reach credentials = do
+  manager <- s3Manager
+  pure $ \path query accept ->
+    signedRequest reach credentials methodGet path query [] "" >>= \case
+      Left reason -> pure (Left reason)
+      Right prepared -> do
+        result <- try $ HTTP.withResponse prepared manager $ \response ->
+          case accept (statusCode (HTTP.responseStatus response)) (foldedHeaders response) of
+            Left reason -> pure (Left reason)
+            Right file -> do
+              -- A connection lost mid-body is an HTTP exception, answered
+              -- below; only the scratch file's own failure is caught here.
+              written <- try $ withBinaryFile file WriteMode $ \handle ->
+                Stream.fold
+                  (Fold.foldlM' (\total chunk -> BS.hPut handle chunk >> pure (total + toInteger (BS.length chunk))) (pure 0))
+                  (Stream.takeWhile (not . BS.null) (Stream.repeatM (HTTP.brRead (HTTP.responseBody response))))
+              pure (first (\(_ :: IOException) -> "an object version could not be written to scratch") written)
+        pure (either (Left . requestFailure) id result)
+
+s3Manager :: IO HTTP.Manager
+s3Manager = HTTP.newManager HTTP.defaultManagerSettings {HTTP.managerResponseTimeout = HTTP.responseTimeoutMicro 30000000}
+
+signedRequest :: IO (Either Text (Text, Text)) -> S3Credentials -> Method -> Text -> [(Text, Text)] -> [(ByteString, ByteString)] -> ByteString -> IO (Either Text HTTP.Request)
+signedRequest reach credentials method path query extra payload =
+  reach >>= \case
+    Left reason -> pure (Left reason)
+    Right (baseUrl, hostName) -> do
+      now <- getCurrentTime
+      let headers = signedHeaders credentials "us-east-1" now method hostName path query extra payload
+      parsed <- try (HTTP.parseRequest (T.unpack (baseUrl <> TE.decodeUtf8 (encode False path))))
+      pure $ case parsed of
+        Left err -> Left (requestFailure err)
+        Right initial ->
+          Right
+            initial
+              { HTTP.method = method
+              , HTTP.requestHeaders = [(CI.mk name, value) | (name, value) <- headers, name /= "host"]
+              , HTTP.requestBody = HTTP.RequestBodyBS payload
+              , HTTP.queryString = if null query then "" else "?" <> BS.intercalate "&" [encode True k <> "=" <> encode True v | (k, v) <- sortOn fst query]
+              }
+
+foldedHeaders :: HTTP.Response body -> [(ByteString, ByteString)]
+foldedHeaders response = [(CI.foldedCase name, value) | (name, value) <- HTTP.responseHeaders response]
+
+requestFailure :: SomeException -> Text
+requestFailure err = "object store request failed: " <> T.pack (takeWhile (/= '\n') (show err))
 
 s3ObjectOpsWith :: S3Transport -> S3Endpoint -> ObjectOps
 s3ObjectOpsWith request endpoint =
@@ -300,9 +350,10 @@ listedKeys body
 -- | In-process reads of a versioned backup bucket (EP-233): the live
 -- versions under a prefix through paginated ListObjectVersions, and an
 -- exact-version GET whose @x-amz-version-id@ must name the version asked
--- for. A failed or partial answer is an error, never an empty listing.
-s3VersionedReader :: S3Transport -> Text -> VersionedReader
-s3VersionedReader request bucket = VersionedReader list readAt
+-- for. A failed or partial answer is an error, never an empty listing. The
+-- version's body streams to its scratch file.
+s3VersionedReader :: S3Transport -> S3Download -> Text -> VersionedReader
+s3VersionedReader request download bucket = VersionedReader list readAt
   where
     list prefix = go (0 :: Int) Nothing []
       where
@@ -323,17 +374,12 @@ s3VersionedReader request bucket = VersionedReader list readAt
                   Right (entries, next) -> maybe (pure (Right (acc <> entries))) (\m -> go (pages + 1) (Just m) (acc <> entries)) next
                 Right (S3Response status _ _) -> pure (Left ("object store version listing answered " <> T.pack (show status)))
     readAt key version path = do
-      response <- request methodGet ("/" <> bucket <> "/" <> key) [("versionId", version)] [] ""
-      case response of
-        Left reason -> pure (Left reason)
-        Right (S3Response 200 headers body)
-          | lookup "x-amz-version-id" headers == Just (TE.encodeUtf8 version) -> do
-              written <- try (BS.writeFile path body)
-              pure $ case written of
-                Left (_ :: SomeException) -> Left "an object version could not be written to scratch"
-                Right () -> Right (StoredObject version (toInteger (BS.length body)))
-          | otherwise -> pure (Left "object store answered another object version")
-        Right (S3Response status _ _) -> pure (Left ("object store version read answered " <> T.pack (show status)))
+      let accept status headers
+            | status /= 200 = Left ("object store version read answered " <> T.pack (show status))
+            | lookup "x-amz-version-id" headers /= Just (TE.encodeUtf8 version) = Left "object store answered another object version"
+            | otherwise = Right path
+      written <- download ("/" <> bucket <> "/" <> key) [("versionId", version)] accept
+      pure (StoredObject version <$> written)
 
 -- | The live versions of one ListObjectVersions page under @prefix@, and the
 -- markers of the next page. A key whose latest entry is a delete marker is

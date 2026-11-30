@@ -726,6 +726,7 @@ test-suite nagarectl-test
     AppDeployPhaseSpec
     AppDeploySpec
     AppOwnedDatabaseSpec
+    BackupReaderStreamSpec
     BucketCloudAccessSpec
     BucketCloudScopeSpec
     CertificateMigrationSpec

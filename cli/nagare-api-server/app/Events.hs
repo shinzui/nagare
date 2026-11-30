@@ -37,7 +37,7 @@ import Nagare.Events.Webhook.Transport (httpSend, productionAddressPolicy, webho
 import Nagare.Inventory.Store (InventoryStore, openFilesystemStoreReadOnly, openObjectStoreReadOnly)
 import Nagare.Inventory.Store.Gogol (StorageEnv, gogolObjectOpsWithEnv, gogolVersionedReader, inventoryManagerSettings)
 import Nagare.Inventory.Store.ObjectOps (ObjectOps (getObjects, listObjects))
-import Nagare.Inventory.Store.S3 (S3Credentials (..), readCredentialFile, s3HttpTransport, s3VersionedReader)
+import Nagare.Inventory.Store.S3 (S3Credentials (..), readCredentialFile, s3HttpDownload, s3HttpTransport, s3VersionedReader)
 import Nagare.Inventory.Store.Service (ServiceStore (..), ServiceStoreConfig (..), openServiceStore, serviceWriterEnv)
 import Nagare.Resource.Types (ContextBinding (..), PhysicalIdentity, mkContextId, mkName, mkPhysicalIdentity, nameText)
 import Network.HTTP.Types (status200, status404, status503)
@@ -193,8 +193,10 @@ backupAccess choice gcsEnv signing = case choice of
         case (,) <$> key <*> secret of
           Just (k, v) | not (null k) && not (null v) -> pure (S3Credentials (Text.pack k) (Text.pack v))
           _ -> die "--backup-minio needs --backup-credentials or AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY"
-    transport <- s3HttpTransport (pure (Right (endpoint, Text.drop 7 endpoint))) given
-    pure (Just (BackupAccess (MinioBackend (MinioRef endpoint bucket "")) (s3VersionedReader transport bucket) ("s3://" <> bucket <> "/") signing))
+    let reach = pure (Right (endpoint, Text.drop 7 endpoint))
+    transport <- s3HttpTransport reach given
+    download <- s3HttpDownload reach given
+    pure (Just (BackupAccess (MinioBackend (MinioRef endpoint bucket "")) (s3VersionedReader transport download bucket) ("s3://" <> bucket <> "/") signing))
 
 onOff :: ReadM Bool
 onOff = eitherReader $ \case

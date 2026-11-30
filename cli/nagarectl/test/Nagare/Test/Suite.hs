@@ -19,6 +19,7 @@ import AppDatabaseTaskSpec (appDatabaseTaskTests)
 import AppDatabaseWorldSpec (appDatabaseWorldTests)
 import AppDeploySpec (appDeployTests)
 import AppOwnedDatabaseSpec (appOwnedDatabaseTests)
+import BackupReaderStreamSpec (backupReaderStreamTests)
 import BucketCloudAccessSpec (bucketCloudAccessTests)
 import BucketCloudScopeSpec (bucketCloudScopeTests)
 import CertificateMigrationSpec (certificateMigrationTests)
@@ -258,6 +259,7 @@ main = do
             , inventoryJournalHeadAdvanceTests
             , eventsSourceTests
             , eventsBackupTests
+            , backupReaderStreamTests
             , eventsDeliveryTests
             , eventsDeploymentTests
             , eventsChangeTests

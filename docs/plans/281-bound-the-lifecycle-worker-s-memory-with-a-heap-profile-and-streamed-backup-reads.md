@@ -9,6 +9,12 @@ provenance:
     model: "claude-opus-5-5"
     harness: "claude-code"
     at: 2026-11-23T20:33:04Z
+  revisions:
+    - model: "claude-opus-5-5"
+      harness: "claude-code"
+      at: 2026-11-30T23:07:52Z
+      mode: "implement"
+      note: "M1 synthetic heap profile, M2 streamed S3 reads, M3 limit to 512Mi; listing growth deferred to an operator decision"
 ---
 
 # Bound the lifecycle worker's memory with a heap profile and streamed backup reads
@@ -43,21 +49,42 @@ and the worker's limit goes back to a small fixed value.
 
 ## Progress
 
-- [ ] M1: a reproducible heap profile of one activation and three collection cycles against a
-  local copy of the intranet journal, reviews and a synthetic 1 GiB archive, with the profile and
-  the peak recorded here.
-- [ ] M2: the S3 versioned reader (`cli/nagare-core/src/Nagare/Inventory/Store/S3.hs`, `readAt`)
-  and any other whole-body archive read found by M1 stream with streamly; the listing in
-  `listRoots` (`cli/nagare-core/src/Nagare/Events/BackupCollector.hs`) no longer holds every
-  object of every key-space root at once if M1 shows it matters.
-- [ ] M3: the cloud worker's limit in `cluster/bootstrap/lifecycle-events/lifecycle-events-cloud.yaml.tmpl`
-  returns from 2Gi to a value M1's peak justifies, with the local template kept equal; landed with
-  the full gate green.
+- [x] M1 (2026-11-30): `benchmark events-memory` (`cli/nagare-core/bench/EventsMemory.hs`) runs one
+  activation and three collection cycles of the real collector and a real reader, over HTTP,
+  against an in-process fake bucket at the intranet's scale, with a 1 GiB archive in cycle 2.
+  Synthetic data (operator, 2026-11-30), so the journal and reviews are not in it. Peaks with
+  `+RTS -T -hT -i0.5 -s`:
+
+  ```text
+  run                   max live   RTS in use   max RSS
+  gcs, 47,922 objects     25 MiB       95 MiB    137 MB
+  s3,  47,922 objects     49 MiB      144 MiB    182 MB
+  gcs, 191,688 objects    95 MiB      301 MiB    353 MB
+  ```
+
+  The peak is the listing, not the archive: cycle 2 adds nothing over cycle 1 beyond garbage. At
+  48k objects the heap is mostly `ARR_WORDS`; at 192k it is `Text`, `Integer`, `Map` nodes and
+  `VersionedObject`, about 0.5 KiB live (1.6 KB resident) per listed object.
+- [ ] M2: done for the archive reads, not for the listing. The S3 reader's `readAt` streams the
+  body to scratch with streamly (`s3HttpDownload`). `BackupReaderStreamSpec` sends half an archive
+  and waits for it on disk before sending the rest. It passes for both readers and fails for each
+  when its body is buffered (checked 2026-11-30 by mutating `s3HttpDownload` and the gogol
+  `readAt`). The listing is unchanged: see Surprises & Discoveries and the Decision Log.
+- [ ] M3: the cloud limit is 512Mi, equal to the local template (2026-11-30). Pending: the full
+  gate on the landed commit and a day on the intranet at 512Mi without a restart after the
+  release that carries it.
 
 
 ## Surprises & Discoveries
 
-(None yet.)
+- Streaming `listRoots` alone cannot bound the worker. The collector's baseline is fixed at
+  activation and `recent` keeps 256 runs, so every cycle lists, decodes and filters every backup
+  object since activation, and looks up every older post-activation run in the feed. Memory grows
+  linearly with the bucket (M1's table), about 1,250 objects a day on the intranet.
+- A false peak of 850 MiB live (2 GiB in use) in the first M1 runs came from the harness itself: a
+  lazy `foldl` over the archive's chunks while signing its receipt. crypton's `hashlazy` in
+  `sha256File` was suspected and cleared by measurement (25 MiB live with it, after the harness
+  fix), so the verifier is unchanged.
 
 
 ## Decision Log
@@ -67,6 +94,22 @@ and the worker's limit goes back to a small fixed value.
   Rationale: streamly is the operator's standard (2026-11-23). Gogol's download API returns a
   conduit stream, so draining it into a file with conduit's `sinkFile` needs no adapter.
   Date: 2026-11-23.
+- Decision: M1 uses synthetic data at the intranet's scale, not a copy of the intranet's state
+  bucket (operator, 2026-11-30). The harness profiles by closure type (`-hT`) on a threaded,
+  non-profiled build, as `nagare-events` is linked, instead of `-prof`.
+  Rationale: no read outside the active context, and no profiling build of gogol. Closure types
+  were enough to name the growth.
+  Date: 2026-11-30.
+- Decision: `s3VersionedReader` takes an `S3Download` beside its `S3Transport`. The download checks
+  the status and the version header before opening the scratch file, so a refused answer writes
+  nothing.
+  Date: 2026-11-30.
+- Decision: leave the listing as it is in this plan, and set the limit to 512Mi.
+  Rationale: bounding the listing needs the collector to advance its baseline as runs resolve (a
+  watermark), which changes the collector state that decides what is announced. That is a design
+  decision for the operator, not part of this plan. At 1.6 KB resident per object, 512Mi lasts to
+  roughly 190k objects, about four months from 2026-11-23 at the current rate.
+  Date: 2026-11-30.
 
 
 ## Outcomes & Retrospective
@@ -99,7 +142,28 @@ the limit.
 
 ## Concrete Steps
 
-Recorded when M1 runs.
+From `cli/nagarectl`, build the harness and run it from a scratch directory. The arguments are the
+provider, the live objects already in the bucket, and the large archive's size in MiB:
+
+```bash
+cabal build -v1 --enable-benchmarks nagare-core:bench:events-memory
+B=$(cabal list-bin -v0 --enable-benchmarks nagare-core:bench:events-memory)
+cd "$(mktemp -d)" && /usr/bin/time -l "$B" gcs 47922 1024 +RTS -T -hT -i0.5 -s -RTS
+```
+
+It prints the live and peak heap after activation and each cycle, and writes
+`events-memory.hp` (`hp2ps -c events-memory.hp` renders it). Expected at 47,922 objects with GCS:
+
+```text
+cycle 2: listed 47908, verified 1, deferred 3, failures []
+cycle 2: live 1 MiB, max live 25 MiB, max in use 95 MiB
+```
+
+The streaming test runs with the suite:
+
+```bash
+cd cli/nagarectl && "$(cabal list-bin -v0 nagarectl-test)" -p 'BackupReaderStream'
+```
 
 
 ## Validation and Acceptance

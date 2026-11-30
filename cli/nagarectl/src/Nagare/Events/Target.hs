@@ -27,7 +27,7 @@ import Nagare.Inventory.ScheduledStore (VersionedReader, readSecretField, readSe
 import Nagare.Inventory.Store.ObjectOps
 import Nagare.Inventory.Store.ObjectTarget (forwardedReach, kubectlForward, objectInventoryStoreUrl, objectStoreOps)
 import Nagare.Inventory.Store.Remote (remoteBackupReader, remoteObjectOps)
-import Nagare.Inventory.Store.S3 (S3Credentials (..), s3HttpTransport, s3VersionedReader)
+import Nagare.Inventory.Store.S3 (S3Credentials (..), s3HttpDownload, s3HttpTransport, s3VersionedReader)
 import Nagare.Inventory.Store.Target (remoteInventoryUrl)
 import Nagare.Resource.Types
 import Nagare.Target
@@ -89,7 +89,8 @@ targetBackupReader target = \case
             then pure (pure (Right (ref ^. #endpoint, T.drop 7 (ref ^. #endpoint))))
             else forwardedReach (kubectlForward context "nagare-system" "minio" "9000")
         transport <- s3HttpTransport reach credentials
-        pure (Right (s3VersionedReader transport (ref ^. #bucket)))
+        download <- s3HttpDownload reach credentials
+        pure (Right (s3VersionedReader transport download (ref ^. #bucket)))
 
 -- | A schedule's HMAC key and its Secret's live UID, read through kubectl.
 targetSigningKey :: ActiveTarget -> SigningRef -> IO (Either Text (Text, PhysicalIdentity))

@@ -1,5 +1,8 @@
 # Bundle Update Log
 
+## 2026-11-30
+* **Addition**: FRIC-28 records detour environment friction with mori://shinzui/nagare: Aliased ls, cat and du in the agent shell
+
 ## 2026-11-25
 
 * **Update**: FRIC-27 resolved: Resolved: the cause was the plan's command, now corrected
