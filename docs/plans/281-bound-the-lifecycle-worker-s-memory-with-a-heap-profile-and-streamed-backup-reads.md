@@ -107,8 +107,12 @@ and the worker's limit goes back to a small fixed value.
 - Decision: leave the listing as it is in this plan, and set the limit to 512Mi.
   Rationale: bounding the listing needs the collector to advance its baseline as runs resolve (a
   watermark), which changes the collector state that decides what is announced. That is a design
-  decision for the operator, not part of this plan. At 1.6 KB resident per object, 512Mi lasts to
-  roughly 190k objects, about four months from 2026-11-23 at the current rate.
+  decision for the operator, not part of this plan. At about 1.5 KB resident per listed object
+  (137 MB at 47,922 objects, 353 MB at 191,688), collection alone reaches 512Mi near 300k objects.
+  Schedule loading is not in the profile, so the headroom it needs is a guess; keeping about 180 MB
+  free for it puts the limit near 190k objects, about four months from 2026-11-23 at the 1,250 a
+  day measured then. The bucket grows only while old backups are not retired by the reviewed
+  retirement command, which has not been checked on the intranet.
   Date: 2026-11-30.
 
 
