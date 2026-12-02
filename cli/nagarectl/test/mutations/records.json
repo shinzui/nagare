@@ -1282,5 +1282,29 @@
     "suite": "nagarectl",
     "pattern": "/only a key set's own Secret among Secrets/",
     "expect": "test-fails"
+  },
+  {
+    "record": "EP288-split-drops-ancestors",
+    "suite": "nagarectl",
+    "pattern": "/kept run depends on/ || /IR-56 AC-4/",
+    "expect": "test-fails"
+  },
+  {
+    "record": "EP288-admission-ignores-chain",
+    "suite": "nagarectl",
+    "pattern": "/IR-56 AC-4/",
+    "expect": "test-fails"
+  },
+  {
+    "record": "EP288-grade-ignores-break",
+    "suite": "nagarectl",
+    "pattern": "/IR-56 AC-2/",
+    "expect": "test-fails"
+  },
+  {
+    "record": "EP288-ingest-ignores-base",
+    "suite": "nagarectl",
+    "pattern": "/chained run is ingested only after its base/",
+    "expect": "test-fails"
   }
 ]

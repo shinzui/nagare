@@ -1,0 +1,13 @@
+diff --git a/cli/nagarectl/src/Nagare/Inventory/BackupRetention.hs b/cli/nagarectl/src/Nagare/Inventory/BackupRetention.hs
+index 374997ff..63536ef2 100644
+--- a/cli/nagarectl/src/Nagare/Inventory/BackupRetention.hs
++++ b/cli/nagarectl/src/Nagare/Inventory/BackupRetention.hs
+@@ -105,7 +105,7 @@ splitChainsByRetention ::
+   Either Text (RetentionSplit key)
+ splitChainsByRetention policy objective now bases points = do
+   split <- splitByRetention policy objective now points
+-  let closure = chainAncestors bases (Set.fromList (kept split))
++  let closure = Set.fromList (kept split)
+       (ancestors, past) = partition (`Set.member` closure) (pastPolicy split)
+       times = Map.fromList points
+   pure

@@ -1,0 +1,16 @@
+diff --git a/cli/nagare-core/src/Nagare/Inventory/BackupFreshness.hs b/cli/nagare-core/src/Nagare/Inventory/BackupFreshness.hs
+index 1eca9d33..763d8927 100644
+--- a/cli/nagare-core/src/Nagare/Inventory/BackupFreshness.hs
++++ b/cli/nagare-core/src/Nagare/Inventory/BackupFreshness.hs
+@@ -131,10 +131,7 @@ gradeRecoveryPoints :: RecoveryPointObjective -> UTCTime -> [(UTCTime, Bool)] ->
+ gradeRecoveryPoints selected now points breaks =
+   RecoveryPointGrade
+     { objective = selected
+-    , freshness = case (newestBreak, graded) of
+-        (Just _, Fresh age) -> Breached age
+-        (Just _, Deteriorating age) -> Breached age
+-        _ -> graded
++    , freshness = graded
+     , latestPending = not (null points) && not (any (\(time, pending) -> time == newest && not pending) points)
+     , chainBreak = newestBreak
+     }

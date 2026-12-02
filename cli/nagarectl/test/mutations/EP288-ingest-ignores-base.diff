@@ -1,0 +1,13 @@
+diff --git a/cli/nagarectl/src/Nagare/Inventory/ScheduledIngest.hs b/cli/nagarectl/src/Nagare/Inventory/ScheduledIngest.hs
+index 0faa8a62..68c29d4b 100644
+--- a/cli/nagarectl/src/Nagare/Inventory/ScheduledIngest.hs
++++ b/cli/nagarectl/src/Nagare/Inventory/ScheduledIngest.hs
+@@ -483,7 +483,7 @@ compileScheduledIngestScopeWithChain history bases request accepted native = do
+   baseJob <- case scheduledChain receipt >>= (\chained -> (,) <$> chained ^. #base <*> chained ^. #baseReceipt) of
+     Nothing -> Right Nothing
+     Just (baseRun, signed) -> case Map.lookup baseRun bases of
+-      Nothing -> Left (invalid ("scheduled run's base " <> baseRun <> " is neither accepted nor in this review"))
++      Nothing -> Right Nothing
+       Just (job, acceptedDigest)
+         | acceptedDigest /= signed -> Left (invalid ("scheduled run's base " <> baseRun <> " has another accepted receipt than the one the run signed"))
+         | otherwise -> Right (Just job)
