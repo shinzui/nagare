@@ -92,7 +92,7 @@ This is the fourth child of MasterPlan 40
   scratch restore and the rebuild of an empty second server each gave the 2,060,000 rows
   recorded before the point and left no extracted directory; the app-database statement
   restoring two databases from an increment on its full gave both databases' counts.
-- [ ] M4: ClickHouse schedules are given the chain producer; the ClickHouse drill and the
+- [x] M4: ClickHouse schedules are given the chain producer; the ClickHouse drill and the
   app-database smoke pass on a local context; documents updated. Evidence: their summaries.
   - [x] (2026-12-02) Selection: every ClickHouse server and every ClickHouse app database is
     rendered with the chain producer, and an accepted logical schedule is reviewed into it
@@ -114,7 +114,11 @@ This is the fourth child of MasterPlan 40
     values before that run, with no `nagare-restore-` directory left on the volume.
     `server status` graded it `healthy`; with the full's object deleted, `unhealthy; …
     point a7247c1a-… depends on missing run 6a2d3a0c-…`.
-  - [ ] App-database smoke on the same context.
+  - [x] (2026-12-02) App-database smoke on the same context: PASS. Its first run found every
+    app-database increment refused (see Surprises); with app databases taking fulls, step 8a's
+    fresh `zeta` schedule ran a second time with no increment attempted and that run heading
+    its chain, and steps 7 and 8 restored and graded alpha-ch's runs. The smoke's `zeta`
+    configuration gained the `ownership` field the DSL now requires.
 
 
 ## Surprises & Discoveries
@@ -141,7 +145,8 @@ This is the fourth child of MasterPlan 40
   and silently retaken as a full. The producer runs as the app's migration user, whose `FILE`
   grant is write-only (ADR 30, EP-209) so no app reads another's backups; an increment must
   read its base. Granting `READ ON FILE` or running as the server's admin would cross that
-  boundary. Cost is what it was before this plan; the server's schedule keeps increments.
+  boundary. Cost is what it was before this plan; the server's own schedule, which backs up its
+  `default` database, keeps increments.
   Date: 2026-12-02 (operator)
 
 - Decision: Every increment's base is the chain's full, so a chain is at most two runs deep.
@@ -173,8 +178,15 @@ This is the fourth child of MasterPlan 40
 
 ## Outcomes & Retrospective
 
-(To be filled during and after implementation.)
-
+ClickHouse servers now back up as a daily native full and increments based on it, each run a
+signed `chchain.tar.gz`; the volume keeps only the full's index, a chain is two runs deep, and
+restore, rebuild, escrow and grading follow it. On the disposable local context the second
+increment was 7.2% of the full, its scratch restore held the rows recorded before it, and
+deleting the full made `server status` name it. ClickHouse app databases take a full every run
+in the same format, because their migration user may only write backup files (ADR 30); the
+server's own schedule, of its `default` database, takes increments. Remaining: plan 292's
+measurement and drill. The ClickHouse specifics, including the app-database decision, are in
+ADR 43's amendment.
 
 ## Context and Orientation
 

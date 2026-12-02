@@ -1,5 +1,8 @@
 # Bundle Update Log
 
+## 2026-12-02
+* **Update**: EP-289, EP-291: PostgreSQL 17+ and ClickHouse servers back up as a daily full and signed increments (`pgchain.tar`, `chchain.tar.gz`); a ClickHouse app database takes a full every run; restoring a chain point, and recovering one by hand after a total loss.
+
 ## 2026-11-25
 * **Update**: DOC-30: resize the VM and grow the data disk on an inventory context through the context line and two reviewed `platform bootstrap` stages, with the measured Labs downtime; the legacy `infra-up` path stays for contexts without inventory history.
 

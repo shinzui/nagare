@@ -846,8 +846,8 @@ credential the dump uses, is quiesced.
 **Backups.** Each app database has its own signed schedule,
 `nagare-appdb-<name>`, on the context's recovery-point cadence. It dumps with the
 migration credential (`pg_dump -Fc` keeping owners and grants, or one ClickHouse
-`BACKUP` of all its databases, a daily full and increments on it, as
-`<Job UID>.chchain.tar.gz`) into `app-databases/<namespace>/<name>/` in the
+`BACKUP` of all its databases, a full every run because the migration user
+may only write backup files, as `<Job UID>.chchain.tar.gz`) into `app-databases/<namespace>/<name>/` in the
 backup store. To restore:
 
 ```bash

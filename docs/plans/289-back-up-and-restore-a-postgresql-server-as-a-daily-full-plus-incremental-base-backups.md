@@ -65,7 +65,7 @@ It is the second child of MasterPlan 40
   28,612. A chain with a missing link is refused: "backup at … starts at LSN 0/73000028, but
   expected 0/75000028". The image's entrypoint initializes and starts with
   `-c summarize_wal=on -c hba_file=…` on first run.
-- [ ] M2: a PostgreSQL 17+ server's pod runs with `summarize_wal=on` and a `pg_hba.conf` that
+- [x] M2: a PostgreSQL 17+ server's pod runs with `summarize_wal=on` and a `pg_hba.conf` that
   admits a password replication connection; an existing server takes it through one reviewed
   re-plan and restarts once. Evidence: render tests and `SHOW summarize_wal` on the local server.
   Rendering done (2026-12-02): `Nagare.Dsl.Database.databaseServerConfig` gives a 17+ server
@@ -73,8 +73,13 @@ It is the second child of MasterPlan 40
   `db-postgres.statefulset.yaml`, `db-postgres.configmap.yaml` and
   `db-postgres16.statefulset.yaml` (the pre-plan bytes with only the tag changed) pass, the
   ClickHouse goldens are unchanged, and nagare-dsl (585) and all 36 nagarectl shards pass. The
-  image takes the arguments on first initialization (M1). Remaining: the restart on re-plan,
-  observed on the local context with M6's confirmation.
+  image takes the arguments on first initialization (M1). Restart on re-plan (2026-12-02), on the
+  disposable local context: a PostgreSQL 18 server created by the released v0.32.0 nagarectl
+  ran with `summarize_wal` off, no `nagare-db-oldpg-mem` ConfigMap and the logical producer. The
+  candidate's `db create postgres oldpg --save-plan` reviewed three operations (ConfigMap
+  created, StatefulSet and backup CronJob updated); after apply the pod was replaced once
+  (StatefulSet generation 2, restart count 0), `SHOW summarize_wal` gave `on`, the CronJob ran
+  `pg_basebackup` into `pgchain.tar`, and a second re-plan had no operations.
 - [x] M3 (2026-12-02): the chain producer CronJob renders
   (`Nagare.Database.Backup.PostgresChain`), its accepted bytes yield a receipt expectation for
   `pgchain.tar`, and its receipt parses as version 6. It is not yet the selected schedule.
@@ -101,7 +106,7 @@ It is the second child of MasterPlan 40
   empty-database refusal; a chain without its full, reordered bases and a logical point with
   bases are refused) and "EP-289: a PostgreSQL server's escrow covers its chain points, under
   either format" pass; full nagarectl suite green.
-- [ ] M6: PostgreSQL 17+ servers are given the chain producer; the local confirmation passes
+- [x] M6 (2026-12-02): PostgreSQL 17+ servers are given the chain producer; the local confirmation passes
   end to end (produce, ingest, grade, scratch restore, delete an increment and see the breach);
   user and runbook pages describe it. Evidence: the transcript summary in this section.
   - [x] (2026-12-02) Selection: `scheduledProducer` gives PostgreSQL 17+ the chain producer
@@ -117,9 +122,16 @@ It is the second child of MasterPlan 40
     log moved to `/scratch/run`.
   - [x] (2026-12-02) Documents: user guide (producer, chain total-loss procedure), managed
     databases, capability limits, runbook inventory; ADR 43 amended.
-  - [ ] The k3d inventory run (produce, ingest, grade, scratch restore, delete an increment and
-    see the breach). Blocked: the existing `local` cluster refuses reviews with "platform
-    foundation scope is absent from accepted inventory history".
+  - [x] (2026-12-02) The k3d inventory run, on a disposable local context bootstrapped from
+    00524e55 (`scripts/site-access-drill.sh` with `NAGARE_DRILL_BOOTSTRAP_ONLY=1`; the operator's
+    `local` context has no accepted platform foundation): a PostgreSQL 18 server with
+    `summarize_wal = on`, pgbench scale 70 (1,054 MB), five runs from the CronJob, ingested in
+    one review. Objects: the full 63,918,080 bytes, the increments 2,078,720, 2,007,040,
+    2,037,760 and 1,986,560 (about 3.2% each). `server status`: `healthy`. `db restore` of the
+    fourth point pinned the chain full,1,2,3,4 and its scratch database held `3000:183574`
+    rows:delta, the value before that run (live then `4000:115708`). With the third run's
+    object deleted, `server status` reported `unhealthy; hourly objective breached; point …
+    depends on missing run bdac10e0-…`.
 
 
 ## Surprises & Discoveries
@@ -205,7 +217,15 @@ It is the second child of MasterPlan 40
 
 ## Outcomes & Retrospective
 
-(To be filled during and after implementation.)
+PostgreSQL 17 and later servers now back up as a daily `pg_basebackup` full and incremental
+base backups on it, each run a signed `pgchain.tar` whose version 6 receipt names its base;
+ingestion, grading, escrow, scratch restore and rebuilt restore all follow the chain, and a
+missing link is a breach that names the run. On the disposable local context, increments of a
+1 GB database were about 3% of the full, a chain point restored the exact rows recorded before
+it, and a server from v0.32.0 took the settings through one reviewed re-plan and one restart.
+Remaining: the 5 GB measurement and the VM-loss drill belong to plan 292, and the operator's
+`local` context needs a reviewed bootstrap before it can run inventory reviews. The chain
+format and the restart on upgrade are recorded in ADR 43's amendments.
 
 
 ## Context and Orientation

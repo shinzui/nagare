@@ -171,11 +171,13 @@ three times the server's declared size, start the result privately, and load its
 dump, so a chain point restores into a scratch or rebuilt database exactly as a
 dump does. A live restore from a chain point is refused.
 
-**ClickHouse servers and app databases take native incremental backups**
-(EP-291). Their CronJob runs ClickHouse's own `BACKUP` to a directory on the
-server's volume: a full on the same cadence as PostgreSQL's, and between fulls
-an increment with `base_backup` naming that day's full, so a run uploads only
-the parts written since the full. Each run is uploaded as one
+**ClickHouse servers take native incremental backups** (EP-291). Their CronJob
+runs ClickHouse's own `BACKUP` to a directory on the server's volume: a full on
+the same cadence as PostgreSQL's, and between fulls an increment with
+`base_backup` naming that day's full, so a run uploads only the parts written
+since the full. A ClickHouse app database's runs use the same format but are
+all fulls: it backs up as its migration user, whose `FILE` grant is write-only
+so no app reads another's backups, and an increment has to read its base. Each run is uploaded as one
 `<prefix>/<Job UID>.chchain.tar.gz` with a version 6 receipt naming the full.
 The volume keeps only `backups/chain/<schedule>/head.json` and the full's
 `.backup` index, a few kilobytes. Background merges rewrite parts, so increments
@@ -740,8 +742,8 @@ cluster's workstation state. Note the start time.
      FROM File('chain/POINT_UID/') SETTINGS base_backup = File('chain/FULL_UID/')"
    ```
 
-   A full restores from `File('chain/FULL_UID/')` alone. An app database's run
-   names each of its databases: `RESTORE DATABASE a AS a_recovered, DATABASE b
+   A full restores from `File('chain/FULL_UID/')` alone, as every app-database
+   run does. An app database's run names each of its databases: `RESTORE DATABASE a AS a_recovered, DATABASE b
    AS b_recovered FROM ...`.
 
 4. **Compare the content** with what you know was written before the recovery
