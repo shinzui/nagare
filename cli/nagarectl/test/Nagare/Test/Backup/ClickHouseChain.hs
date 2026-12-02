@@ -115,7 +115,7 @@ clickHouseChainTests =
                   ]
               )
         onVolume >>= (@?= sort ["head.json", T.unpack run8])
-  , testCase "EP-291: an app database's chain backs up all its databases and signs app-database receipts" $
+  , testCase "EP-291: an app database's runs are fulls of all its databases, signed as app-database receipts" $
       withSystemTempDirectory "nagare-chchain-app" $ \directory -> do
         world <- newWorld directory
         expectation <- either (assertFailure . T.unpack) pure (appExpectation statefulUid)
@@ -125,9 +125,10 @@ clickHouseChainTests =
         _ <- either (assertFailure . T.unpack) pure (parseScheduledBackupReceipt expectation ("gs://bucket/app-databases/personal/events/" <> run1 <> ".chchain.tar.gz.receipt.json") signingKey bytes)
         second <- BS.readFile (world ^. #bucket </> "app-databases/personal/events" </> T.unpack run2 <> ".chchain.tar.gz.receipt.json")
         receipt <- either (assertFailure . T.unpack) pure (parseScheduledBackupReceipt expectation ("gs://bucket/app-databases/personal/events/" <> run2 <> ".chchain.tar.gz.receipt.json") signingKey second)
-        scheduledChain receipt @?= Just (ChainLink run1 (Just run1) (Just (contentDigest bytes)) Nothing)
-        takenAs world >>= (@?= ["DATABASE events, DATABASE events_raw full", "DATABASE events, DATABASE events_raw incremental on " <> run1])
-        sort <$> listDirectory (world ^. #volume </> "backups/chain/nagare-appdb-events") >>= (@?= sort ["head.json", T.unpack run1])
+        -- Its migration user cannot read a base (ADR 30), so it never tries an increment.
+        scheduledChain receipt @?= Just (ChainLink run2 Nothing Nothing Nothing)
+        takenAs world >>= (@?= ["DATABASE events, DATABASE events_raw full", "DATABASE events, DATABASE events_raw full"])
+        sort <$> listDirectory (world ^. #volume </> "backups/chain/nagare-appdb-events") >>= (@?= sort ["head.json", T.unpack run2])
   , testCase "EP-291: an archive that does not read back stores no receipt and keeps the head" $
       withSystemTempDirectory "nagare-chchain-corrupt" $ \directory -> do
         world <- newWorld directory

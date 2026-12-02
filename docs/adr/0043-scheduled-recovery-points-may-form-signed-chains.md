@@ -112,4 +112,8 @@ EP-291 implements decision 7 for ClickHouse servers and app databases
 - **Restore.** The point and its full are unpacked under `backups/` on the server's volume and the
   point restored with `SETTINGS base_backup` naming the full, then removed. No scratch volume.
   A chain point restores into scratch or rebuilt databases, never live.
+- **App databases take fulls.** An app database backs up as its migration user, whose `FILE`
+  grant is write-only ([ADR 30](0030-app-databases-are-reviewed-tenants-of-a-shared-server.md)) so
+  no app reads another's backups. An increment must read its base, so every app-database run is
+  a full stored as a chain of one; the server's own schedule takes the increments.
 - **Escrow.** One escrow covers a server's or app database's `.zip.gz` dumps and its chain runs.

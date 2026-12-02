@@ -104,11 +104,26 @@ This is the fourth child of MasterPlan 40
     of a chain point), managed databases, capability limits, runbook inventory, ADR 43
     amendment. The by-hand recovery was run as written against `clickhouse-server:26.8`
     and restored the point's 50,123 rows.
-  - [ ] ClickHouse drill and app-database smoke on a local context: blocked, as for plan 289,
-    by the refusal "platform foundation scope is absent from accepted inventory history".
+  - [x] (2026-12-02) ClickHouse drill, on a disposable local context bootstrapped from
+    00524e55 (the operator's `local` context has no accepted platform foundation):
+    `scripts/clickhouse-drill.sh` on `ep291-ch3` passed. The scheduled run is the full
+    (3,939,481 bytes with 300,000 bulk rows); after 10,000 more rows each, the two
+    increments are 141,439 and 282,051 bytes (the second 7.2% of the full, both based on the
+    full). Both ingested in one review; `db restore` of the second pinned the chain
+    full,second and its scratch database held 320,000 bulk rows and the three probe rows, the
+    values before that run, with no `nagare-restore-` directory left on the volume.
+    `server status` graded it `healthy`; with the full's object deleted, `unhealthy; …
+    point a7247c1a-… depends on missing run 6a2d3a0c-…`.
+  - [ ] App-database smoke on the same context.
 
 
 ## Surprises & Discoveries
+
+- The app-database producer's increments were all refused by ClickHouse and retaken as fulls,
+  and every run still succeeded, so only the app-database smoke's chain check saw it; the native
+  harness had run as the admin user. Evidence: `nagare-appdb-alpha-ch-s1202203915-i` logs
+  `ACCESS_DENIED … READ ON FILE` then `incremental backup refused; taking a full`. It led to
+  the decision that app databases take fulls.
 
 - A merge that rewrites the full's parts makes the next increment as large as the full. After
   `OPTIMIZE TABLE … FINAL`, an increment against the full was 44 MiB against the full's
@@ -119,6 +134,15 @@ This is the fourth child of MasterPlan 40
 
 
 ## Decision Log
+
+- Decision: A ClickHouse app database's runs are all fulls, stored as chains of one; its
+  schedule's full interval is zero, so the source names no base and no increment is tried.
+  Rationale: the app-database smoke showed every increment refused (`Code: 497 … READ ON FILE`)
+  and silently retaken as a full. The producer runs as the app's migration user, whose `FILE`
+  grant is write-only (ADR 30, EP-209) so no app reads another's backups; an increment must
+  read its base. Granting `READ ON FILE` or running as the server's admin would cross that
+  boundary. Cost is what it was before this plan; the server's schedule keeps increments.
+  Date: 2026-12-02 (operator)
 
 - Decision: Every increment's base is the chain's full, so a chain is at most two runs deep.
   Rationale: M1 found that an increment on an increment works and a four-deep chain restores,

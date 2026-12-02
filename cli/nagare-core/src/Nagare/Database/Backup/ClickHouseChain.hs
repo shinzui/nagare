@@ -20,6 +20,11 @@
 --   @PREFIX/RUN.chchain.tar.gz@, whose single top directory is the run id.
 --   @head.json@ is replaced only after a full's receipt is stored and read
 --   back, so it always names a fully signed run.
+--
+-- An app database's runs are all fulls, stored as chains of one: it backs up
+-- with its migration user, whose @FILE@ grant is write-only (ADR 30), and an
+-- increment has to read its base. Its schedule's full interval is zero, which
+-- makes the @source@ container name no base.
 module Nagare.Database.Backup.ClickHouseChain
   ( chChainFormat
   , clickHouseChainDirectory
@@ -68,7 +73,7 @@ clickHouseChainDirectory schedule = "chain/" <> schedule
 -- fields of every database schedule, with @format@ 'chChainFormat'.
 renderInventoryClickHouseChainCronJob :: RecoveryPointObjective -> Text -> Text -> Text -> StoreBackend -> Int -> ByteString
 renderInventoryClickHouseChainCronJob objective ns name version backend keep =
-  renderScheduledCronJobWith (chainJobSpec objective "DATABASE default") True objective True True baseInputs $ \revision ->
+  renderScheduledCronJobWith (chainJobSpec (round (fullInterval objective)) "DATABASE default") True objective True True baseInputs $ \revision ->
     [ "database" .= name
     , "namespace" .= ns
     , "engine" .= ("clickhouse" :: Text)
@@ -98,11 +103,12 @@ renderInventoryClickHouseChainCronJob objective ns name version backend keep =
         }
 
 -- | A ClickHouse app database's chain schedule: all of its logical databases
--- in each run, with its migration credential, and the receipt metadata of
--- every app-database schedule with @format@ 'chChainFormat'.
+-- in each run, with its migration credential, every run a full, and the
+-- receipt metadata of every app-database schedule with @format@
+-- 'chChainFormat'.
 renderInventoryAppDatabaseClickHouseChainCronJob :: RecoveryPointObjective -> AppDatabaseBackup -> StoreBackend -> Int -> ByteString
 renderInventoryAppDatabaseClickHouseChainCronJob objective backup backend keep =
-  renderScheduledCronJobWith (chainJobSpec objective targets) True objective True True baseInputs $ \revision ->
+  renderScheduledCronJobWith (chainJobSpec 0 targets) True objective True True baseInputs $ \revision ->
     [ "appDatabase" .= (backup ^. #appDatabase)
     , "server" .= (backup ^. #server)
     , "databases" .= (backup ^. #databases)
@@ -136,8 +142,9 @@ renderInventoryAppDatabaseClickHouseChainCronJob objective backup backend keep =
         , backend = backend
         }
 
-chainJobSpec :: RecoveryPointObjective -> Text -> BackupJobInputs -> Value
-chainJobSpec objective targets i =
+-- | The chain Job; a full interval of zero seconds makes every run a full.
+chainJobSpec :: Int -> Text -> BackupJobInputs -> Value
+chainJobSpec interval targets i =
   dataMovementJobSpec
     DataMovementJob
       { templateLabels = Just (podLabelsValue i)
@@ -171,7 +178,7 @@ chainJobSpec objective targets i =
               ( [ plainEnv "BACKUP_SOURCE_NAME" (i ^. #name)
                 , plainEnv "PREFIX" (i ^. #prefix)
                 , scheduleEnv
-                , plainEnv "CHAIN_FULL_INTERVAL" (T.pack (show (round (fullInterval objective) :: Int)))
+                , plainEnv "CHAIN_FULL_INTERVAL" (T.pack (show interval))
                 , signingEnv
                 ]
                   <> storeEnv backend
@@ -224,7 +231,7 @@ clickHouseChainSourceShell backend =
     <> "rm -rf /dump/base; mkdir -p /dump/base; HEAD=\""
     <> chainPath
     <> "/head.json\"; "
-    <> "if [ -s \"$HEAD\" ]; then "
+    <> "if [ \"$CHAIN_FULL_INTERVAL\" -gt 0 ] && [ -s \"$HEAD\" ]; then "
     <> "FULL_RUN=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[\"run\"])' \"$HEAD\" 2>/dev/null || true); "
     <> "case \"$FULL_RUN\" in ''|*[!a-f0-9-]*) FULL_RUN='';; esac; "
     <> "if [ -n \"$FULL_RUN\" ] && "

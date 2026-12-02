@@ -92,8 +92,8 @@ PostgreSQL or ClickHouse server through
 - Nagare owns workload-level backup Jobs, not physical-volume snapshots or point-in-time recovery.
   PostgreSQL 17 and later back up with `pg_basebackup`, and ClickHouse with its native `BACKUP`,
   each a daily full and hourly increments chained by signed receipts
-  ([ADR 43](../adr/0043-scheduled-recovery-points-may-form-signed-chains.md)); older PostgreSQL
-  and Redis take logical dumps. Recovery is to the scheduled points
+  ([ADR 43](../adr/0043-scheduled-recovery-points-may-form-signed-chains.md)); a ClickHouse app
+  database takes a native full every run; older PostgreSQL and Redis take logical dumps. Recovery is to the scheduled points
   only, never to an arbitrary time.
 - Live overwrite of an accepted database and interactive mutating maintenance sessions are not
   offered; already admitted historical operations retain their evidence-bound recovery paths.
