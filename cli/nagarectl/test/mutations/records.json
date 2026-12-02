@@ -1306,5 +1306,11 @@
     "suite": "nagarectl",
     "pattern": "/chained run is ingested only after its base/",
     "expect": "test-fails"
+  },
+  {
+    "record": "EP289-chain-ignores-source",
+    "suite": "nagarectl",
+    "pattern": "/a full, then increments on it/",
+    "expect": "test-fails"
   }
 ]
