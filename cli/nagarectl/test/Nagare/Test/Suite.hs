@@ -32,6 +32,7 @@ import EventsBackupSpec (eventsBackupTests)
 import EventsChangeSpec (eventsChangeTests)
 import EventsDeliverySpec (eventsDeliveryTests)
 import EventsDeploymentSpec (eventsDeploymentTests)
+import EventsScheduleHistorySpec (eventsScheduleHistoryTests)
 import EventsSourceSpec (eventsSourceTests)
 import EventsStoreSpec (eventsStoreTests)
 import HostSpec (hostTests)
@@ -259,6 +260,7 @@ main = do
             , inventoryJournalHeadAdvanceTests
             , eventsSourceTests
             , eventsBackupTests
+            , eventsScheduleHistoryTests
             , backupReaderStreamTests
             , eventsDeliveryTests
             , eventsDeploymentTests
