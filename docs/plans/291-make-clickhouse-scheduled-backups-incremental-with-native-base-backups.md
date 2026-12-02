@@ -88,6 +88,18 @@ This is the fourth child of MasterPlan 40
   restoring two databases from an increment on its full gave both databases' counts.
 - [ ] M4: ClickHouse schedules are given the chain producer; the ClickHouse drill and the
   app-database smoke pass on a local context; documents updated. Evidence: their summaries.
+  - [x] (2026-12-02) Selection: every ClickHouse server and every ClickHouse app database is
+    rendered with the chain producer, and an accepted logical schedule is reviewed into it
+    alone. Evidence: `scheduledProducer ClickHouse` is the chain producer and renders the
+    chain CronJob; the prune-removal review of a server whose accepted schedule is the
+    `.zip.gz` dump yields the chain schedule and nothing else; an app database's schedule
+    expects `chchain.tar.gz`, and its ingested full restores as a chain of one.
+  - [x] (2026-12-02) Documents: user guide (producer, volume space, merges, by-hand recovery
+    of a chain point), managed databases, capability limits, runbook inventory, ADR 43
+    amendment. The by-hand recovery was run as written against `clickhouse-server:26.8`
+    and restored the point's 50,123 rows.
+  - [ ] ClickHouse drill and app-database smoke on a local context: blocked, as for plan 289,
+    by the refusal "platform foundation scope is absent from accepted inventory history".
 
 
 ## Surprises & Discoveries

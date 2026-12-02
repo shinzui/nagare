@@ -121,9 +121,9 @@ compileBackupPruneRemovalScope name namespaceName (DatabaseBackupTarget backend 
         | other <- [minBound .. maxBound :: RecoveryPointObjective]
         , other /= objective
         ]
-          -- EP-289: a PostgreSQL 17+ server's logical schedule is an earlier one.
+          -- EP-289, EP-291: a chained server's logical schedule is an earlier one.
           <> [ renderInventoryDbBackupCronJob preset namespaceName name engine version backend 7
-             | scheduledProducer engine version == PostgresChainProducer
+             | scheduledProducer engine version /= LogicalProducer
              , preset <- [minBound .. maxBound :: RecoveryPointObjective]
              ]
   legacyCanonical <- decode invalid legacy >>= first invalid . canonicalValue

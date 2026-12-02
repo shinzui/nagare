@@ -90,9 +90,10 @@ PostgreSQL or ClickHouse server through
   [ADR 28](../adr/0028-the-intranet-stays-single-node-with-hourly-recovery-points-and-a-four-hour-rebuild.md)
   keeps one node and commits to a one-hour recovery point and a four-hour rebuild instead.
 - Nagare owns workload-level backup Jobs, not physical-volume snapshots or point-in-time recovery.
-  PostgreSQL 17 and later back up with `pg_basebackup`, a daily full and hourly increments chained
-  by signed receipts ([ADR 43](../adr/0043-scheduled-recovery-points-may-form-signed-chains.md));
-  older PostgreSQL, Redis and ClickHouse take logical dumps. Recovery is to the scheduled points
+  PostgreSQL 17 and later back up with `pg_basebackup`, and ClickHouse with its native `BACKUP`,
+  each a daily full and hourly increments chained by signed receipts
+  ([ADR 43](../adr/0043-scheduled-recovery-points-may-form-signed-chains.md)); older PostgreSQL
+  and Redis take logical dumps. Recovery is to the scheduled points
   only, never to an arbitrary time.
 - Live overwrite of an accepted database and interactive mutating maintenance sessions are not
   offered; already admitted historical operations retain their evidence-bound recovery paths.

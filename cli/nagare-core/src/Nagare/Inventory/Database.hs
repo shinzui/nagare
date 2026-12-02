@@ -22,8 +22,9 @@ import Data.Text qualified as T
 import Data.Yaml qualified as Yaml
 import Nagare.Cluster.GcsJob (StoreBackend)
 import Nagare.Database.Backup (renderInventoryDbBackupCronJob)
+import Nagare.Database.Backup.ClickHouseChain (renderInventoryClickHouseChainCronJob)
 import Nagare.Database.Backup.PostgresChain (renderInventoryPostgresChainCronJob)
-import Nagare.Dsl.Database (Database (..), Engine (Postgres), EngineVersion, engineVersionText, incrementalBaseBackupsFor, mkEngineVersion)
+import Nagare.Dsl.Database (Database (..), Engine (ClickHouse, Postgres), EngineVersion, engineVersionText, incrementalBaseBackupsFor, mkEngineVersion)
 import Nagare.Dsl.Prelude
 import Nagare.Dsl.Types (RetentionPolicy (..), databaseNameText, namespaceText)
 import Nagare.Inventory.BackupFreshness (RecoveryPointObjective)
@@ -65,14 +66,16 @@ data DatabaseBackupTarget = DatabaseBackupTarget
 
 -- | The reviewed producer of a database server's scheduled recovery points
 -- (EP-289): a PostgreSQL 17+ server's form a chain of base backups, a full a
--- day with an increment every run between; every other server's are logical
--- dumps.
-data ScheduledProducer = LogicalProducer | PostgresChainProducer
+-- day with an increment every run between; a ClickHouse server's (EP-291) a
+-- chain of native backups, each increment on the day's full; every other
+-- server's are logical dumps.
+data ScheduledProducer = LogicalProducer | PostgresChainProducer | ClickHouseChainProducer
   deriving stock (Eq, Show)
 
 -- | The producer for a server's engine and accepted version text. A version
 -- that does not parse keeps the logical producer.
 scheduledProducer :: Engine -> Text -> ScheduledProducer
+scheduledProducer ClickHouse _ = ClickHouseChainProducer
 scheduledProducer engine version = case mkEngineVersion engine version of
   Right parsed | incrementalBaseBackupsFor engine parsed -> PostgresChainProducer
   _ -> LogicalProducer
@@ -81,6 +84,7 @@ scheduledProducer engine version = case mkEngineVersion engine version of
 renderScheduledProducer :: RecoveryPointObjective -> Text -> Text -> Engine -> Text -> StoreBackend -> Int -> ByteString
 renderScheduledProducer objective ns name engine version backend keep = case scheduledProducer engine version of
   PostgresChainProducer -> renderInventoryPostgresChainCronJob objective ns name version backend keep
+  ClickHouseChainProducer -> renderInventoryClickHouseChainCronJob objective ns name version backend keep
   LogicalProducer -> renderInventoryDbBackupCronJob objective ns name engine version backend keep
 
 -- | Compile the same scheduled backup manifest the legacy database command

@@ -45,9 +45,10 @@ import Data.Text.Encoding qualified as TE
 import Data.Vector qualified as V
 import Data.Yaml qualified as Yaml
 import Nagare.Database.AppDatabase.Backup (AppDatabaseBackup (..), appDatabaseBackupScheduleName, renderInventoryAppDatabaseBackupCronJob)
+import Nagare.Database.Backup.ClickHouseChain (renderInventoryAppDatabaseClickHouseChainCronJob)
 import Nagare.Dsl.AppDatabase (AppDatabase (..), AppDatabaseAccess (..), AppDatabaseReader (..), AppDatabaseRole (OwnerRole), Ownership (..), ReaderObject (..), UserExtension (..), appDatabaseNameText, appDatabaseRoles, appDatabaseUser, appOwned, logicalDatabaseNameText, noAppDatabaseAccess, resolvedReaderObject, roleNameText)
 import Nagare.Dsl.Config (encodeAppDatabases)
-import Nagare.Dsl.Database (Engine, engineToken)
+import Nagare.Dsl.Database (Engine (ClickHouse), engineToken)
 import Nagare.Dsl.Database.Render (dbPvcName)
 import Nagare.Dsl.Prelude
 import Nagare.Dsl.Types (databaseNameText, namespaceText)
@@ -241,8 +242,10 @@ compileStandaloneAppDatabase snapshot acceptedNative target db cluster namespace
   -- (EP-204) changes no byte a backup holds, so it is left out: declaring or
   -- changing it keeps the schedule revision, and the runs taken before it stay
   -- current for ingestion and prune.
-  let schedule =
-        renderInventoryAppDatabaseBackupCronJob
+  -- EP-291: a ClickHouse app database's runs form a chain of native backups.
+  let producer = if db ^. #engine == ClickHouse && not (appOwned db) then renderInventoryAppDatabaseClickHouseChainCronJob else renderInventoryAppDatabaseBackupCronJob
+      schedule =
+        producer
           (target ^. #objective)
           AppDatabaseBackup
             { namespace = namespaceText (db ^. #namespace)

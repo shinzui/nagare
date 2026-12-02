@@ -94,3 +94,22 @@ EP-289 implements decision 7 for PostgreSQL 17 and later
   logical point is. A chain point restores into a scratch or rebuilt database, never live.
 - **Escrow.** One database escrow covers both of its formats, so a server that moves to the chain
   keeps one key and its older dumps stay verifiable.
+
+## Amendment (2026-12-02): ClickHouse
+
+EP-291 implements decision 7 for ClickHouse servers and app databases
+([plan 291](../plans/291-make-clickhouse-scheduled-backups-incremental-with-native-base-backups.md)).
+
+- **Two-deep chains.** Every increment's base is the chain's full, never the previous run: an
+  increment taken against an increment is no smaller once background merges rewrite parts, and a
+  chain of two keeps restore to two links.
+- **Format.** One run is `PREFIX/RUN.chchain.tar.gz`, a gzipped tar of the run's directory
+  backup whose single top directory is the run id. The receipt's `state` is null.
+- **Kept base.** The server's volume keeps `backups/chain/SCHEDULE/head.json` and the full's
+  `.backup` index only; ClickHouse needs nothing more of a base to take an increment. The head
+  is replaced only after a full's receipt is stored and read back, and a run verifies the full's
+  signed receipt, source and age before building on it.
+- **Restore.** The point and its full are unpacked under `backups/` on the server's volume and the
+  point restored with `SETTINGS base_backup` naming the full, then removed. No scratch volume.
+  A chain point restores into scratch or rebuilt databases, never live.
+- **Escrow.** One escrow covers a server's or app database's `.zip.gz` dumps and its chain runs.

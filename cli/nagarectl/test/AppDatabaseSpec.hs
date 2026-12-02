@@ -59,7 +59,7 @@ import Nagare.Inventory.AppDatabase
 import Nagare.Inventory.AppDatabaseBackup (AppDatabaseBackupRequest (..), compileAppDatabaseOnDemandBackupScope, onDemandBackupJobName, validOnDemandBackupId)
 import Nagare.Inventory.AppDatabaseRestore (AppDatabaseRestoreRequest (..), ClickHouseSource (ClickHouseZip), EscrowedRun (EscrowedRun), RestoreRun (..), RestoreTarget (..), appDatabaseRebuiltShell, compileAppDatabaseRestoreScope)
 import Nagare.Inventory.Application (DatabaseBinding, acceptedAppDatabaseBindings, acceptedAppDatabaseReaderBindings, acceptedDatabaseBindings, compileStandaloneWorkerWithDependencies)
-import Nagare.Inventory.Backup (ScheduledBackupReceipt (ScheduledBackupReceipt))
+import Nagare.Inventory.BackupChain (ChainLink (..))
 import Nagare.Inventory.BackupFreshness (RecoveryPointObjective (HourlyRecoveryPoint))
 import Nagare.Inventory.BackupReceipt (ScheduledBackupReceipt (..), ScheduledReceiptExpectation (..), scheduledAppDatabaseReceiptExpectationFromCronJob)
 import Nagare.Inventory.DataService (compileStandaloneDatabase)
@@ -280,7 +280,7 @@ appDatabaseTests =
             case scheduledAppDatabaseReceiptExpectationFromCronJob (GcsBackend "project" "bucket") "personal" "alpha-ch" (uid "sts") (uid "pvc") bytes of
               Right expectation -> do
                 assertBool "its own key space" ("app-databases/personal/alpha-ch/" `T.isSuffixOf` scheduledObjectPrefix expectation)
-                scheduledFormat expectation @?= "zip.gz"
+                scheduledFormat expectation @?= "chchain.tar.gz"
               Left reason -> assertFailure (T.unpack reason)
             case scheduledAppDatabaseReceiptExpectationFromCronJob (GcsBackend "project" "bucket") "personal" "beta-ch" (uid "sts") (uid "pvc") bytes of
               Left _ -> pure ()
@@ -825,7 +825,7 @@ ingestRequestFor engine' server native appScope =
     , ingestSigningUid = uid "signing"
     , ingestEvidence =
         ScheduledReceiptEvidence
-          { scheduledReceipt = ScheduledBackupReceipt (uid run) (scheduledObjectPrefix expectation <> run <> "." <> scheduledFormat expectation) (T.replicate 64 "0") (scheduledPolicyRevision expectation) Nothing Nothing
+          { scheduledReceipt = ScheduledBackupReceipt (uid run) (scheduledObjectPrefix expectation <> run <> "." <> scheduledFormat expectation) (T.replicate 64 "0") (scheduledPolicyRevision expectation) Nothing ([ChainLink run Nothing Nothing Nothing | engine' == ClickHouse] ^? _head)
           , scheduledObjectVersion = "1"
           , scheduledReceiptVersion = "1"
           , scheduledObjectLength = 1

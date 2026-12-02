@@ -79,6 +79,8 @@ App volume data ........... tar.gz snapshots in
                             gcs://<backupBucket>/volumes/<app>/<volume>/ -> reviewed restore pending after inventory admission
 Managed database data ..... PostgreSQL 17+: .pgchain.tar base-backup chains in
                             gcs://<backupBucket>/databases/<name>/    -> pg_combinebackup, then the dump's restore
+                            ClickHouse: .chchain.tar.gz native backups, a full and increments on it,
+                            in the same prefix                          -> RESTORE with base_backup naming the full
                             other engines: pg_dump/.rdb/.native logical dumps in
                             gcs://<backupBucket>/manual-databases/<ns>/<name>/ -> reviewed PostgreSQL scratch restore from accepted receipt
 Grafana dashboards ........ Git (cluster/observability/grafana/

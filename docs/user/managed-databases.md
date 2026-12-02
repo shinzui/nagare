@@ -846,7 +846,8 @@ credential the dump uses, is quiesced.
 **Backups.** Each app database has its own signed schedule,
 `nagare-appdb-<name>`, on the context's recovery-point cadence. It dumps with the
 migration credential (`pg_dump -Fc` keeping owners and grants, or one ClickHouse
-`BACKUP` of all its databases) into `app-databases/<namespace>/<name>/` in the
+`BACKUP` of all its databases, a daily full and increments on it, as
+`<Job UID>.chchain.tar.gz`) into `app-databases/<namespace>/<name>/` in the
 backup store. To restore:
 
 ```bash
@@ -1354,10 +1355,12 @@ application keys before deciding on any live recovery. An uncertain first
 load retains the PVC for explicit recovery instead of overwriting it on a
 retry. Reviewed Redis live-target restore remains open.
 
-ClickHouse uses a native database backup ZIP, stored as `.zip.gz`. Its reviewed
-scratch restore checks the accepted object and receipt, stages the ZIP through
-the source PVC on the source node, and runs `RESTORE DATABASE default AS` into
-`<database>_restore_<restore-id>`. Compare known tables and rows before any
+ClickHouse takes native backups: a daily full and increments on it, each a
+`.chchain.tar.gz` (runs taken before EP-291 are `.zip.gz` ZIPs). Its reviewed
+scratch restore checks the accepted object and receipt of the point and of its
+full, unpacks them on the source PVC on the source node, and runs `RESTORE
+DATABASE default AS` into `<database>_restore_<restore-id>` with the full as
+the base; the volume needs room for both unpacked. Compare known tables and rows before any
 live recovery. Older concatenated `.native.gz` backups have no recoverable table
 identity and are refused by this reviewed restore path.
 
@@ -1369,10 +1372,11 @@ gsutil ls gs://tan-nb-exp-nagare-backups/databases/pg-main/   # cloud mode
 ```
 
 PostgreSQL 17 and later take a physical chain instead (a daily `pg_basebackup` full and
-incremental runs between, `databases/<name>/<run>.pgchain.tar`; see
+incremental runs between, `databases/<name>/<run>.pgchain.tar`), and ClickHouse a native one
+(a daily `BACKUP` full and increments on it, `databases/<name>/<run>.chchain.tar.gz`; see
 [Backups and disaster recovery](backups-and-disaster-recovery.md#managed-databases-backed-up-by-default)).
 For other servers the dump is an engine-appropriate logical export (`pg_dump` for Postgres, an RDB
-dump for Redis, a native database backup ZIP for ClickHouse), gzipped, at
+dump for Redis), gzipped, at
 `databases/<name>/<timestamp>.<ext>` in the active store for legacy schedules.
 Legacy scheduled backups keep the newest seven. Reviewed schedules never
 delete; runs past the retention policy are removed only by a reviewed

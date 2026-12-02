@@ -163,13 +163,29 @@ its manifest, with a version 6 receipt naming the run it was taken against (see
 **Chained points** below). The server runs with `summarize_wal = on` and a local
 replication rule; a server created before this release picks both up the next
 time it is reconciled, which restarts it once. A failed or refused increment is
-never fatal: the next run takes a full. PostgreSQL 16 and older, Redis and
-ClickHouse keep standalone dumps. The restore of a chain point is described in
+never fatal: the next run takes a full. PostgreSQL 16 and older and Redis keep
+standalone dumps. The restore of a chain point is described in
 [Total cluster loss](#recover-from-a-fresh-operator-root); `db restore` and `db
 restore-rebuilt` combine the chain with `pg_combinebackup` in a scratch volume
 three times the server's declared size, start the result privately, and load its
 dump, so a chain point restores into a scratch or rebuilt database exactly as a
 dump does. A live restore from a chain point is refused.
+
+**ClickHouse servers and app databases take native incremental backups**
+(EP-291). Their CronJob runs ClickHouse's own `BACKUP` to a directory on the
+server's volume: a full on the same cadence as PostgreSQL's, and between fulls
+an increment with `base_backup` naming that day's full, so a run uploads only
+the parts written since the full. Each run is uploaded as one
+`<prefix>/<Job UID>.chchain.tar.gz` with a version 6 receipt naming the full.
+The volume keeps only `backups/chain/<schedule>/head.json` and the full's
+`.backup` index, a few kilobytes. Background merges rewrite parts, so increments
+grow through the day until the next full, and an `OPTIMIZE ... FINAL` makes the
+next increment as large as a full. A restore downloads the point and its full,
+unpacks them under `backups/` on the server's volume, restores the point with
+the full as its base, and removes them; the volume needs free space for the
+full and the point unpacked, which is about what the earlier `.zip.gz` staging
+needed. Runs taken before this release stay `.zip.gz` dumps and restore as
+before.
 
 **Retention** ([ADR 28](../adr/0028-the-intranet-stays-single-node-with-hourly-recovery-points-and-a-four-hour-rebuild.md)).
 Nagare keeps every scheduled recovery point for 48 hours, the newest point of
@@ -707,6 +723,26 @@ cluster's workstation state. Note the start time.
    Then load `chain/backup.sql` as in step 3, without `gunzip`. Use the image
    of the database's major version; `pg_combinebackup` refuses links that are
    not one chain.
+
+   **A ClickHouse chain point** (`JOB_UID.chchain.tar.gz`) needs its full,
+   the one `base` line `verify-escrowed-backup` prints (a full prints none).
+   Fetch both archives by version as in step 2, check their hashes, unpack
+   them (each holds one directory named by its run's Job UID), and restore the
+   point with the full as its base in a disposable server of the same version:
+
+   ```bash
+   mkdir chain && for f in *.chchain.tar.gz; do tar -C chain -xzf "$f"; done
+   docker run -d --name ch-recovered -e CLICKHOUSE_SKIP_USER_SETUP=1 clickhouse/clickhouse-server:26.8
+   docker exec ch-recovered mkdir -p /var/lib/clickhouse/backups
+   docker cp chain ch-recovered:/var/lib/clickhouse/backups/chain
+   docker exec ch-recovered chown -R clickhouse:clickhouse /var/lib/clickhouse/backups
+   docker exec ch-recovered clickhouse-client -q "RESTORE DATABASE default AS recovered \
+     FROM File('chain/POINT_UID/') SETTINGS base_backup = File('chain/FULL_UID/')"
+   ```
+
+   A full restores from `File('chain/FULL_UID/')` alone. An app database's run
+   names each of its databases: `RESTORE DATABASE a AS a_recovered, DATABASE b
+   AS b_recovered FROM ...`.
 
 4. **Compare the content** with what you know was written before the recovery
    point: known rows, counts, or an application-level checksum.
