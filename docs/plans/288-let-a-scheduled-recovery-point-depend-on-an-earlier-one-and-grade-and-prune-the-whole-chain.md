@@ -64,13 +64,14 @@ AC-2 and AC-4 at the level of rules. The first real producer of chain points is 
   Chain "IR-56 AC-2: a deleted increment breaches the objective and names the missing run" and
   EventsBackupSpec "a point whose chain is broken does not refresh its schedule; an intact
   successor does (EP-288)" pass.
-- [ ] M4: retention keeps every ancestor of a kept point; planning and admission of a prune
-  refuse a base whose dependant is kept; a whole chain past policy is pruned in one review,
-  dependants first. Evidence: Retention "IR-56 AC-4: a prune keeps every base of a kept point
-  and takes a whole past-policy chain, dependants first" and Chain "retention keeps every run a
-  kept run depends on…" pass (2026-12-02); `just gate-commit` green. Remaining: the mutation
-  records for the closure, and regenerating `EP183-admission-admits-kept-run`, which no longer
-  applies to the rewritten admission line.
+- [x] M4 (2026-12-02): retention keeps every ancestor of a kept point; planning and admission
+  of a prune refuse a base whose dependant is kept; a whole chain past policy is pruned in one
+  review, dependants first. Evidence: Retention "IR-56 AC-4: a prune keeps every base of a kept
+  point and takes a whole past-policy chain, dependants first" and Chain "retention keeps every
+  run a kept run depends on…" pass; the records `EP288-split-drops-ancestors`,
+  `EP288-admission-ignores-chain`, `EP288-grade-ignores-break` and `EP288-ingest-ignores-base`,
+  and `EP183-admission-admits-kept-run` regenerated for the new admission line, are killed:
+  `just mutation-sweep 04f6a1de` reported "218 killed, 0 not".
 - [x] M5 (2026-12-02): [ADR 43](../adr/0043-scheduled-recovery-points-may-form-signed-chains.md)
   records the chain contract, and `docs/user/backups-and-disaster-recovery.md` describes chained
   points ("Chained points") in its managed-database retention section.
@@ -130,7 +131,15 @@ AC-2 and AC-4 at the level of rules. The first real producer of chain points is 
 
 ## Outcomes & Retrospective
 
-(To be filled during and after implementation.)
+Completed 2026-12-02. A scheduled recovery point may now depend on an earlier one: a version 6
+receipt signs its chain link, ingestion accepts a run only after its base, `server status` and
+the lifecycle collector grade a point through its whole chain and name a missing run, and
+retention and prune keep every base of a kept point. No producer writes version 6 yet; EP-289
+and EP-291 do. The durable rules are in
+[ADR 43](../adr/0043-scheduled-recovery-points-may-form-signed-chains.md). One lesson for the
+mutation tooling: adding a record changes `records.json`, which makes `just mutation-check`
+select every record and run one Nix build each; `just mutation-sweep` proves them all in one
+build and is the faster choice then.
 
 
 ## Context and Orientation
