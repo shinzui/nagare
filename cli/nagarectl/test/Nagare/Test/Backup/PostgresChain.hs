@@ -12,14 +12,16 @@ import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.ByteString qualified as BS
 import Data.Generics.Labels ()
+import Data.Map.Strict qualified as Map
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import Data.Vector qualified as V
 import Data.Yaml qualified as Yaml
 import Nagare.Cluster.GcsJob (StoreBackend (GcsBackend))
+import Nagare.Database.Backup (renderInventoryDbBackupCronJob)
 import Nagare.Database.Backup.PostgresChain (chainStateKey, pgChainFormat, renderInventoryPostgresChainCronJob)
 import Nagare.Database.Backup.Shared (BackupSource (DatabaseSource), sourceProbeShell)
-import Nagare.Dsl.Database (Engine (Postgres))
+import Nagare.Dsl.Database (Engine (..))
 import Nagare.Dsl.Prelude hiding ((<.>))
 import Nagare.Inventory.BackupChain (ChainLink (..))
 import Nagare.Inventory.BackupFreshness (RecoveryPointObjective (..))
@@ -29,9 +31,16 @@ import Nagare.Inventory.BackupReceipt
   , parseScheduledBackupReceipt
   , scheduledReceiptExpectationFromCronJob
   )
+import Nagare.Inventory.DataService (compileBackupPruneRemovalScope)
+import Nagare.Inventory.Database (DatabaseBackupTarget (..), ScheduledProducer (..), renderScheduledProducer, scheduledProducer)
 import Nagare.Inventory.Digest (contentDigest)
+import Nagare.Inventory.Kubernetes (bindKubernetesObject)
 import Nagare.Resource.Canonical (canonicalValue)
+import Nagare.Resource.Inventory (Declaration (Managed), mkScopeDeclaration, scopeBundles, scopeId)
+import Nagare.Resource.Kubernetes (KubernetesInput (..))
+import Nagare.Resource.Types (ProviderAddress (Kubernetes))
 import Nagare.Resource.Types qualified as Resource
+import Nagare.Test.Model.Fixtures (cronId, databaseBackend, databaseNative, databaseScope)
 import System.Directory (createDirectoryIfMissing, doesFileExist)
 import System.Environment (getEnvironment)
 import System.Exit (ExitCode (..))
@@ -44,7 +53,44 @@ import Test.Tasty.HUnit
 
 postgresChainTests :: [TestTree]
 postgresChainTests =
-  [ testCase "EP-289: the chain schedule yields a receipt expectation for pgchain.tar" $ do
+  [ testCase "EP-289: PostgreSQL 17 and later get the chain producer; every other server keeps logical dumps" $ do
+      map (scheduledProducer Postgres) ["16", "17", "18", "18-alpine"] @?= [LogicalProducer, PostgresChainProducer, PostgresChainProducer, PostgresChainProducer]
+      map (uncurry scheduledProducer) [(Redis, "8"), (ClickHouse, "26.8")] @?= [LogicalProducer, LogicalProducer]
+      renderScheduledProducer HourlyRecoveryPoint "personal" "pg-main" Postgres "18" backend 7
+        @?= renderInventoryPostgresChainCronJob HourlyRecoveryPoint "personal" "pg-main" "18" backend 7
+      renderScheduledProducer HourlyRecoveryPoint "personal" "pg-main" Postgres "16" backend 7
+        @?= renderInventoryDbBackupCronJob HourlyRecoveryPoint "personal" "pg-main" Postgres "16" backend 7
+  , testCase "EP-289: a PostgreSQL 17+ server's accepted logical schedule is replaced by its chain schedule alone" $ do
+      let target = DatabaseBackupTarget databaseBackend HourlyRecoveryPoint
+          (cron, chainBytes) = databaseNative Map.! cronId
+          logicalValue = either (error . show) id (Yaml.decodeEither' (renderInventoryDbBackupCronJob HourlyRecoveryPoint "personal" "pg" Postgres "18" databaseBackend 7) :: Either Yaml.ParseException Aeson.Value)
+          cluster = case cron ^. #address of
+            Kubernetes clusterId _ _ _ _ -> clusterId
+            _ -> error "the schedule has a Kubernetes address"
+          (bound, logicalBytes) =
+            either (error . show) id $
+              bindKubernetesObject
+                KubernetesInput
+                  { resourceId = cron ^. #identity
+                  , ownerScope = cron ^. #owner
+                  , clusterId = cluster
+                  , inputObject = logicalValue
+                  , objectDigest = contentDigest (either (error . T.unpack) id (canonicalValue logicalValue))
+                  , lifecyclePolicy = cron ^. #lifecycle
+                  , inputDataPolicy = cron ^. #dataPolicy
+                  , inputSensitivity = cron ^. #sensitivity
+                  , sourceLocation = cron ^. #source
+                  }
+          logical = bound & #dependencies .~ (cron ^. #dependencies)
+          swap bundle = bundle & #declarations %~ map (\case Managed member | member ^. #identity == cronId -> Managed logical; other -> other)
+          acceptedScope = either (error . show) id (mkScopeDeclaration (scopeId databaseScope) (map swap (scopeBundles databaseScope)))
+          acceptedNative = Map.insert cronId (logical, logicalBytes) databaseNative
+      assertBool "the fixture's server is not on the chain producer" (pgChainFormat `T.isInfixOf` TE.decodeUtf8 chainBytes)
+      (updated, updatedNative) <- either (assertFailure . show) pure (compileBackupPruneRemovalScope "pg" "personal" target acceptedScope acceptedNative)
+      fmap snd (Map.lookup cronId updatedNative) @?= Just chainBytes
+      Map.delete cronId updatedNative @?= Map.delete cronId databaseNative
+      scopeBundles updated @?= scopeBundles databaseScope
+  , testCase "EP-289: the chain schedule yields a receipt expectation for pgchain.tar" $ do
       expectation <- either (assertFailure . T.unpack) pure (expectationFor statefulUid)
       scheduledFormat expectation @?= pgChainFormat
       scheduledObjectPrefix expectation @?= "gs://bucket/databases/pg-main/"
@@ -119,6 +165,9 @@ postgresChainTests =
 
 sourceJson :: Text -> Text
 sourceJson stateful = "{\"pvcUid\":\"" <> pvcUid <> "\",\"statefulSetUid\":\"" <> stateful <> "\"}"
+
+backend :: StoreBackend
+backend = GcsBackend "project" "bucket"
 
 cronJob :: BS.ByteString
 cronJob = renderInventoryPostgresChainCronJob HourlyRecoveryPoint "personal" "pg-main" "18" (GcsBackend "project" "bucket") 7

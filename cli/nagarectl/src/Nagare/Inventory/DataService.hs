@@ -41,7 +41,7 @@ import Nagare.Dsl.Prelude
 import Nagare.Dsl.Types (databaseNameText, namespaceText)
 import Nagare.Inventory.Adapters.KubernetesStuckPod (PodBlock (..))
 import Nagare.Inventory.BackupFreshness (RecoveryPointObjective)
-import Nagare.Inventory.Database (DatabaseBackupTarget (DatabaseBackupTarget), compileDatabaseForBackend)
+import Nagare.Inventory.Database (DatabaseBackupTarget (DatabaseBackupTarget), ScheduledProducer (..), compileDatabaseForBackend, renderScheduledProducer, scheduledProducer)
 import Nagare.Inventory.DeployerDelegation (acceptedDelegatedNamespace)
 import Nagare.Inventory.Digest (contentDigest)
 import Nagare.Inventory.Kubernetes (bindKubernetesObject)
@@ -115,12 +115,17 @@ compileBackupPruneRemovalScope name namespaceName (DatabaseBackupTarget backend 
   let legacy = renderDbBackupCronJob namespaceName name engine version backend 7
       previousSafe = renderPreviousInventoryDbBackupCronJob namespaceName name engine version backend 7
       previousSigned = renderPreviousSignedInventoryDbBackupCronJob namespaceName name engine version backend 7
-      safe = renderInventoryDbBackupCronJob objective namespaceName name engine version backend 7
+      safe = renderScheduledProducer objective namespaceName name engine version backend 7
       otherPresets =
-        [ renderInventoryDbBackupCronJob other namespaceName name engine version backend 7
+        [ renderScheduledProducer other namespaceName name engine version backend 7
         | other <- [minBound .. maxBound :: RecoveryPointObjective]
         , other /= objective
         ]
+          -- EP-289: a PostgreSQL 17+ server's logical schedule is an earlier one.
+          <> [ renderInventoryDbBackupCronJob preset namespaceName name engine version backend 7
+             | scheduledProducer engine version == PostgresChainProducer
+             , preset <- [minBound .. maxBound :: RecoveryPointObjective]
+             ]
   legacyCanonical <- decode invalid legacy >>= first invalid . canonicalValue
   previousSafeCanonical <- decode invalid previousSafe >>= first invalid . canonicalValue
   previousSignedCanonical <- decode invalid previousSigned >>= first invalid . canonicalValue

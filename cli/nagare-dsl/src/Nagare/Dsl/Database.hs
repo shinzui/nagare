@@ -31,6 +31,7 @@ module Nagare.Dsl.Database
   , databaseServerConfig
   , postgresHbaConfig
   , incrementalBaseBackups
+  , incrementalBaseBackupsFor
 
     -- * DatabaseName (re-exported from "Nagare.Dsl.Types")
   , DatabaseName
@@ -220,7 +221,13 @@ data ServerConfig = ServerConfig
 -- backups (EP-289): it summarizes its WAL and admits a password replication
 -- connection from another pod.
 incrementalBaseBackups :: Database -> Bool
-incrementalBaseBackups db = db ^. #engine == Postgres && engineMajorVersion (db ^. #version) >= 17
+incrementalBaseBackups db = incrementalBaseBackupsFor (db ^. #engine) (db ^. #version)
+
+-- | Whether a server of this engine and version runs WAL summaries and takes
+-- incremental base backups (EP-289): PostgreSQL 17 and later. The server's
+-- configuration and its backup producer are both chosen by this rule.
+incrementalBaseBackupsFor :: Engine -> EngineVersion -> Bool
+incrementalBaseBackupsFor engine version = engine == Postgres && engineMajorVersion version >= 17
 
 -- | The image's own records (initdb's defaults and the entrypoint's
 -- password rule) plus a password replication rule for the backup Job.

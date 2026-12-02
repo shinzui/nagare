@@ -4,6 +4,9 @@
 module Nagare.Inventory.Database
   ( DatabaseBackupTarget (DatabaseBackupTarget)
   , compileDatabaseForBackend
+  , ScheduledProducer (..)
+  , scheduledProducer
+  , renderScheduledProducer
   , platformPostgresVersion
   )
 where
@@ -19,7 +22,8 @@ import Data.Text qualified as T
 import Data.Yaml qualified as Yaml
 import Nagare.Cluster.GcsJob (StoreBackend)
 import Nagare.Database.Backup (renderInventoryDbBackupCronJob)
-import Nagare.Dsl.Database (Database (..), Engine (Postgres), EngineVersion, engineVersionText, mkEngineVersion)
+import Nagare.Database.Backup.PostgresChain (renderInventoryPostgresChainCronJob)
+import Nagare.Dsl.Database (Database (..), Engine (Postgres), EngineVersion, engineVersionText, incrementalBaseBackupsFor, mkEngineVersion)
 import Nagare.Dsl.Prelude
 import Nagare.Dsl.Types (RetentionPolicy (..), databaseNameText, namespaceText)
 import Nagare.Inventory.BackupFreshness (RecoveryPointObjective)
@@ -59,6 +63,26 @@ data DatabaseBackupTarget = DatabaseBackupTarget
   }
   deriving stock (Eq, Show, Generic)
 
+-- | The reviewed producer of a database server's scheduled recovery points
+-- (EP-289): a PostgreSQL 17+ server's form a chain of base backups, a full a
+-- day with an increment every run between; every other server's are logical
+-- dumps.
+data ScheduledProducer = LogicalProducer | PostgresChainProducer
+  deriving stock (Eq, Show)
+
+-- | The producer for a server's engine and accepted version text. A version
+-- that does not parse keeps the logical producer.
+scheduledProducer :: Engine -> Text -> ScheduledProducer
+scheduledProducer engine version = case mkEngineVersion engine version of
+  Right parsed | incrementalBaseBackupsFor engine parsed -> PostgresChainProducer
+  _ -> LogicalProducer
+
+-- | The current schedule of a server's producer.
+renderScheduledProducer :: RecoveryPointObjective -> Text -> Text -> Engine -> Text -> StoreBackend -> Int -> ByteString
+renderScheduledProducer objective ns name engine version backend keep = case scheduledProducer engine version of
+  PostgresChainProducer -> renderInventoryPostgresChainCronJob objective ns name version backend keep
+  LogicalProducer -> renderInventoryDbBackupCronJob objective ns name engine version backend keep
+
 -- | Compile the same scheduled backup manifest the legacy database command
 -- renders, using the selected backend and the complete typed Database value.
 -- Throwaway databases intentionally have no scheduled backup.
@@ -71,7 +95,7 @@ compileDatabaseForBackend input target
   | otherwise = do
       let database = directDatabase input
           rendered =
-            renderInventoryDbBackupCronJob
+            renderScheduledProducer
               (target ^. #objective)
               (namespaceText (database ^. #namespace))
               (databaseNameText (database ^. #name))

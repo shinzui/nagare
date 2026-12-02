@@ -232,7 +232,7 @@ runVerifyEscrowedBackup mctx requestedDatabase requestedNamespace escrowPath buc
   forM_ (scheduledChain receipt) $ \link -> do
     TIO.putStrLn ("  chain:   " <> T.pack (show (length chain)) <> " runs from the full " <> link ^. #full <> ", each verified with the escrowed key")
     forM_ (take (length chain - 1) chain) $ \base ->
-      TIO.putStrLn ("    base " <> physicalIdentityText (scheduledJobUid (scheduledReceipt base)) <> " (object version " <> scheduledObjectVersion base <> ")")
+      TIO.putStrLn ("    base " <> physicalIdentityText (scheduledJobUid (scheduledReceipt base)) <> " (object version " <> scheduledObjectVersion base <> ", sha256 " <> scheduledSha256 (scheduledReceipt base) <> ")")
   -- EP-183 M4: what a rebuild decision names as this recovery point. A rebuild
   -- names server volumes, never an app database's run.
   when

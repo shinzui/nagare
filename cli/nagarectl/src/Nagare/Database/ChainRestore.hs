@@ -210,12 +210,12 @@ chainCombineShell count =
     <> "rm -rf /scratch/links; rm -f /scratch/combined/postmaster.pid; "
     <> "printf 'local all all trust\\n' > /scratch/hba.conf; "
     <> "chown -R postgres:postgres /scratch/combined /scratch/run /scratch/hba.conf; chmod 700 /scratch/combined; "
-    <> "gosu postgres pg_ctl -D /scratch/combined -w -t 86400 -l /scratch/server.log "
+    <> "gosu postgres pg_ctl -D /scratch/combined -w -t 86400 -l /scratch/run/server.log "
     <> "-o \"-c listen_addresses='' -c unix_socket_directories=/scratch/run -c hba_file=/scratch/hba.conf -c archive_mode=off -c summarize_wal=off\" start "
-    <> "|| { cat /scratch/server.log >&2; exit 1; }; "
+    <> "|| { cat /scratch/run/server.log >&2; exit 1; }; "
     <> "gosu postgres pg_dump --no-owner --no-privileges -h /scratch/run -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\" > /dump/backup.sql; "
     <> "gosu postgres pg_ctl -D /scratch/combined -m fast -w stop; "
-    <> "rm -rf /scratch/combined /scratch/run /scratch/hba.conf /scratch/server.log; echo \"combined "
+    <> "rm -rf /scratch/combined /scratch/run /scratch/hba.conf; echo \"combined "
     <> T.pack (show count)
     <> " links\""
   where
