@@ -30,6 +30,7 @@ where
 
 import Crypto.Hash (Digest, SHA256, hash)
 import Data.Aeson (Value, object, toJSON, (.=))
+import Data.Aeson.Key (fromText)
 import Data.Aeson.Types (Pair)
 import Data.ByteString (ByteString)
 import Data.Generics.Labels ()
@@ -55,7 +56,9 @@ dbServiceName n = n
 dbPvcName :: Text -> Text
 dbPvcName n = "nagare-db-" <> n <> "-data"
 
--- | ConfigMap name for an engine's server-side config (ClickHouse memory cap).
+-- | ConfigMap name for a server's configuration ('databaseServerConfig'):
+-- ClickHouse's memory cap, or a PostgreSQL 17+ server's @pg_hba.conf@. One
+-- name per database, kept from when only ClickHouse had one.
 dbConfigMapName :: Text -> Text
 dbConfigMapName n = "nagare-db-" <> n <> "-mem"
 
@@ -69,7 +72,7 @@ dbConfigMapName n = "nagare-db-" <> n <> "-mem"
 renderDatabase :: Database -> [ByteString]
 renderDatabase db =
   [renderDatabasePvc db]
-    <> maybe [] (const [renderDatabaseConfigMap db]) (engineMemoryConfig (db ^. #engine))
+    <> maybe [] (const [renderDatabaseConfigMap db]) (databaseServerConfig db)
     <> [renderDatabaseService db, renderStatefulSet db]
 
 -- | The same objects as 'renderDatabase', before YAML presentation. Inventory
@@ -77,7 +80,7 @@ renderDatabase db =
 databaseObjects :: Database -> [Value]
 databaseObjects db =
   [pvcValue db]
-    <> maybe [] (const [configMapValue db]) (engineMemoryConfig (db ^. #engine))
+    <> maybe [] (const [configMapValue db]) (databaseServerConfig db)
     <> [serviceValue db, statefulSetValue db]
 
 -- | Stable metadata for a create-only credential. No password or Secret data
@@ -107,8 +110,8 @@ renderDatabaseService = YP.encodePretty dbConfig . serviceValue
 renderDatabasePvc :: Database -> ByteString
 renderDatabasePvc = YP.encodePretty dbConfig . pvcValue
 
--- | Render the engine's server-side-config ConfigMap. Only meaningful for an
--- engine whose 'engineMemoryConfig' is 'Just'; for others it emits an empty
+-- | Render the server's configuration ConfigMap. Only meaningful for a
+-- database whose 'databaseServerConfig' is 'Just'; for others it emits an empty
 -- @data@ block (callers use 'renderDatabase', which omits it).
 renderDatabaseConfigMap :: Database -> ByteString
 renderDatabaseConfigMap = YP.encodePretty dbConfig . configMapValue
@@ -182,8 +185,8 @@ statefulSetValue db =
     -- The config file is mounted with subPath, which Kubernetes never
     -- updates in a running container, so a config change rolls the pod.
     configDigest =
-      [ "annotations" .= object ["nagare.dev/config-digest" .= T.pack (show (hash (TE.encodeUtf8 config) :: Digest SHA256))]
-      | Just config <- [engineMemoryConfig (db ^. #engine)]
+      [ "annotations" .= object ["nagare.dev/config-digest" .= T.pack (show (hash (TE.encodeUtf8 (config ^. #content)) :: Digest SHA256))]
+      | Just config <- [databaseServerConfig db]
       ]
     retentionToken Retain = txt "Retain"
     retentionToken Delete = txt "Delete"
@@ -195,6 +198,7 @@ containerValue db =
       , "image" .= (engineImage eng <> ":" <> engineVersionText (db ^. #version))
       ]
         <> commandPairs eng
+        <> argumentPairs
         <> ["ports" .= toJSON (map containerPort (enginePorts eng))]
         <> ["env" .= toJSON (credentialEnv db)]
         <> resourcesPairs (db ^. #resources)
@@ -204,6 +208,10 @@ containerValue db =
   where
     eng = db ^. #engine
     containerPort (_, p) = object ["containerPort" .= p]
+    -- The image's entrypoint runs @postgres@ with arguments that start with @-@.
+    argumentPairs = case databaseServerConfig db of
+      Just config | not (null (config ^. #arguments)) -> ["args" .= toJSON (config ^. #arguments)]
+      _ -> []
 
 -- | Ready only once the server accepts connections, so consumers and backup Jobs
 -- are not handed a database that refuses them while it starts or recovers.
@@ -276,12 +284,12 @@ secretEnvEntry secret key =
 volumeMounts :: Database -> [Value]
 volumeMounts db =
   [object ["name" .= txt "data", "mountPath" .= engineDataPath eng]]
-    <> case engineMemoryConfig eng of
-      Just _ ->
+    <> case databaseServerConfig db of
+      Just config ->
         [ object
             [ "name" .= txt "config"
-            , "mountPath" .= txt "/etc/clickhouse-server/config.d/low-memory.xml"
-            , "subPath" .= txt "low-memory.xml"
+            , "mountPath" .= (config ^. #mountPath)
+            , "subPath" .= (config ^. #file)
             ]
         ]
       Nothing -> []
@@ -297,7 +305,7 @@ podVolumes db =
       , "persistentVolumeClaim" .= object ["claimName" .= dbPvcName (nameText db)]
       ]
   ]
-    <> case engineMemoryConfig eng of
+    <> case databaseServerConfig db of
       Just _ ->
         [ object
             [ "name" .= txt "config"
@@ -305,8 +313,6 @@ podVolumes db =
             ]
         ]
       Nothing -> []
-  where
-    eng = db ^. #engine
 
 -- | The @resources@ block (reuses the @requests@/@limits@ shape of the app
 -- renderer): each sub-block omitted when it has no quantities; the whole block
@@ -362,7 +368,7 @@ pvcValue db =
     ]
 
 -- ---------------------------------------------------------------------------
--- ConfigMap (ClickHouse memory cap).
+-- ConfigMap (the server's configuration file).
 
 configMapValue :: Database -> Value
 configMapValue db =
@@ -370,7 +376,7 @@ configMapValue db =
     [ "apiVersion" .= txt "v1"
     , "kind" .= txt "ConfigMap"
     , "metadata" .= metadataValue (dbConfigMapName (nameText db)) db
-    , "data" .= object ["low-memory.xml" .= fromMaybe "" (engineMemoryConfig (db ^. #engine))]
+    , "data" .= object [fromText (config ^. #file) .= (config ^. #content) | Just config <- [databaseServerConfig db]]
     ]
 
 -- ---------------------------------------------------------------------------

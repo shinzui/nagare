@@ -65,7 +65,7 @@ inventoryCompanionCollectionTests =
             collectable = sort [role declaration | declaration <- members, supportsRetainedCollection declaration]
             retained = sort [role declaration | declaration <- members, not (supportsRetainedCollection declaration)]
             uid = ok (mkPhysicalIdentity "companion-uid")
-        collectable @?= sort ["backup", "backup-account", "backup-read-binding", "backup-read-role", "service", "statefulset"]
+        collectable @?= sort ["backup", "backup-account", "backup-read-binding", "backup-read-role", "configmap", "service", "statefulset"]
         retained @?= sort ["backup-signing-key", "credential", "pvc"]
         forM_ [declaration | declaration <- members, supportsRetainedCollection declaration] $ \declaration -> do
           (arguments, body) <- expectRight (collectionDeleteRequest (declaration ^. #address) uid "resource-version")

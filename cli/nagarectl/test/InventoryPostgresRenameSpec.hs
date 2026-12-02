@@ -118,6 +118,7 @@ inventoryPostgresRenameTests =
             , RenameObject
             , RenameObject
             , RenameSigningKey
+            , RenameObject
             , RenameCredential
             , RenameVolume
             , RenameObject

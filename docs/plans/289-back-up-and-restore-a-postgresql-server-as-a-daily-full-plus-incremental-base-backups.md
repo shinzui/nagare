@@ -47,14 +47,28 @@ It is the second child of MasterPlan 40
 
 ## Progress
 
-- [ ] M1 (prototype): a hand-made chain on a local cluster (one full, three increments, tar
-  format, taken over a password replication connection) combines, starts and returns the
-  expected rows; the measured increment size and Job CPU are recorded here. Promote if an
-  increment after about 10 MB of change is under 5% of the full and the combined copy starts
-  without a WAL archive; otherwise stop and return to the MasterPlan.
+- [x] M1 (prototype, 2026-12-02): promoted. A hand-made chain of `postgres:18` (18.7) containers
+  (one full, three increments, `-Ft -X stream --gzip`, over a password replication connection
+  from a separate container) combines, starts and returns the expected rows. Evidence, with
+  1,054 MB loaded by `pgbench -i -s 70` and 1,200 `pgbench -n` transactions between runs:
+  full 68.3 MB (base.tar.gz 68.1 MB, pg_wal 18 KB, manifest 183 KB), 6 client CPU-seconds;
+  increments 1.62, 1.60 and 1.59 MB (2.4% of the full), under one CPU-second each on client and
+  server. `pg_combinebackup` of the full plus two increments started with no WAL archive and no
+  `recovery.signal` ("completed backup recovery … consistent recovery state reached") and held
+  27,412 `pgbench_history` rows, the count taken before the second increment; with the third,
+  28,612. A chain with a missing link is refused: "backup at … starts at LSN 0/73000028, but
+  expected 0/75000028". The image's entrypoint initializes and starts with
+  `-c summarize_wal=on -c hba_file=…` on first run.
 - [ ] M2: a PostgreSQL 17+ server's pod runs with `summarize_wal=on` and a `pg_hba.conf` that
   admits a password replication connection; an existing server takes it through one reviewed
   re-plan and restarts once. Evidence: render tests and `SHOW summarize_wal` on the local server.
+  Rendering done (2026-12-02): `Nagare.Dsl.Database.databaseServerConfig` gives a 17+ server
+  the arguments, the ConfigMap and the digest annotation; the goldens
+  `db-postgres.statefulset.yaml`, `db-postgres.configmap.yaml` and
+  `db-postgres16.statefulset.yaml` (the pre-plan bytes with only the tag changed) pass, the
+  ClickHouse goldens are unchanged, and nagare-dsl (585) and all 36 nagarectl shards pass. The
+  image takes the arguments on first initialization (M1). Remaining: the restart on re-plan,
+  observed on the local context with M6's confirmation.
 - [ ] M3: the chain producer CronJob renders, its accepted bytes yield a receipt expectation,
   and its receipt parses as version 6. It is not yet the selected schedule. Evidence: unit tests.
 - [ ] M4: `db restore` from an accepted chain point materializes the chain in the Job and loads
@@ -68,7 +82,10 @@ It is the second child of MasterPlan 40
 
 ## Surprises & Discoveries
 
-(None yet.)
+- The pgbench full compresses 15 times (1,054 MB to 68 MB), so M1's increment-to-full ratio is
+  pessimistic; real data compresses less and the ratio falls. Five seconds of unthrottled
+  pgbench touched about 25,000 random pages and gave 26 MB increments: an increment costs the
+  pages changed, not the rows. Evidence: M1 runs i1 to i3 before the throttled j1 to j3.
 
 
 ## Decision Log
@@ -93,6 +110,15 @@ It is the second child of MasterPlan 40
   dumps the wanted database and hands the dump to the existing load step.
   Rationale: See MasterPlan 40's Decision Log. The live server, the scratch-database contract
   and every refusal stay as they are.
+  Date: 2026-12-02
+
+- Decision: The hba ConfigMap keeps the one per-database name `nagare-db-<name>-mem`, and a
+  rename moves it as a stateless companion.
+  Rationale: The legacy ownership checks (`dataCommandNativeOwned`) know a database by name
+  only, not by engine or version, so a second name would need facts they do not have. The
+  file names no database. The extra member moves the rename and recovery models' pinned
+  ordinals: D1's reads shift by eight, B8's by six and seven, F79's mutation by one, each
+  checked to be the same placement by probing the candidates with the ConfigMap disabled.
   Date: 2026-12-02
 
 - Decision: The chain producer is committed unselected (M3) and selected only in M6, after

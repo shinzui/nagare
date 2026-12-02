@@ -182,8 +182,8 @@ inventoryCacheTests =
             cacheInput = renderInput {renderDatabase = databaseId "statefulset", renderCredential = databaseId "credential"}
             binding = ContextBinding (ok (mkContextId "test")) (ok (mkName "project"))
         (scope, native) <- compileCacheComponent databaseInput (DatabaseBackupTarget (GcsBackend "project" "bucket") HourlyRecoveryPoint) cacheInput >>= expectRight
-        length (concatMap declarations (scopeBundles scope)) @?= 20
-        Map.size native @?= 19
+        length (concatMap declarations (scopeBundles scope)) @?= 21
+        Map.size native @?= 20
         let snapshot = ok (mkScopeSnapshot binding Map.empty Map.empty)
         (candidate, candidateNative) <- compileCacheCandidate snapshot databaseInput (DatabaseBackupTarget (GcsBackend "project" "bucket") HourlyRecoveryPoint) cacheInput >>= expectRight
         Map.size candidateNative @?= Map.size native
@@ -274,7 +274,7 @@ inventoryCacheTests =
             (BootstrapInput foundationInput (Just (databaseInput, (DatabaseBackupTarget (GcsBackend "project" "bucket") HourlyRecoveryPoint), cacheInput)) [] [])
             >>= expectRight
         Map.size (inventoryScopes (candidateInventory bootstrap)) @?= 2
-        Map.size bootstrapNative @?= 22
+        Map.size bootstrapNative @?= 23
         (fullBootstrap, fullNative) <-
           compilePinnedBootstrap
             snapshot

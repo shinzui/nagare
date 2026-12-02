@@ -23,10 +23,17 @@ spec:
         nagare.dev/managed-by: nagarectl
         nagare.dev/database: pg-main
         nagare.dev/engine: postgres
+      annotations:
+        nagare.dev/config-digest: 42f74797a4ecd043dce26d63d97dea7694135c113434ae6e087279550699694b
     spec:
       containers:
       - name: postgres
         image: postgres:18
+        args:
+        - -c
+        - summarize_wal=on
+        - -c
+        - hba_file=/etc/nagare/pg_hba.conf
         ports:
         - containerPort: 5432
         env:
@@ -59,7 +66,13 @@ spec:
         volumeMounts:
         - name: data
           mountPath: /var/lib/postgresql/data
+        - name: config
+          mountPath: /etc/nagare/pg_hba.conf
+          subPath: pg_hba.conf
       volumes:
       - name: data
         persistentVolumeClaim:
           claimName: nagare-db-pg-main-data
+      - name: config
+        configMap:
+          name: nagare-db-pg-main-mem

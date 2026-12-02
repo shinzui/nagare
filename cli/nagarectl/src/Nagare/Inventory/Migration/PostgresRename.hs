@@ -83,6 +83,8 @@ renameMember declaration = case (role, declaration ^. #address) of
   ("pvc", Kubernetes _ "" kind (Just _) _) | nameText kind == "persistentvolumeclaim" -> durable RenameVolume
   ("statefulset", Kubernetes _ "apps" kind (Just _) _) | nameText kind == "statefulset" -> stateless RenameWorkload
   ("service", Kubernetes _ "" kind (Just _) _) | nameText kind == "service" -> stateless RenameObject
+  -- A PostgreSQL 17+ server's pg_hba.conf (EP-289) names no database.
+  ("configmap", Kubernetes _ "" kind (Just _) _) | nameText kind == "configmap" -> stateless RenameObject
   ("backup-account", Kubernetes _ "" kind (Just _) _) | nameText kind == "serviceaccount" -> stateless RenameObject
   ("backup-read-role", Kubernetes _ "rbac.authorization.k8s.io" kind (Just _) _) | nameText kind == "role" -> stateless RenameObject
   ("backup-read-binding", Kubernetes _ "rbac.authorization.k8s.io" kind (Just _) _) | nameText kind == "rolebinding" -> stateless RenameObject

@@ -2499,8 +2499,8 @@ renderTests =
         "unknown database recovery was accepted"
         (isLeft (databaseRecoveryBindings app ["other=backup:v1"]))
       length (scopeBundles scope) @?= 7
-      Map.size native @?= 14
-      length [() | bundle <- scopeBundles scope, Managed _ <- declarations bundle] @?= 14
+      Map.size native @?= 15
+      length [() | bundle <- scopeBundles scope, Managed _ <- declarations bundle] @?= 15
       let customDomains = unsafe (mkDomains [("foo.apps.example.com", True)])
           expandedApp =
             app
@@ -2539,9 +2539,9 @@ renderTests =
                     )
               }
           (expandedScope, expandedNative) = checked (compileApplicationScope expandedInput)
-      Map.size expandedNative @?= 16
+      Map.size expandedNative @?= 17
       length [() | bundle <- scopeBundles expandedScope, Managed _ <- declarations bundle]
-        @?= 17
+        @?= 18
       let nativeKinds =
             Set.fromList
               [ (group, Resource.nameText kind)

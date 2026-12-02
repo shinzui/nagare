@@ -133,9 +133,10 @@ replacedSourceAtEveryRead shard = do
 d1Marker :: Text
 d1Marker = "D1: "
 
--- | The schedules D1 covers (F81's deferral ledger entry).
+-- | The schedules D1 covers (F81's deferral ledger entry). EP-289 moved them
+-- eight reads later: a PostgreSQL 18 server's rename also copies its ConfigMap.
 d1Schedules :: [(Int, RenameFault)]
-d1Schedules = [(boundary, ReplacedSource content) | boundary <- [93 .. 107] <> [111 .. 120], content <- ["", replacementRow]]
+d1Schedules = [(boundary, ReplacedSource content) | boundary <- [101 .. 115] <> [119 .. 128], content <- ["", replacementRow]]
 
 -- | A fault at one write (`create`, `patch` or `delete`) of the rename.
 data RenameFault

@@ -754,8 +754,8 @@ inventoryKubernetesTests =
             recovery = RecoveryIntent (ok (mkName "backup")) (mkSecretRef (ok (mkName "db-password")) (ok (mkName "v1")) :| [])
             direct = DatabaseDirectInput db scope cluster Nothing recovery (SourceLocation "database" "postgres")
             (bundle, bound) = ok (compileDatabaseForBackend direct (DatabaseBackupTarget (GcsBackend "project" "bucket") HourlyRecoveryPoint))
-        length (declarations bundle) @?= 4
-        Map.size bound @?= 4
+        length (declarations bundle) @?= 5
+        Map.size bound @?= 5
         mapM_
           ( \(decl, bytes) -> case spec decl of
               NativeObject digest -> digest @?= contentDigest bytes
@@ -784,8 +784,8 @@ inventoryKubernetesTests =
               , Kubernetes _ "batch" kind _ _ <- [address member]
               , nameText kind == "cronjob"
               ]
-        length (declarations bundle) @?= 9
-        Map.size bound @?= 9
+        length (declarations bundle) @?= 10
+        Map.size bound @?= 10
         length backupBytes @?= 1
         assertBool
           "reviewed backup can delete unreviewed objects"
@@ -3404,8 +3404,8 @@ inventoryKubernetesTests =
             backend = GcsBackend "project" "bucket"
             (declaration, native) = ok (compileStandaloneDatabase direct (DatabaseBackupTarget backend HourlyRecoveryPoint))
         scopeId declaration @?= owner
-        length (concatMap declarations (scopeBundles declaration)) @?= 9
-        Map.size native @?= 9
+        length (concatMap declarations (scopeBundles declaration)) @?= 10
+        Map.size native @?= 10
         let retainedKinds =
               [ nameText kind
               | (member, _) <- Map.elems native
@@ -3419,14 +3419,7 @@ inventoryKubernetesTests =
               , lifecycle member == DeleteWhenUnreferenced
               ]
         sort retainedKinds @?= ["persistentvolumeclaim", "secret", "secret"]
-        sort removedKinds
-          @?= [ "cronjob"
-              , "role"
-              , "rolebinding"
-              , "service"
-              , "serviceaccount"
-              , "statefulset"
-              ]
+        sort removedKinds @?= ["configmap", "cronjob", "role", "rolebinding", "service", "serviceaccount", "statefulset"]
         let owned = map fst (Map.elems native)
         assertBool "accepted StatefulSet owns the direct name" (standaloneStatefulSetOwned "pg-main" "personal" owned)
         let (restarted, restartedNative) =

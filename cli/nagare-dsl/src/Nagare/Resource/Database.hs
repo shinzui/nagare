@@ -13,7 +13,7 @@ import Data.Aeson (Value (..), object, toJSON, (.=))
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.Generics.Labels ()
 import Data.List.NonEmpty (NonEmpty (..))
-import Nagare.Dsl.Database (Database (..), engineMemoryConfig)
+import Nagare.Dsl.Database (Database (..), databaseServerConfig)
 import Nagare.Dsl.Database.Render (databaseCredentialTemplate, databaseObjects, dbPvcName)
 import Nagare.Dsl.Prelude hiding ((.=))
 import Nagare.Dsl.Types (databaseNameText, namespaceText)
@@ -61,14 +61,14 @@ compileDatabaseDirect digestOf input = do
   where
     roles =
       ["credential", "pvc"]
-        <> maybe [] (const ["configmap"]) (engineMemoryConfig (directDatabase input ^. #engine))
+        <> maybe [] (const ["configmap"]) (databaseServerConfig (directDatabase input))
         <> ["service", "statefulset"]
     compileOne (roleText, value) = do
       role <- first invalid (mkName roleText)
       resource <- first invalid (databaseResourceId (directOwnerScope input) role (directDatabase input))
       prerequisites <-
         if roleText == "statefulset"
-          then traverse prerequisite (["credential", "pvc"] <> maybe [] (const ["configmap"]) (engineMemoryConfig (directDatabase input ^. #engine)) <> ["service"])
+          then traverse prerequisite (["credential", "pvc"] <> maybe [] (const ["configmap"]) (databaseServerConfig (directDatabase input)) <> ["service"])
           else pure []
       digest <- first invalid (digestOf value)
       declaration <-

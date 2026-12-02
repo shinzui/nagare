@@ -193,7 +193,7 @@ inventoryRecoveryModelTests =
         -- The deep tier's B8: the world planted a StatefulSet with no spec,
         -- which no API server stores, and the restart's pod read failed on it.
         restart <- scenarioNamed "create a database, update its resources, update it again, then restart it"
-        pinned restart [(Boundary ObserveCall 56, Deleted), (Boundary ObserveCall 68, ForeignObject)] [[Close], [Close]]
+        pinned restart [(Boundary ObserveCall 62, Deleted), (Boundary ObserveCall 75, ForeignObject)] [[Close], [Close]]
     , testCase "a corrective update of an unready Deployment plans and closes (EP-180, F63's worker half)" $ do
         -- The Deployment's create lands unready; a Deployment rollout replaces
         -- stuck pods, so the corrected review is planned and applied (RES-4 §2).
@@ -218,7 +218,7 @@ inventoryRecoveryModelTests =
         -- leave it accepted with no object and no exit.
         scenario <- scenarioNamed "create a database, then retire it"
         forM_ [LandsFailed, LandsUnready] $ \fault ->
-          pinned scenario [(Boundary MutateCall 5, fault), (Boundary ObserveCall 41, TransientReadFailure)] [[Close]]
+          pinned scenario [(Boundary MutateCall 6, fault), (Boundary ObserveCall 41, TransientReadFailure)] [[Close]]
     , testCase "a planning refusal is excused when each named resource has its own excuse (B2)" $ do
         let refusal errors = T.pack (show (errors :: NonEmpty PlanError))
             missing names = PlanError "durable-resource-missing" "accepted durable resource is absent" (map resourceOf names)

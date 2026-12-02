@@ -26,6 +26,12 @@ module Nagare.Dsl.Database
   , engineMemoryConfig
   , defaultEngineVersion
 
+    -- * Server configuration
+  , ServerConfig (..)
+  , databaseServerConfig
+  , postgresHbaConfig
+  , incrementalBaseBackups
+
     -- * DatabaseName (re-exported from "Nagare.Dsl.Types")
   , DatabaseName
   , mkDatabaseName
@@ -45,6 +51,7 @@ module Nagare.Dsl.Database
 where
 
 import Data.Char (isDigit)
+import Data.Generics.Labels ()
 import Data.Text qualified as Text
 import Nagare.Dsl.Prelude
 import Nagare.Dsl.Types
@@ -57,6 +64,7 @@ import Nagare.Dsl.Types
   , mkDatabaseName
   )
 import Nagare.Resource.Types (LogicalKey)
+import Text.Read (readMaybe)
 
 -- | The supported database engines. A typed dimension, not a unit of
 -- decomposition: every engine shares the renderer and the JSON shape and differs
@@ -190,6 +198,61 @@ mkEngineVersion eng t
 
 engineVersionText :: EngineVersion -> Text
 engineVersionText (EngineVersion t) = t
+
+-- | The leading number of a version tag: @18@ for @"18"@, @"17.2"@ or
+-- @"18-bookworm"@. Every tag starts with a digit ('mkEngineVersion').
+engineMajorVersion :: EngineVersion -> Int
+engineMajorVersion (EngineVersion t) = fromMaybe 0 (readMaybe (Text.unpack (Text.takeWhile isDigit t)))
+
+-- | A server's configuration file, mounted by @subPath@ from the database's
+-- ConfigMap, and the server arguments that use it.
+data ServerConfig = ServerConfig
+  { file :: !Text
+  -- ^ The ConfigMap key and the mounted file's name.
+  , mountPath :: !Text
+  , content :: !Text
+  , arguments :: ![Text]
+  -- ^ Container @args@; empty leaves the image's command as it is.
+  }
+  deriving stock (Eq, Show, Generic)
+
+-- | A PostgreSQL server of version 17 or later can take incremental base
+-- backups (EP-289): it summarizes its WAL and admits a password replication
+-- connection from another pod.
+incrementalBaseBackups :: Database -> Bool
+incrementalBaseBackups db = db ^. #engine == Postgres && engineMajorVersion (db ^. #version) >= 17
+
+-- | The image's own records (initdb's defaults and the entrypoint's
+-- password rule) plus a password replication rule for the backup Job.
+postgresHbaConfig :: Text
+postgresHbaConfig =
+  "local all all trust\n\
+  \host all all 127.0.0.1/32 trust\n\
+  \host all all ::1/128 trust\n\
+  \local replication all trust\n\
+  \host replication all 127.0.0.1/32 trust\n\
+  \host replication all ::1/128 trust\n\
+  \host all all all scram-sha-256\n\
+  \host replication all all scram-sha-256\n"
+
+-- | The configuration a server needs beyond its image: ClickHouse's memory
+-- cap, and a PostgreSQL 17+ server's WAL summaries and replication rule.
+-- 'Nothing' renders the image as it is.
+databaseServerConfig :: Database -> Maybe ServerConfig
+databaseServerConfig db = case db ^. #engine of
+  ClickHouse ->
+    (\config -> ServerConfig "low-memory.xml" "/etc/clickhouse-server/config.d/low-memory.xml" config [])
+      <$> engineMemoryConfig ClickHouse
+  Postgres
+    | incrementalBaseBackups db ->
+        Just
+          ServerConfig
+            { file = "pg_hba.conf"
+            , mountPath = "/etc/nagare/pg_hba.conf"
+            , content = postgresHbaConfig
+            , arguments = ["-c", "summarize_wal=on", "-c", "hba_file=/etc/nagare/pg_hba.conf"]
+            }
+  _ -> Nothing
 
 -- | A managed database. There is no hidden constructor for 'Database' — the
 -- safety guarantee comes from the field types, not from hiding this record

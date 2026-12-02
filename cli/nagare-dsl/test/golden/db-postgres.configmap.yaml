@@ -1,0 +1,19 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nagare-db-pg-main-mem
+  namespace: personal
+  labels:
+    nagare.dev/managed-by: nagarectl
+    nagare.dev/database: pg-main
+    nagare.dev/engine: postgres
+data:
+  pg_hba.conf: |
+    local all all trust
+    host all all 127.0.0.1/32 trust
+    host all all ::1/128 trust
+    local replication all trust
+    host replication all 127.0.0.1/32 trust
+    host replication all ::1/128 trust
+    host all all all scram-sha-256
+    host replication all all scram-sha-256

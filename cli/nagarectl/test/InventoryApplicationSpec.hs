@@ -806,16 +806,16 @@ inventoryApplicationTests =
             pure
             (compileApplicationDatabases app cluster Nothing recoveryByDatabase backend source)
         length bundles @?= 1
-        Map.size native @?= 9
+        Map.size native @?= 10
         [resource ^. #owner | bundle <- bundles, Managed resource <- bundle ^. #declarations]
-          @?= replicate 9 owner
+          @?= replicate 10 owner
         case app ^. #databases of
           [database] -> do
             let directlyOwned =
                   map
                     (databaseNativeOwned database . pure . fst)
                     (Map.elems native)
-            length (filter id directlyOwned) @?= 5
+            length (filter id directlyOwned) @?= 6
             length (filter not directlyOwned) @?= 4
             let claims =
                   [ resource

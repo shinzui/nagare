@@ -15,7 +15,7 @@ import Data.Text qualified as T
 import Nagare.App.Deployments (appConfigMapName)
 import Nagare.Database.Backup (volumeBackupScheduleName)
 import Nagare.Dsl.Application (Application)
-import Nagare.Dsl.Database (Engine (ClickHouse), dbSecretName)
+import Nagare.Dsl.Database (databaseServerConfig, dbSecretName)
 import Nagare.Dsl.Database.Render (dbConfigMapName, dbPvcName)
 import Nagare.Dsl.Prelude
 import Nagare.Dsl.Render (pvcName)
@@ -102,7 +102,7 @@ applicationNativeOwned app = any matches
            ]
         <> [ ("", "configmap", dbConfigMapName (databaseNameText (database ^. #name)))
            | database <- app ^. #databases
-           , database ^. #engine == ClickHouse
+           , isJust (databaseServerConfig database)
            ]
         <> [ ("batch", "cronjob", "nagare-dbbackup-" <> databaseNameText (database ^. #name))
            | database <- app ^. #databases

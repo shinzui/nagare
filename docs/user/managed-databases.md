@@ -141,6 +141,14 @@ The platform defaults to **modern engine majors**, all verified on the cluster:
   each new patch release, and a node that pulls the image again (for example a
   rebuilt node) gets the newer build; pin a full patch tag when you need a fixed
   server build.
+- A PostgreSQL server of version 17 or later runs with `summarize_wal=on` and a
+  `pg_hba.conf` (ConfigMap `nagare-db-<name>-mem`) that adds one rule,
+  `host replication all all scram-sha-256`, to the image's own, so its backup Job
+  can take incremental base backups over a password replication connection
+  (EP-289). A server created before this takes it through one reviewed update,
+  `nagarectl db create postgres NAME --save-plan DIR` then `inventory apply`,
+  which adds the ConfigMap and updates the StatefulSet; the pod restarts once.
+  A server before 17 renders as it did.
 - `size` is the data PVC (e.g. `"10Gi"`), reusing the `Quantity` convention; it
   becomes a `local-path` `ReadWriteOnce` volume on the node's data disk.
 - `resources` (optional) sets CPU/memory requests and limits on the engine

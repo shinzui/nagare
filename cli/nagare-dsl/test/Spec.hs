@@ -620,6 +620,10 @@ pgDb =
     , retention = Retain
     }
 
+-- | A server older than 17 takes no incremental base backups (EP-289).
+pg16Db :: Database
+pg16Db = pgDb & #version .~ unsafe (mkEngineVersion Postgres "16")
+
 redisDb :: Database
 redisDb =
   Database
@@ -716,9 +720,11 @@ databaseTests =
                     dependencies stateful @?= map OrderedAfter (take (expected - 1) (map fst native))
                   _ -> assertFailure "database StatefulSet missing"
                 pure (map fst native)
-          original <- check pgDb 4
-          renamed <- check (pgDb & #logicalKey .~ Just (unsafe (mkLogicalKey "primary"))) 4
-          renamedAgain <- check (pgDb & #logicalKey .~ Just (unsafe (mkLogicalKey "primary")) & #name .~ unsafe (mkDatabaseName "pg-renamed")) 4
+          original <- check pgDb 5
+          renamed <- check (pgDb & #logicalKey .~ Just (unsafe (mkLogicalKey "primary"))) 5
+          renamedAgain <- check (pgDb & #logicalKey .~ Just (unsafe (mkLogicalKey "primary")) & #name .~ unsafe (mkDatabaseName "pg-renamed")) 5
+          -- EP-289: a server before 17 has no hba ConfigMap.
+          _ <- check pg16Db 4
           assertBool "legacy and explicit identity differ" (original /= renamed)
           renamedAgain @?= renamed
           _ <- check clickhouseDb 5
@@ -732,7 +738,7 @@ databaseTests =
               backup = either (error . show) id (Yaml.decodeEither' "{\"apiVersion\":\"batch/v1\",\"kind\":\"CronJob\",\"metadata\":{\"name\":\"nagare-dbbackup-pg-main\",\"namespace\":\"personal\"},\"spec\":{\"schedule\":\"17 3 * * *\",\"jobTemplate\":{\"spec\":{\"template\":{\"spec\":{\"serviceAccountName\":\"nagare-dbbackup-pg-main\"}}}}}}")
               wrong = either (error . show) id (Yaml.decodeEither' "{\"apiVersion\":\"batch/v1\",\"kind\":\"CronJob\",\"metadata\":{\"name\":\"other\",\"namespace\":\"personal\"}}")
               (bundle, native) = either (error . show) id (compileDatabaseBundle digest input backup)
-          length native @?= 9
+          length native @?= 10
           case reverse (declarations bundle) of
             Managed cron : _ -> do
               lifecycle cron @?= DeleteWhenUnreferenced
@@ -778,6 +784,11 @@ databaseTests =
       "renderer goldens"
       [ goldenVsString "renderStatefulSet postgres" "test/golden/db-postgres.statefulset.yaml" $
           pure (fromStrict (renderStatefulSet pgDb))
+      , goldenVsString "renderDatabaseConfigMap postgres" "test/golden/db-postgres.configmap.yaml" $
+          pure (fromStrict (renderDatabaseConfigMap pgDb))
+      , -- EP-289: a server before 17 renders the bytes every server did before.
+        goldenVsString "renderStatefulSet postgres 16" "test/golden/db-postgres16.statefulset.yaml" $
+          pure (fromStrict (renderStatefulSet pg16Db))
       , goldenVsString "renderDatabaseService postgres" "test/golden/db-postgres.service.yaml" $
           pure (fromStrict (renderDatabaseService pgDb))
       , goldenVsString "renderDatabasePvc postgres" "test/golden/db-postgres.pvc.yaml" $
