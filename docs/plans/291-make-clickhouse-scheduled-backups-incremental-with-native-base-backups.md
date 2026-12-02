@@ -42,10 +42,23 @@ This is the fourth child of MasterPlan 40
 
 ## Progress
 
-- [ ] M1 (prototype): on a local ClickHouse server, a full and two increments made by hand
-  with `base_backup` restore correctly into a scratch database, and the open questions below
-  are answered with evidence recorded here. Promote if an increment is restorable with only the
-  objects this plan would upload; otherwise stop and return to the MasterPlan.
+- [x] M1 (2026-12-02, prototype; promoted): on `clickhouse/clickhouse-server:26.8`
+  (26.8.52.10) in Docker, a full and increments made by hand with `base_backup` restore
+  correctly into a scratch database. Answers, from three scripted runs:
+  1. Yes. A zip increment against a zip full: 9 KiB after 20,000 rows, against a 44 MiB full.
+  2. Yes. A base holding only the full's `.backup` index (2.8 KB, as a zip or as a directory
+     backup with every data file deleted) makes increments of the same size (61 KB) as the
+     whole full does. A `structure_only` base does not: its increment was the full's size.
+  3. `RESTORE` looks for the base at the name the increment recorded and fails with
+     `BACKUP_NOT_FOUND` when it is gone; `SETTINGS base_backup = File('<other>')` on the
+     `RESTORE` points it elsewhere and restores every row.
+  4. Yes, every row (3,040,000), but see Surprises: a merge that rewrites the full's parts
+     makes the next increment as large as the full.
+  The producer and restore path below, run by hand: a directory full tarred for upload
+  (60 MB), then reduced to its `.backup` on the server's volume; an increment against it
+  (150 KB tarred); both extracted under restore names and restored with `base_backup` naming
+  the full gave the 2,030,000 rows recorded before the increment; the full alone gave
+  2,000,000.
 - [ ] M2: the chain producer renders for a server and for an app database, signs version 6
   receipts, and is not yet selected. Evidence: unit tests.
 - [ ] M3: scratch and rebuilt restores of a server and of an app database accept a chain point.
@@ -56,28 +69,40 @@ This is the fourth child of MasterPlan 40
 
 ## Surprises & Discoveries
 
-(None yet.)
+- A merge that rewrites the full's parts makes the next increment as large as the full. After
+  `OPTIMIZE TABLE … FINAL`, an increment against the full was 44 MiB against the full's
+  44 MiB. Ordinary background merges of new parts did not: with 60 small inserts between four
+  runs, increments stayed at 127 to 142 KB. Correctness is unaffected; a full a day bounds the
+  cost. Evidence: M1's second and first runs.
+  Date: 2026-12-02
 
 
 ## Decision Log
 
 - Decision: Every increment's base is the chain's full, so a chain is at most two runs deep.
-  Rationale: ClickHouse's documentation describes an incremental backup as "a delta of the data
-  from the last full backup" and shows no increment built on an increment. A two-run chain
-  needs one object kept beside the server, restores with two downloads, and loses one point,
-  not the rest of the day, when an increment is damaged. The cost is that increments grow
-  through the day; a full a day bounds that.
+  Rationale: M1 found that an increment on an increment works and a four-deep chain restores,
+  but under background merges increments against the previous run were no smaller than
+  against the full (127 to 142 KB each). A two-run chain restores with two downloads and loses
+  one point, not the rest of the day, when an increment is damaged. A full a day bounds the
+  growth.
+  Date: 2026-12-02 (rationale revised after M1)
+
+- Decision: The server's volume keeps only the full's `.backup` index, as a directory backup
+  whose data files the dump step deletes once the full is uploaded.
+  Rationale: M1 showed the index alone (kilobytes) makes increments as small as the whole full
+  does, so no second copy of the data is kept beside the server. Backing up straight to object
+  storage with `S3(…)` stays out: it needs static S3 keys, and a cloud context reaches GCS with
+  the node's identity. Supersedes keeping the whole full on the volume.
   Date: 2026-12-02
 
-- Decision: The chain's full stays on the server's own volume until the next full replaces it.
-  Rationale: The server must read its base when it makes an increment. Its other option, backing
-  up straight to object storage with `S3(…)`, needs static S3 keys, and a cloud context reaches
-  GCS with the node's identity and has none. M1 measures whether the base's metadata alone is
-  enough, which would remove the extra copy.
-  Date: 2026-12-02
-
-- Decision: Chain archives are uploaded as ClickHouse wrote them, without gzip.
-  Rationale: The zip is already compressed. `gzip -9` over it costs CPU for almost no size.
+- Decision: Each run is a directory backup uploaded as one gzipped tar,
+  `<prefix><run>.chchain.tar.gz`; a restore extracts the links under restore names and names
+  the full with `RESTORE … SETTINGS base_backup`.
+  Rationale: Deleting a full's data files to keep its index needs a directory backup; the
+  server image has no tool that writes a zip. A directory holds ClickHouse's LZ4 part files,
+  which deflate still shrinks by about half (the zip full was 44 MiB of 97 MiB), so the tar is
+  gzipped as the logical producer's archive is. Naming the base on `RESTORE` means a restore
+  never places a file at the live chain's paths. Supersedes uploading the zip without gzip.
   Date: 2026-12-02
 
 
@@ -167,29 +192,31 @@ each archive's size and the query's elapsed and CPU time from `system.backups` a
 4. Does a restore of an increment taken after the merge return every row?
 
 **M2, the producer.** Add `cli/nagare-core/src/Nagare/Database/Backup/ClickHouseChain.hs` with a
-renderer for a server and one for an app database, both built on `renderScheduledCronJob`. The
-dump step keeps a small file `backups/chain/<schedule>/head.json` on the server's volume
-(`run`, `receiptSha256`, `recoveryPoint`, the source UIDs). It takes a full to
-`File('chain/<schedule>/<run>.zip')` when `head.json` is missing, its recovery point is older
-than `fullInterval` (rendered into the Job in seconds), its UIDs differ from this run's, the
-base file is missing, or an increment fails; otherwise an increment to `File('<run>.zip')`
-against the full. The upload step uploads the archive create-only as
-`<prefix><run>.chchain.zip`, reads it back and compares SHA-256, and signs a version 6 receipt
-with `full`, `base` and `baseReceipt` set as plan 288 defines and `state` null. After a full's
-receipt is read back it writes the new `head.json` and deletes the previous full from the
-volume; an increment's archive is deleted from the volume after upload. Before taking an
-increment the step fetches the full's receipt from the bucket and checks its HMAC and that its
-SHA-256 equals `receiptSha256`. Add the ClickHouse case to `scheduledProducer`, still returning
-the existing producer.
+renderer for a server and one for an app database, both built on the scheduled CronJob pieces
+plan 289 shares in `Nagare.Database.Backup.Shared`. The dump step keeps, on the server's volume
+under `backups/chain/<schedule>/`, a small `head.json` (`run`, `receiptSha256`,
+`recoveryPoint`, the source UIDs) and the full's index directory `<full run>/` holding only
+`.backup`. It takes a full to `File('chain/<schedule>/<run>/')` when `head.json` or the index is
+missing, its recovery point is older than `fullInterval` (rendered into the Job in seconds), its
+UIDs differ from this run's, or an increment fails; otherwise an increment to
+`File('chain/<schedule>/inc/<run>/')` with `base_backup` naming the full's index. The run's
+directory is tarred and gzipped to `/dump/backup.chchain.tar.gz` and removed from the volume,
+except that a full's directory keeps its `.backup` once the full's receipt is read back. The
+upload step uploads `<prefix><run>.chchain.tar.gz` create-only, reads it back and compares
+SHA-256, and signs a version 6 receipt with `full`, `base` and `baseReceipt` set as plan 288
+defines and `state` null. After a full's receipt is read back it writes the new `head.json`
+and deletes the previous full's index. Before taking an increment the step fetches the full's
+receipt from the bucket and checks its HMAC and that its SHA-256 equals `receiptSha256`. Add
+the ClickHouse case to `scheduledProducer`, still returning the existing producer.
 
 **M3, restore.** Add a ClickHouse chain form to the restore Job's first stage: download the
-pinned full and increment (or the full alone), compare every SHA-256, and place them under
-`/source-data/backups/` where M1 showed `RESTORE` will find the base, never overwriting a file
-that is the live chain's base unless its digest is identical. The load step restores from the
-increment and removes the files it placed. Wire it into `db restore`, `db restore-rebuilt` and
-both targets of `db app-database restore` the way plan 289 wires the PostgreSQL form: resolve
-the chain with `Nagare.Inventory.BackupChain.resolveChain`, refuse a pruned or missing link, and
-verify each link (with the escrowed key for the rebuilt forms).
+pinned full and increment (or the full alone), compare every SHA-256, and extract them under
+`/source-data/backups/nagare-restore-<scratch>/`. The load step restores from the increment's
+directory with `SETTINGS base_backup = File('nagare-restore-<scratch>/<full run>/')` (from the
+full's directory for a chain of one) and removes the directory. Wire it into `db restore`, `db
+restore-rebuilt` and both targets of `db app-database restore` the way plan 289 wires the
+PostgreSQL form: resolve the chain with `Nagare.Inventory.BackupChain.resolveChain`, refuse a
+pruned or missing link, and verify each link (with the escrowed key for the rebuilt forms).
 
 **M4, selection, confirmation, documents.** Select the chain producer for ClickHouse servers
 and app databases. Existing schedules take it through an ordinary reviewed re-plan; if M1 found
@@ -235,8 +262,8 @@ the database unhealthy and names the full's run.
 ## Idempotence and Recovery
 
 A failed run leaves at most an archive without a receipt in the bucket and, on the server's
-volume, a file the next run removes: the dump step first deletes any `<run>.zip` and any full
-under `chain/<schedule>/` that `head.json` does not name. `head.json` is written last, so the
+volume, a directory the next run removes: the dump step first deletes `chain/<schedule>/inc/`
+and any full index under `chain/<schedule>/` that `head.json` does not name. `head.json` is written last, so the
 next run builds on the last signed full or takes a new one. Restores place files only under
 `/source-data/backups/` and remove them. Reverting M4's selection re-plans schedules back to
 full dumps; accepted chain points stay restorable.

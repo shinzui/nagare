@@ -163,7 +163,7 @@ drill result.
 | 1 | Let a scheduled recovery point depend on an earlier one, and grade and prune the whole chain | docs/plans/288-let-a-scheduled-recovery-point-depend-on-an-earlier-one-and-grade-and-prune-the-whole-chain.md | None | None | Complete |
 | 2 | Back up and restore a PostgreSQL server as a daily full plus incremental base backups | docs/plans/289-back-up-and-restore-a-postgresql-server-as-a-daily-full-plus-incremental-base-backups.md | EP-1 | None | In Progress |
 | 3 | Restore one app database from its server's chain and stop the per-app PostgreSQL dump schedule | docs/plans/290-restore-one-app-database-from-its-server-s-chain-and-stop-the-per-app-postgresql-dump-schedule.md | EP-2 | None | Not Started |
-| 4 | Make ClickHouse scheduled backups incremental with native base backups | docs/plans/291-make-clickhouse-scheduled-backups-incremental-with-native-base-backups.md | EP-1 | EP-2 | Not Started |
+| 4 | Make ClickHouse scheduled backups incremental with native base backups | docs/plans/291-make-clickhouse-scheduled-backups-incremental-with-native-base-backups.md | EP-1 | EP-2 | In Progress |
 | 5 | Prove incremental recovery points with a VM-loss drill and roll them out to the intranet | docs/plans/292-prove-incremental-recovery-points-with-a-vm-loss-drill-and-roll-them-out-to-the-intranet.md | EP-2, EP-3, EP-4 | None | Not Started |
 
 Status values: Not Started, In Progress, Complete, Cancelled.
