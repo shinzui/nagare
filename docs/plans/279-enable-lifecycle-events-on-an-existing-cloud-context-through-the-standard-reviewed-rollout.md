@@ -69,7 +69,7 @@ Four defects stand between today and that outcome. Each one is a deliverable bel
 - [x] M2 (AC-2, offline): the Pulumi worker grants and the worker's runtime use the same feed
   prefix for bare and nested inventory roots. The admin API reader gets object reads on the
   feed's head, segments and indexes only. The worker's GCS requests carry no billing project.
-  Done 2026-12-02 (`21a4150d`). The bare root maps to `lifecycle/v1` in both tables
+  Done 2026-12-01 (`21a4150d`). The bare root maps to `lifecycle/v1` in both tables
   (`lifecycleWorkerResources.test.ts`, and "the feed sits beside a bare or nested inventory root"
   in `EventsStoreSpec.hs`). `nagare-lifecycle-worker-api-feed` grants the reader
   `storage.objectViewer` on `head.json`, `segments/`, `index/` and `ids/` only; its exact condition
@@ -89,13 +89,13 @@ Four defects stand between today and that outcome. Each one is a deliverable bel
   converged review once and keeps only its desired revisions (`eda5bbe8`, `1df506bc`); backup
   archives stream to scratch instead of memory (`0e75a36a`). Open: the request-count proof on a
   fixture of at least 12,478 journal entries.
-  2026-12-02 (`9944e825`): activation resolves schedules into the worker's cache, and not at all
+  2026-12-01 (`9944e825`): activation resolves schedules into the worker's cache, and not at all
   when collection is active. On 12,478 journal entries over 50 stored converged reviews,
   activation plus one receipt cycle batch-read the journal once and each review once, with no
   inventory write; without the cache the journal is read twice. After a restart the feed head's
   checkpoint and generation are unchanged, nothing is resolved, and a later deployment is
   published once ("start-up over a long history" in the API server's `Worker.hs` test).
-  2026-12-02 (`089f3a7d`): `cli/nagarectl/test/EventsScheduleHistorySpec.hs` deploys three
+  2026-12-01 (`089f3a7d`): `cli/nagarectl/test/EventsScheduleHistorySpec.hs` deploys three
   standalone PostgreSQL scopes through review, the journal and the production Kubernetes adapter,
   at three converged revisions that each change every CronJob and one refused review. Each
   schedule's revisions are identical through the shared review set and through its own reads,
@@ -103,10 +103,13 @@ Four defects stand between today and that outcome. Each one is a deliverable bel
   once and each review and scope revision at most once; rereading reviews per schedule reads the
   journal four times and fails. The shared review set (`convergedDesiredRevisions`) had already
   replaced the plan's `convergedReviewSet`, so no new interface was added.
-- [ ] Release: a Nagare release that carries M1 to M3 is published through the `nagare-release`
+- [x] Release: a Nagare release that carries M1 to M3 is published through the `nagare-release`
   skill and the intranet runs it.
-  v0.28.0 carries what shipped, and the intranet runs it (that release's `intranet.json`: inventory
-  converged). The M2 binding still needs a release.
+  v0.32.0 (`53d7f063`), published 2026-12-01: full gate green, the upgrade rehearsal from v0.31.0
+  passed, and the intranet runs 0.32.0 at that revision with every scope converged and the login
+  redirect answering (run record
+  `~/.local/state/nagare/releases/v0.32.0/53d7f0639517e72cd89011c4746a4784e537ffef/intranet.json`;
+  operator repository `mori://tan/tan-ng-labs` commits `777c01d` and `88ca25a`).
 - [ ] M4 (AC-2 native, AC-3 native, AC-4): on a disposable cloud context, with the released CLI
   and images and delivery off, the standard reviewed workflow enables the feed. The native IAM
   allow and deny matrix passes. The worker becomes ready within the 180 s rollout deadline,
@@ -186,7 +189,7 @@ Four defects stand between today and that outcome. Each one is a deliverable bel
   Rationale: lifecycle events do not require the admin API, so the member exists only with both.
   The parity test runs a `foundation-managed-admin-api-lifecycle-worker` variant and requires the
   program to equal the base, reader, worker and new sections together.
-  Date: 2026-12-02
+  Date: 2026-12-01
 
 ## Outcomes & Retrospective
 
