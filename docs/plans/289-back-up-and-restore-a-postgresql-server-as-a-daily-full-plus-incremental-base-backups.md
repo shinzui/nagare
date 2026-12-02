@@ -79,8 +79,16 @@ It is the second child of MasterPlan 40
   and leaves the state. Removing the state check's source comparison fails it. The shared Job
   pieces moved to `Nagare.Database.Backup.Shared` with every existing producer's bytes
   unchanged (all 36 shards).
-- [ ] M4: `db restore` from an accepted chain point materializes the chain in the Job and loads
-  the initial database into a scratch database. Evidence: restore Job render tests.
+- [x] M4 (2026-12-02): `db restore` from an accepted chain point materializes the chain in the
+  Job and loads the initial database into a scratch database. Evidence:
+  `Nagare.Test.Backup.ChainRestore` compiles a restore from three runs ingested from the model
+  database: the Job downloads every link at its pinned version and digests, is ordered after
+  each run's ingestion Job and records `restore.backup.chain`; a missing full, reordered bases,
+  a base from another incarnation and bases for a non-chain point are refused (removing the
+  incarnation check fails the test). The download and combine scripts run against a
+  directory store and fake `pg_combinebackup`, `pg_ctl` and `pg_dump`: an altered archive or
+  another receipt version fails, links combine oldest first, and a chain of one is the full.
+  Full nagarectl suite green. The combine runs on a real server in M6's confirmation.
 - [ ] M5: `db verify-escrowed-backup` and `db restore-rebuilt` accept a chain point, verifying
   every link with the escrowed key. Evidence: rebuild-restore tests.
 - [ ] M6: PostgreSQL 17+ servers are given the chain producer; the local confirmation passes
@@ -134,6 +142,13 @@ It is the second child of MasterPlan 40
   `source`. The source container fetches the named run's receipt and checks its HMAC, run id,
   `chain.state` and `source` against this run's probe, so the state needs neither.
   `scheduledProducer` waits for M6, its first caller.
+  Date: 2026-12-02
+
+- Decision: A chain restore is a scratch restore only (M4); `db restore --recovery-backup` on a
+  chain point is refused with a message, because the live path's verified download is the
+  single-archive one. The restore command checks every base exactly as it checks the selected
+  run: no accepted prune, same incarnation, stored receipt at its accepted version, and the
+  ingestion Job's readback.
   Date: 2026-12-02
 
 - Decision: The chain producer is committed unselected (M3) and selected only in M6, after

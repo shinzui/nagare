@@ -123,6 +123,7 @@ library
     Nagare.Database.AppDatabase.Catalog
     Nagare.Database.AppDatabase.Drain
     Nagare.Database.AppDatabase.Owned
+    Nagare.Database.ChainRestore
     Nagare.Database.Create
     Nagare.Database.Get
     Nagare.Database.List
@@ -204,6 +205,7 @@ library
     Nagare.Inventory.BucketCloudScope
     Nagare.Inventory.Cache
     Nagare.Inventory.CdnPurge
+    Nagare.Inventory.ChainRestore
     Nagare.Inventory.Cleanup
     Nagare.Inventory.Cloud
     Nagare.Inventory.CloudCollection
@@ -848,6 +850,7 @@ test-suite nagarectl-test
     Nagare.Test.Backend
     Nagare.Test.Backup.BatchIngest
     Nagare.Test.Backup.Chain
+    Nagare.Test.Backup.ChainRestore
     Nagare.Test.Backup.Escrow
     Nagare.Test.Backup.Objective
     Nagare.Test.Backup.Paths

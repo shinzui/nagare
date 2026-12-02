@@ -206,6 +206,7 @@ restoreFixture =
         (sourcePvcUid backupRequest)
         backend
         (SourceLocation "fixture" "restore")
+        []
     (restored, restoredNative) = checked (compileManualRestoreScope request databaseScope databaseNative)
 
 seedFixture :: InventoryStore -> RestoreFixture -> IO ()

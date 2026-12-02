@@ -12,6 +12,10 @@ module Nagare.Database.Restore
   , RestoreJobInputs (..)
   , VerifiedRestoreSource (..)
   , renderRestoreJob
+  , renderJobWithStages
+  , restoreContainer
+  , restoreEnv
+  , dumpMount
   , renderAppDatabaseRestoreJob
   , renderRebuildRestoreJob
   , renderRedisScratchService
@@ -250,7 +254,12 @@ renderAppDatabaseRestoreJob i shell =
 
 -- | The data PVC is mounted, on the database's node, when the engine needs it.
 renderJobWith :: Bool -> Value -> RestoreJobInputs -> ByteString
-renderJobWith mountData container i =
+renderJobWith mountData container = renderJobWithStages mountData [] [] container
+
+-- | 'renderJobWith' with other first stages than the download of one
+-- archive, and their volumes (EP-289: a chain point's download and combine).
+renderJobWithStages :: Bool -> [Value] -> [Value] -> Value -> RestoreJobInputs -> ByteString
+renderJobWithStages mountData stages extraVolumes container i =
   Y.encode $
     object
       [ "apiVersion" .= ("batch/v1" :: Text)
@@ -272,10 +281,11 @@ renderJobWith mountData container i =
                   if mountData
                     then Just (dataSourceAffinity (i ^. #engine) (i ^. #namespace) (i ^. #name))
                     else Nothing
-              , initContainers = [downloadContainer i]
+              , initContainers = if null stages then [downloadContainer i] else stages
               , containers = [container]
               , volumes =
                   [object ["name" .= ("dump" :: Text), "emptyDir" .= object []]]
+                    <> extraVolumes
                     <> [ object
                            [ "name" .= ("source-data" :: Text)
                            , "persistentVolumeClaim" .= object ["claimName" .= dbPvcName (i ^. #name)]

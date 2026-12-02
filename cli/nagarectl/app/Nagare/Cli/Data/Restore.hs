@@ -4,6 +4,7 @@ module Nagare.Cli.Data.Restore
   )
 where
 
+import Control.Monad (forM, forM_)
 import Data.Aeson qualified as Aeson
 import Data.Aeson.KeyMap qualified as AesonMap
 import Data.Generics.Labels ()
@@ -44,6 +45,8 @@ import Nagare.Inventory.Adapters.KubernetesRuntime
   , readCompletedJobContainerMessage
   )
 import Nagare.Inventory.Backup (parseManualBackupReceipt)
+import Nagare.Inventory.BackupChain (chainBreakText, resolveChain)
+import Nagare.Inventory.ChainRestore (chainedRun)
 import Nagare.Inventory.Command qualified as Inventory
 import Nagare.Inventory.DataFence.DatabaseShutdown qualified as DatabaseShutdown
 import Nagare.Inventory.DataFence.KubernetesIntent
@@ -90,6 +93,7 @@ import Nagare.Inventory.Restore
       ( ManualRestoreRequest
       , restoreBackupRevision
       , restoreBackupScope
+      , restoreChainBases
       , restoreDatabaseName
       , restoreId
       , restoreNamespaceName
@@ -104,7 +108,7 @@ import Nagare.Inventory.Restore
   , restoreTargetPins
   )
 import Nagare.Inventory.ScheduledGcs (withScheduledObjectStore)
-import Nagare.Inventory.ScheduledReceipt (verifyAcceptedScheduledReceipt)
+import Nagare.Inventory.ScheduledReceipt (acceptedChainRun, verifyAcceptedScheduledReceipt)
 import Nagare.Inventory.ScheduledStore
   ( ObjectReader (readObjectToFile)
   , withLocalObjectStore
@@ -230,19 +234,49 @@ runReviewedDbRestorePlan
       [single] -> pure single
       _ -> dieT "reviewed restore requires one accepted backup with the selected ID"
     let scheduled = Map.member "scheduled.backup.id" (ResourceInventory.scopeOverrides backupScope)
+        chained = scheduled && chainedRun backupScope
+        isJob member = case member ^. #address of
+          Resource.Kubernetes _ "batch" kind _ _ -> Resource.nameText kind == "job"
+          _ -> False
+    when (chained && isJust recoveryBackupId) $
+      dieT "a live restore from a chain point is not available; restore it into a scratch database"
+    -- EP-289: a chain point restores with every accepted run it depends on.
+    baseScopes <-
+      if chained
+        then do
+          let runs =
+                Map.fromList
+                  [ (run ^. #run, (run, scope))
+                  | (_, scope) <- Map.elems (ResourceInventory.snapshotScopes snapshot)
+                  , Map.lookup "scheduled.backup.source.scope" (ResourceInventory.scopeOverrides scope)
+                      == Just (Resource.scopeIdText (ResourceInventory.scopeId targetScope))
+                  , Just run <- [acceptedChainRun scope]
+                  ]
+          links <- either (dieT . chainBreakText backupId) pure (resolveChain (fmap fst runs) backupId)
+          pure [scope | link <- take (length links - 1) links, Just (_, scope) <- [Map.lookup (link ^. #run) runs]]
+        else pure []
+    baseJobs <- forM baseScopes $ \scope ->
+      case [ member
+           | bundle <- ResourceInventory.scopeBundles scope
+           , ResourceInventory.Managed member <- ResourceInventory.declarations bundle
+           , isJob member
+           ] of
+        [single] -> pure single
+        _ -> dieT "an accepted chain base has no unique ingestion Job"
+    let selectedScopes = map (Just . Resource.scopeIdText . ResourceInventory.scopeId) (backupScope : baseScopes)
     let pruned =
           [ scope
           | (_, scope) <-
               Map.elems
                 (ResourceInventory.snapshotScopes snapshot)
           , Map.lookup "prune.backup.scope" (ResourceInventory.scopeOverrides scope)
-              == Just (Resource.scopeIdText (ResourceInventory.scopeId backupScope))
+              `elem` selectedScopes
               || Map.lookup "scheduled.prune.backup.scope" (ResourceInventory.scopeOverrides scope)
-                == Just (Resource.scopeIdText (ResourceInventory.scopeId backupScope))
+                `elem` selectedScopes
           ]
     unless
       (null pruned)
-      (dieT "selected backup has an accepted prune operation")
+      (dieT "selected backup or a run it depends on has an accepted prune operation")
     let backupJobs =
           [ member
           | bundle <- ResourceInventory.scopeBundles backupScope
@@ -316,6 +350,7 @@ runReviewedDbRestorePlan
           _ -> dieT "restore source or backup scope differs from accepted history"
     targetRevision <- acceptedRevision targetScope
     backupRevision <- acceptedRevision backupScope
+    mapM_ acceptedRevision baseScopes
     acceptedInventory <-
       either
         (dieT . T.pack . show)
@@ -324,7 +359,7 @@ runReviewedDbRestorePlan
     let sourceIds = [stateful ^. #identity, pvc ^. #identity]
         nativeIds =
           Set.fromList
-            (map (^. #identity) (maybeToList backupJob) <> (credential ^. #identity : sourceIds))
+            (map (^. #identity) (maybeToList backupJob <> baseJobs) <> (credential ^. #identity : sourceIds))
     (acceptedNative, _) <-
       ( case recoveryBackupId of
           Nothing -> InventoryStatus.loadAcceptedNativeSelected nativeIds store history acceptedInventory
@@ -333,7 +368,7 @@ runReviewedDbRestorePlan
         >>= either dieT pure
     let selectedNative = Map.restrictKeys acceptedNative nativeIds
     unless
-      (Map.size selectedNative == 3 + length (maybeToList backupJob))
+      (Map.size selectedNative == 3 + length (maybeToList backupJob) + length baseJobs)
       (dieT "restore target or selected backup lacks accepted private native evidence")
     sourceAdapter <-
       inventoryKubernetesAdapter
@@ -359,7 +394,7 @@ runReviewedDbRestorePlan
         backupNative =
           Map.restrictKeys
             selectedNative
-            (Set.fromList (map (^. #identity) (maybeToList backupJob)))
+            (Set.fromList (map (^. #identity) (maybeToList backupJob <> baseJobs)))
         backupOps =
           mkKubernetesRuntimeOpsWithCacheKey
             config
@@ -476,6 +511,40 @@ runReviewedDbRestorePlan
                     _ -> False
                 )
                 (dieT "scheduled ingestion Job readback differs from accepted receipt")
+              forM_ (zip baseScopes baseJobs) $ \(baseScope, baseJob) -> do
+                let field key =
+                      maybe
+                        (dieT ("accepted chain base lacks " <> key))
+                        pure
+                        (Map.lookup key (ResourceInventory.scopeOverrides baseScope))
+                baseStateful <- field "scheduled.backup.source.statefulset.uid" >>= either dieT pure . Resource.mkPhysicalIdentity
+                basePvc <- field "scheduled.backup.source.pvc.uid" >>= either dieT pure . Resource.mkPhysicalIdentity
+                unless
+                  (baseStateful == statefulUid && basePvc == pvcUid)
+                  (dieT "a chain base was taken from another incarnation of the database")
+                baseAddress <- field "scheduled.backup.object"
+                baseChecked <- withScheduledObjectStore (contextNameText (active ^. #contextName)) backend $ \reader ->
+                  verifyAcceptedScheduledReceipt reader baseAddress baseScope
+                either dieT pure baseChecked >>= either dieT pure
+                baseState <- kubernetesObserve backupOps (baseJob ^. #identity)
+                baseJobUid <- case (baseState, Map.lookup (baseJob ^. #identity) backupNative) of
+                  (KubernetesPresent uid _ (Just owner) digest, Just (_, bytes))
+                    | owner == baseJob ^. #identity
+                    , digest == InventoryDigest.contentDigest bytes ->
+                        pure uid
+                  _ -> dieT "an accepted chain base's ingestion Job is absent, incomplete, foreign, or drifted"
+                expected <- traverse field ["scheduled.backup.object.version", "scheduled.backup.receipt.version", "scheduled.backup.object.sha256"]
+                baseMessage <-
+                  readCompletedJobContainerMessage config backupNative (baseJob ^. #identity) baseJobUid "verify"
+                    >>= either dieT pure
+                unless
+                  ( case Aeson.eitherDecodeStrict' baseMessage of
+                      Right (Aeson.Object fields) ->
+                        AesonMap.size fields == 3
+                          && map (`AesonMap.lookup` fields) ["objectVersion", "receiptVersion", "sha256"] == map (Just . Aeson.String) expected
+                      _ -> False
+                  )
+                  (dieT "a chain base's ingestion Job readback differs from its accepted receipt")
               pure message
             else do
               selectedJob <-
@@ -509,6 +578,7 @@ runReviewedDbRestorePlan
                 , restoreTargetPvcUid = pvcUid
                 , restoreStorageBackend = backend
                 , restoreSource = Resource.SourceLocation ("db restore/" <> database) restoreKey
+                , restoreChainBases = baseScopes
                 }
         (restoreScope, restoreNative) <-
           either

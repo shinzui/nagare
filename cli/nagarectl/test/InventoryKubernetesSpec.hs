@@ -1729,6 +1729,7 @@ inventoryKubernetesTests =
                 , restoreTargetPvcUid = sourcePvcUid backupRequest
                 , restoreStorageBackend = backend
                 , restoreSource = SourceLocation "db restore" "rdbone"
+                , restoreChainBases = []
                 }
             (restoreScope, restoreNative) =
               ok
@@ -2116,6 +2117,7 @@ inventoryKubernetesTests =
                         , restoreTargetPvcUid = sourcePvcUid request
                         , restoreStorageBackend = backend
                         , restoreSource = SourceLocation "db restore" "record-r1"
+                        , restoreChainBases = []
                         }
                     (recordRestoreScope, recordRestoreNative) =
                       ok
@@ -2560,6 +2562,7 @@ inventoryKubernetesTests =
                         , restoreTargetPvcUid = sourcePvcUid request
                         , restoreStorageBackend = backend
                         , restoreSource = SourceLocation "db restore" "restore-001"
+                        , restoreChainBases = []
                         }
                     (restoreScope, restoreNative) =
                       ok

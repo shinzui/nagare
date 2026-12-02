@@ -32,6 +32,8 @@ import Data.Time.Format (defaultTimeLocale, parseTimeM)
 import Data.Yaml qualified as Yaml
 import Nagare.Cluster.GcsJob (MinioRef (..), StoreBackend (..), storeObjectUrl)
 import Nagare.Database.Backup (backupExt, manualBackupObjectPath, manualDatabaseJobName)
+import Nagare.Database.Backup.PostgresChain (pgChainFormat)
+import Nagare.Database.ChainRestore (ChainRestoreLink (..), chainScratchSize, renderChainRestoreJob)
 import Nagare.Database.Restore (RestoreJobInputs (..), VerifiedRestoreSource (..), renderRedisScratchService, renderRedisScratchStatefulSet, renderRedisScratchVerifyJob, renderRestoreJob)
 import Nagare.Dsl.Database (Engine (..), dbSecretName, engineImage, parseEngine)
 import Nagare.Dsl.Database.Render (dbPvcName)
@@ -39,6 +41,7 @@ import Nagare.Dsl.Prelude hiding ((.=))
 import Nagare.Dsl.Types (mkServiceName)
 import Nagare.Inventory.Adapter (ObservationSet, ResourceObservation (ObservedPresent), observationMap)
 import Nagare.Inventory.Backup (BackupSourceProof (..), manualBackupJobReceiptExpectation, manualBackupSourceProof, parseBackupReceipt, parseManualBackupReceipt)
+import Nagare.Inventory.ChainRestore (chainRestoreLinks, chainedRun)
 import Nagare.Inventory.Digest (contentDigest)
 import Nagare.Inventory.Identity (checkedPhysical, requireAccepted)
 import Nagare.Inventory.Kubernetes (bindKubernetesObject)
@@ -67,6 +70,9 @@ data ManualRestoreRequest = ManualRestoreRequest
   , restoreTargetPvcUid :: !PhysicalIdentity
   , restoreStorageBackend :: !StoreBackend
   , restoreSource :: !SourceLocation
+  , restoreChainBases :: ![ScopeDeclaration]
+  -- ^ EP-289: for a chain point, the accepted runs it depends on, oldest
+  -- first; empty for every other point
   }
   deriving stock (Eq, Show)
 
@@ -176,6 +182,23 @@ compileManualRestoreScope request accepted native = do
   unless
     (T.length (restoreId request) <= 20)
     (Left (invalid "restore ID must contain at most 20 characters"))
+  let chained = chainedRun backup
+  unless
+    (chained || null (restoreChainBases request))
+    (Left (invalid "only a chain point restores with bases"))
+  baseJobs <-
+    traverse
+      ( \base -> case [ member
+                      | bundle <- scopeBundles base
+                      , Managed member <- declarations bundle
+                      , case member ^. #address of
+                          Kubernetes _ "batch" kind _ _ -> nameText kind == "job"
+                          _ -> False
+                      ] of
+          [member] -> Right member
+          _ -> Left (invalid "an accepted chain base lacks one ingestion Job")
+      )
+      (restoreChainBases request)
   stateful <- exactlyOne "StatefulSet" (select accepted "apps" "statefulset" db)
   pvc <- exactlyOne "PVC" (select accepted "" "persistentvolumeclaim" (dbPvcName db))
   credential <- exactlyOne "credential" (select accepted "" "secret" (dbSecretName db))
@@ -193,11 +216,12 @@ compileManualRestoreScope request accepted native = do
   _ <- acceptedValue invalid native pvc
   _ <- acceptedValue invalid native credential
   traverse_ (acceptedValue invalid native) backupJob
+  traverse_ (acceptedValue invalid native) baseJobs
   cluster <- case stateful ^. #address of
     Kubernetes clusterId _ _ _ _ -> Right clusterId
     _ -> Left (invalid "restore target StatefulSet has no Kubernetes address")
   unless
-    (all (sameCluster cluster) ([pvc, credential] <> maybeToList backupJob))
+    (all (sameCluster cluster) ([pvc, credential] <> maybeToList backupJob <> baseJobs))
     (Left (invalid "restore resources belong to different clusters"))
   backupJobId <- case backupJob of
     Just member -> Right (member ^. #identity)
@@ -213,9 +237,14 @@ compileManualRestoreScope request accepted native = do
     (Left (invalid "reviewed scratch restore has an unsupported engine"))
   version <- metadataText invalid "annotations" "nagare.dev/version" statefulValue
   scratchSize <-
-    if engine == Redis
+    if engine == Redis || chained
       then metadataText invalid "annotations" "nagare.dev/size" statefulValue
       else Right ""
+  when (chained && engine /= Postgres) (Left (invalid "only a PostgreSQL server restores from a chain point"))
+  chainLinks <-
+    if chained
+      then Just <$> first invalid (chainRestoreLinks (restoreStorageBackend request) db (scopeIdText (scopeId accepted)) (restoreChainBases request) backup)
+      else Right Nothing
   ( objectUrl
     , receiptUrl
     , backupId
@@ -244,7 +273,7 @@ compileManualRestoreScope request accepted native = do
               && objectUrl
                 == storeObjectUrl
                   (restoreStorageBackend request)
-                  ("databases/" <> db <> "/" <> backupId <> "." <> backupExt engine)
+                  ("databases/" <> db <> "/" <> backupId <> "." <> (if chained then pgChainFormat else backupExt engine))
               && all (not . T.null) [selectedObjectVersion, selectedReceiptVersion]
           )
           (Left (invalid "scheduled backup has another address or lacks exact versions"))
@@ -391,12 +420,15 @@ compileManualRestoreScope request accepted native = do
                 )
           , backend = restoreStorageBackend request
           }
+  chainScratch <- if chained then first invalid (chainScratchSize scratchSize) else Right ""
+  baseReceipts <- traverse (first invalid . mkContentDigest . (^. #receiptSha256)) (maybe [] init' chainLinks)
   rendered <-
     first
       (invalid . T.pack . show)
       ( Yaml.decodeEither'
-          ( case engine of
-              Redis -> renderRedisScratchVerifyJob inputs scratch
+          ( case (engine, chainLinks) of
+              (Redis, _) -> renderRedisScratchVerifyJob inputs scratch
+              (_, Just links) -> renderChainRestoreJob inputs chainScratch links
               _ -> renderRestoreJob inputs
           ) ::
           Either Yaml.ParseException Value
@@ -443,14 +475,14 @@ compileManualRestoreScope request accepted native = do
               sort
                 ( map
                     (OrderedAfter . (^. #identity))
-                    (maybeToList backupJob <> [pvc, credential, stateful])
+                    (maybeToList backupJob <> baseJobs <> [pvc, credential, stateful])
                 )
           }
       proof =
         DeclaredOperation
           proofId
           (jobId :| [])
-          (sort [ContentInput (contentDigest bytes), ContentInput receiptDigest])
+          (sort (ContentInput (contentDigest bytes) : ContentInput receiptDigest : map ContentInput baseReceipts))
           VerifyBeforeRetry
           RestoreData
       overrides =
@@ -468,6 +500,7 @@ compileManualRestoreScope request accepted native = do
           ]
             <> maybe [] (\selected -> [("restore.backup.object.version", selected)]) objectVersion
             <> maybe [] (\selected -> [("restore.backup.receipt.version", selected)]) receiptVersion
+            <> [("restore.backup.chain", T.intercalate "," (map (^. #run) links)) | Just links <- [chainLinks]]
             <> [ ("restore.target.scope", scopeIdText (scopeId accepted))
                ,
                  ( "restore.target.generation"
@@ -510,6 +543,10 @@ compileManualRestoreScope request accepted native = do
         ( withScopeOverrides overrides (withScopeConfigDigest (contentDigest canonical) base)
         , Map.singleton jobId (member, bytes)
         )
+
+-- | Every link but the last: a chain point's bases.
+init' :: [a] -> [a]
+init' xs = take (length xs - 1) xs
 
 scratchDatabaseName :: T.Text -> T.Text -> Either T.Text T.Text
 scratchDatabaseName db restoreKey =
