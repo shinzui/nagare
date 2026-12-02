@@ -1,0 +1,251 @@
+---
+id: 291
+slug: make-clickhouse-scheduled-backups-incremental-with-native-base-backups
+title: "Make ClickHouse scheduled backups incremental with native base backups"
+kind: exec-plan
+created_at: 2026-12-02T08:10:09Z
+intention: "intention_01m8twf070ebs8rjk7gd4cwfcr"
+master_plan: "docs/masterplans/40-make-scheduled-database-backups-incremental.md"
+provenance:
+  created_by:
+    model: "claude-fable-5-2"
+    harness: "claude-code"
+    at: 2026-12-02T08:10:09Z
+---
+
+# Make ClickHouse scheduled backups incremental with native base backups
+
+This ExecPlan is a living document. The sections Progress, Surprises & Discoveries,
+Decision Log, and Outcomes & Retrospective must be kept up to date as work proceeds.
+If durable project context changes, update or create ADRs in docs/adr/ in the same change.
+Record friction met while implementing in the friction-log bundle as it occurs (see FRICTION.md).
+
+
+## Purpose / Big Picture
+
+A managed ClickHouse server and every ClickHouse app database are backed up by a full
+`BACKUP DATABASE … TO File(…)` every 15 minutes, then gzipped and uploaded. The cost of each
+run is the size of the data, the defect IR-56 reports for every engine
+(`docs/improvement-requests/make-scheduled-database-backups-incremental.md`).
+
+After this plan, a ClickHouse schedule takes one full a day and, between fulls, increments made
+by ClickHouse itself with `SETTINGS base_backup`, which store only the data parts the base does
+not have. Restores use the same commands as today (`nagarectl db restore`,
+`db app-database restore`, `db restore-rebuilt`) and work from an increment. To see it working,
+run `scripts/clickhouse-drill.sh` on a local context: after a full and two increments, the
+second increment's object is a small fraction of the full's, and a scratch restore from it has
+the rows inserted just before it.
+
+This is the fourth child of MasterPlan 40
+(`docs/masterplans/40-make-scheduled-database-backups-incremental.md`).
+
+
+## Progress
+
+- [ ] M1 (prototype): on a local ClickHouse server, a full and two increments made by hand
+  with `base_backup` restore correctly into a scratch database, and the open questions below
+  are answered with evidence recorded here. Promote if an increment is restorable with only the
+  objects this plan would upload; otherwise stop and return to the MasterPlan.
+- [ ] M2: the chain producer renders for a server and for an app database, signs version 6
+  receipts, and is not yet selected. Evidence: unit tests.
+- [ ] M3: scratch and rebuilt restores of a server and of an app database accept a chain point.
+  Evidence: restore render and refusal tests.
+- [ ] M4: ClickHouse schedules are given the chain producer; the ClickHouse drill and the
+  app-database smoke pass on a local context; documents updated. Evidence: their summaries.
+
+
+## Surprises & Discoveries
+
+(None yet.)
+
+
+## Decision Log
+
+- Decision: Every increment's base is the chain's full, so a chain is at most two runs deep.
+  Rationale: ClickHouse's documentation describes an incremental backup as "a delta of the data
+  from the last full backup" and shows no increment built on an increment. A two-run chain
+  needs one object kept beside the server, restores with two downloads, and loses one point,
+  not the rest of the day, when an increment is damaged. The cost is that increments grow
+  through the day; a full a day bounds that.
+  Date: 2026-12-02
+
+- Decision: The chain's full stays on the server's own volume until the next full replaces it.
+  Rationale: The server must read its base when it makes an increment. Its other option, backing
+  up straight to object storage with `S3(…)`, needs static S3 keys, and a cloud context reaches
+  GCS with the node's identity and has none. M1 measures whether the base's metadata alone is
+  enough, which would remove the extra copy.
+  Date: 2026-12-02
+
+- Decision: Chain archives are uploaded as ClickHouse wrote them, without gzip.
+  Rationale: The zip is already compressed. `gzip -9` over it costs CPU for almost no size.
+  Date: 2026-12-02
+
+
+## Outcomes & Retrospective
+
+(To be filled during and after implementation.)
+
+
+## Context and Orientation
+
+Terms. ClickHouse stores a table as immutable *parts*; new data arrives as new parts and
+background *merges* replace several parts with one. `BACKUP DATABASE d TO File('x.zip')` writes
+an archive under the server's backups directory. With `SETTINGS base_backup = File('b.zip')` it
+writes only files that `b.zip` does not already contain, and a `RESTORE` from the increment
+reads the base as well. A *run*, *receipt*, *accepted* run, *chain* and *full* are defined in
+`docs/plans/288-let-a-scheduled-recovery-point-depend-on-an-earlier-one-and-grade-and-prune-the-whole-chain.md`,
+which this plan requires complete: it provides the version 6 receipt whose `chain` object names
+`full`, `base`, `baseReceipt` and `state`, and chain-aware ingestion, grading and retention.
+
+What the ClickHouse documentation states and does not state (read 2026-12-02 at
+`https://clickhouse.com/docs/operations/backup`). Stated: the `base_backup` syntax for `Disk(…)`
+and `S3(…)` destinations, with zip archives as both base and increment; "the base backup must be
+kept available to restore from any incremental backup"; one `BACKUP` and one `RESTORE` run at a
+time by default; `system.backups` reports `status`, `base_backup_name`, `num_files` and
+`total_size`. Not stated: an example with `File(…)`; whether making an increment reads the
+base's data or only its metadata; whether an increment may be the base of another; how `RESTORE`
+finds the base and whether `base_backup` may be given to `RESTORE` to point elsewhere. M1
+answers these on the version Nagare ships.
+
+How things are today, under `cli/`:
+
+- `nagare-dsl/src/Nagare/Dsl/Database/Render.hs` and `nagare-dsl/src/Nagare/Dsl/Database.hs`
+  render the server: image `clickhouse/clickhouse-server:<version>`, default `26.8`, data at
+  `/var/lib/clickhouse` on the claim `nagare-db-<name>-data`, and a ConfigMap
+  `nagare-db-<name>-mem` mounted into `config.d` with a `nagare.dev/config-digest` annotation
+  that rolls the pod when it changes. No backups disk or allowed path is configured; `File(…)`
+  backups land in `/var/lib/clickhouse/backups/` by the image's default.
+- `nagare-core/src/Nagare/Database/Backup.hs`: `dumpShell ClickHouse` (line 594) and
+  `appDatabaseDumpShell ClickHouse` (line 610) run `BACKUP DATABASE … TO File('<run>.zip')`,
+  copy the archive from the server's volume (mounted in the Job at `/source-data`, with pod
+  affinity to the server's node, `clickHouseSourceAffinity`) to `/dump/backup.zip` and delete
+  it from the volume. The upload step gzips it to `<run>.zip.gz`. This file is at the
+  repository's 1,000-line cap.
+- `nagare-core/src/Nagare/Database/AppDatabase/Backup.hs` renders the app-database schedule
+  `nagare-appdb-<name>`, which backs up all of the app's logical databases in one archive.
+- `nagarectl/src/Nagare/Database/Restore.hs` renders restores. A scratch restore copies the
+  downloaded archive to `/source-data/backups/nagare-restore-<scratch>.zip` and runs
+  ``RESTORE DATABASE default AS `<scratch>` FROM File(…)``; a rebuild restore loads into a
+  staging database and renames its tables into `default`.
+  `nagarectl/src/Nagare/Inventory/AppDatabaseRestore.hs` (lines 344 to 375 and 438 to 450) does
+  the same for an app's databases and re-applies its grants.
+- If plan 289
+  (`docs/plans/289-back-up-and-restore-a-postgresql-server-as-a-daily-full-plus-incremental-base-backups.md`)
+  has landed, `Nagare.Inventory.Database.scheduledProducer` chooses a database's producer and
+  `Nagare.Database.Restore` has a sum type for a restore Job's first stage. If it has not, this
+  plan adds the same two things in the same places.
+- `scripts/clickhouse-drill.sh` exercises a manual and a scheduled ClickHouse restore on a
+  local context; `just local-app-database-smoke CONTEXT` covers ClickHouse app databases.
+
+Relevant decisions. ADR 28
+(`docs/adr/0028-the-intranet-stays-single-node-with-hourly-recovery-points-and-a-four-hour-rebuild.md`):
+hourly points and reviewed retention. ADR 30
+(`docs/adr/0030-app-databases-are-reviewed-tenants-of-a-shared-server.md`): a ClickHouse app
+database's backups belong to it; this plan keeps that, because ClickHouse backups are per
+database. ADR 12
+(`docs/adr/0012-platform-data-disk-capacity-is-forward-only-and-grows-itself.md`): the data disk
+grows itself, which is what makes keeping a base on the server's volume acceptable.
+
+
+## Plan of Work
+
+**M1, prototype.** On a local context, create a ClickHouse server with `db create clickhouse`,
+load a table with about 1 GB, and with `clickhouse-client` in the server pod: take a full to
+`File('chain/proto/full.zip')`; insert a few megabytes; take an increment to
+`File('inc1.zip') SETTINGS base_backup = File('chain/proto/full.zip')`; insert again, run
+`OPTIMIZE TABLE … FINAL` to force a merge, and take `inc2.zip` against the same full. Record
+each archive's size and the query's elapsed and CPU time from `system.backups` and
+`system.query_log`. Then answer, with the commands and their output:
+
+1. Does an increment to `File(…)` with a zip base work on this version?
+2. With the base's data removed and only its metadata kept (try a `structure_only` copy and an
+   archive holding only `.backup`), can a new increment still be made? If yes, the producer
+   keeps only that.
+3. Restore `inc2.zip` into a scratch database after moving the full to another name. Does
+   `RESTORE … SETTINGS base_backup = File('<new name>')` find it? If not, the restore must
+   place the base at the path the increment recorded.
+4. Does a restore of an increment taken after the merge return every row?
+
+**M2, the producer.** Add `cli/nagare-core/src/Nagare/Database/Backup/ClickHouseChain.hs` with a
+renderer for a server and one for an app database, both built on `renderScheduledCronJob`. The
+dump step keeps a small file `backups/chain/<schedule>/head.json` on the server's volume
+(`run`, `receiptSha256`, `recoveryPoint`, the source UIDs). It takes a full to
+`File('chain/<schedule>/<run>.zip')` when `head.json` is missing, its recovery point is older
+than `fullInterval` (rendered into the Job in seconds), its UIDs differ from this run's, the
+base file is missing, or an increment fails; otherwise an increment to `File('<run>.zip')`
+against the full. The upload step uploads the archive create-only as
+`<prefix><run>.chchain.zip`, reads it back and compares SHA-256, and signs a version 6 receipt
+with `full`, `base` and `baseReceipt` set as plan 288 defines and `state` null. After a full's
+receipt is read back it writes the new `head.json` and deletes the previous full from the
+volume; an increment's archive is deleted from the volume after upload. Before taking an
+increment the step fetches the full's receipt from the bucket and checks its HMAC and that its
+SHA-256 equals `receiptSha256`. Add the ClickHouse case to `scheduledProducer`, still returning
+the existing producer.
+
+**M3, restore.** Add a ClickHouse chain form to the restore Job's first stage: download the
+pinned full and increment (or the full alone), compare every SHA-256, and place them under
+`/source-data/backups/` where M1 showed `RESTORE` will find the base, never overwriting a file
+that is the live chain's base unless its digest is identical. The load step restores from the
+increment and removes the files it placed. Wire it into `db restore`, `db restore-rebuilt` and
+both targets of `db app-database restore` the way plan 289 wires the PostgreSQL form: resolve
+the chain with `Nagare.Inventory.BackupChain.resolveChain`, refuse a pruned or missing link, and
+verify each link (with the escrowed key for the rebuilt forms).
+
+**M4, selection, confirmation, documents.** Select the chain producer for ClickHouse servers
+and app databases. Existing schedules take it through an ordinary reviewed re-plan; if M1 found
+that a `config.d` entry is needed, the review also shows the one restart. Extend
+`scripts/clickhouse-drill.sh` with a full, two increments, ingestion and a scratch restore from
+the second increment, and let the app-database smoke do the same for one ClickHouse app
+database. Update `docs/user/backups-and-disaster-recovery.md`, `docs/user/managed-databases.md`
+(including the space the kept base needs on the server's volume), and
+`docs/capabilities/managed-databases-and-backups.md`, and amend the chain ADR with the ClickHouse
+specifics.
+
+
+## Concrete Steps
+
+From the repository root in the dev shell, on a bootstrapped `mode=local` context
+(`docs/user/local-development.md`):
+
+```bash
+just gate-commit
+just mutation-check HEAD <base>
+just gate-fast
+scripts/clickhouse-drill.sh
+just local-app-database-smoke <local context name>
+```
+
+
+## Validation and Acceptance
+
+Unit tests beside the existing ones in `cli/nagarectl/test/Nagare/Test/Backup/` and
+`cli/nagarectl/test/InventoryRebuildRestoreSpec.hs`:
+
+- The chain CronJob for a server and for an app database yields a receipt expectation, and a
+  version 6 receipt built as the upload shell builds it parses against it.
+- PostgreSQL, Redis and volume producers render the bytes they rendered before.
+- A restore from an increment pins both links and refuses when the full is pruned or missing.
+
+Native acceptance: in the drill, the second increment's object is under 10% of the full's after
+a few megabytes of inserts, the scratch restore from it returns the row count recorded before
+it, and after deleting the full's object from the local store `nagarectl server status` reports
+the database unhealthy and names the full's run.
+
+
+## Idempotence and Recovery
+
+A failed run leaves at most an archive without a receipt in the bucket and, on the server's
+volume, a file the next run removes: the dump step first deletes any `<run>.zip` and any full
+under `chain/<schedule>/` that `head.json` does not name. `head.json` is written last, so the
+next run builds on the last signed full or takes a new one. Restores place files only under
+`/source-data/backups/` and remove them. Reverting M4's selection re-plans schedules back to
+full dumps; accepted chain points stay restorable.
+
+
+## Interfaces and Dependencies
+
+Requires plan 288 complete, except M1, which needs only a local cluster. Uses, and creates if
+plan 289 has not yet, `Nagare.Inventory.Database.scheduledProducer` and the first-stage sum type
+in `Nagare.Database.Restore`. Changes only the ClickHouse branch of
+`cli/nagare-core/src/Nagare/Database/AppDatabase/Backup.hs`; plan 290 changes only its
+PostgreSQL branch. External tool: `clickhouse-client` from the server's own image.
