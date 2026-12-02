@@ -71,8 +71,9 @@ AC-2 and AC-4 at the level of rules. The first real producer of chain points is 
   kept run depends on…" pass (2026-12-02); `just gate-commit` green. Remaining: the mutation
   records for the closure, and regenerating `EP183-admission-admits-kept-run`, which no longer
   applies to the rewritten admission line.
-- [ ] M5: a new ADR records the chain contract, and `docs/user/backups-and-disaster-recovery.md`
-  describes chain points in its retention section.
+- [x] M5 (2026-12-02): [ADR 43](../adr/0043-scheduled-recovery-points-may-form-signed-chains.md)
+  records the chain contract, and `docs/user/backups-and-disaster-recovery.md` describes chained
+  points ("Chained points") in its managed-database retention section.
 
 
 ## Surprises & Discoveries

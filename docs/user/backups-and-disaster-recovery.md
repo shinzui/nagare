@@ -183,6 +183,19 @@ review. A run uploaded later, strictly newer than every accepted run, does not
 refuse the prune: it is reported as not yet ingested and never pruned. An
 un-ingested run that is not newer refuses until it is ingested.
 
+**Chained points** ([ADR 43](../adr/0043-scheduled-recovery-points-may-form-signed-chains.md)).
+A schedule that takes incremental backups signs a version 6 receipt that names
+the earlier run it was taken against. Such a point is restorable only with every
+run back to its full, so retention keeps all of them: every run a kept point, or
+a point an accepted restore names, depends on is kept, and a chain wholly past
+policy is pruned in one review, each base after the runs that depend on it.
+Admission refuses a prune of any run a kept point depends on. `server status`
+grades a chained point fresh only when its whole chain is present; a missing or
+altered run breaches the objective and is named, for example
+`point 7c1e… depends on missing run 2b9f…`. Ingest a chain from its full:
+`db backup-receipts NAME --all` ingests a run only with its base accepted or in
+the same review, and reports the others as not ingested yet.
+
 Each prune review also cleans up runs pruned by earlier reviews. Once a run's
 prune has converged, the next review retires its receipt and prune scopes. The
 review after collects the retained prune Job, and the one after that collects
