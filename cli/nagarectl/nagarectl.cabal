@@ -445,6 +445,7 @@ library
     Nagare.Database.AppDatabase.Backup,
     Nagare.Database.AppDatabase.Sql,
     Nagare.Database.Backup,
+    Nagare.Database.Backup.ClickHouseChain,
     Nagare.Database.Backup.PostgresChain,
     Nagare.Database.Backup.Shared,
     Nagare.Database.Connection,
@@ -851,6 +852,7 @@ test-suite nagarectl-test
     Nagare.Test.Backup.BatchIngest
     Nagare.Test.Backup.Chain
     Nagare.Test.Backup.ChainRestore
+    Nagare.Test.Backup.ClickHouseChain
     Nagare.Test.Backup.Escrow
     Nagare.Test.Backup.Objective
     Nagare.Test.Backup.Paths

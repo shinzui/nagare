@@ -37,6 +37,7 @@ library
     Nagare.Database.AppDatabase.Backup
     Nagare.Database.AppDatabase.Sql
     Nagare.Database.Backup
+    Nagare.Database.Backup.ClickHouseChain
     Nagare.Database.Backup.PostgresChain
     Nagare.Database.Backup.Shared
     Nagare.Database.Connection

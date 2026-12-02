@@ -36,8 +36,9 @@ import Data.Vector qualified as V
 import Nagare.Cluster.GcsJob (StoreBackend, storePrefixUrl)
 import Nagare.Database.AppDatabase.Backup (appDatabaseBackupKeyPrefix, appDatabaseBackupScheduleName)
 import Nagare.Database.Backup (appDatabaseBackupExt, appOwnedBackupFormat, backupExt, dbBackupKeyPrefix, volumeBackupFormat, volumeBackupKeyPrefix, volumeBackupScheduleName)
+import Nagare.Database.Backup.ClickHouseChain (chChainFormat)
 import Nagare.Database.Backup.PostgresChain (pgChainFormat)
-import Nagare.Dsl.Database (Engine (Postgres), parseEngine)
+import Nagare.Dsl.Database (Engine (ClickHouse, Postgres), parseEngine)
 import Nagare.Dsl.Prelude
 import Nagare.Dsl.Render (pvcName)
 import Nagare.Inventory.BackupChain (ChainLink (..))
@@ -116,7 +117,7 @@ scheduledReceiptExpectationFromCronJob backend namespaceName database statefulUi
         , Just (String engineName) <- KM.lookup "engine" fields
         , Just (String extension) <- KM.lookup "format" fields
         , Just engine <- parseEngine engineName
-        , extension == backupExt engine || (engine == Postgres && extension == pgChainFormat) ->
+        , extension == backupExt engine || (engine == Postgres && extension == pgChainFormat) || (engine == ClickHouse && extension == chChainFormat) ->
             Right (prefix, extension)
       _ -> Left "accepted scheduled backup has invalid receipt metadata"
 
@@ -146,7 +147,7 @@ scheduledAppDatabaseReceiptExpectationFromCronJob backend namespaceName appDatab
       , Just engine <- parseEngine engineName
       , Just (String format) <- KM.lookup "format" fields
       , -- An app-owned database's archive carries its role file (EP-258).
-        format `elem` (appDatabaseBackupExt engine : [appOwnedBackupFormat | engine == Postgres]) -> do
+        format `elem` (appDatabaseBackupExt engine : [appOwnedBackupFormat | engine == Postgres] <> [chChainFormat | engine == ClickHouse]) -> do
           prefix <- plain "PREFIX"
           unless
             (prefix == storePrefixUrl backend (appDatabaseBackupKeyPrefix namespaceName appDatabase))

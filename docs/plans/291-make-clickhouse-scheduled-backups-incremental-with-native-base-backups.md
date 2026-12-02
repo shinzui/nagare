@@ -59,8 +59,18 @@ This is the fourth child of MasterPlan 40
   (150 KB tarred); both extracted under restore names and restored with `base_backup` naming
   the full gave the 2,030,000 rows recorded before the increment; the full alone gave
   2,000,000.
-- [ ] M2: the chain producer renders for a server and for an app database, signs version 6
-  receipts, and is not yet selected. Evidence: unit tests.
+- [x] M2 (2026-12-02): the chain producer renders for a server and for an app database, signs
+  version 6 receipts, and is not yet selected. Evidence: `Nagare.Test.Backup.ClickHouseChain`
+  runs the rendered containers against a directory store, a directory volume and a fake
+  `clickhouse-client`: a full keeps only its `.backup` and `head.json`; later runs are
+  increments on it signing its receipt digest; a replaced source, a head naming another
+  digest, a full past its interval, a lost index and a refused increment each take a full;
+  an app database backs up all its databases and its receipts parse against the app-database
+  expectation; a corrupted read-back stores no receipt and keeps the head. Native run of the
+  rendered Job against `clickhouse-server:26.8` and MinIO: a 25.9 MB full and increments of
+  8 KB and 13 KB, the volume holding only `head.json` and the full's `.backup`; each
+  increment restored from the uploaded archives with the full named by `base_backup` gave the
+  row count recorded before it (2,030,000 and 2,060,000).
 - [ ] M3: scratch and rebuilt restores of a server and of an app database accept a chain point.
   Evidence: restore render and refusal tests.
 - [ ] M4: ClickHouse schedules are given the chain producer; the ClickHouse drill and the
