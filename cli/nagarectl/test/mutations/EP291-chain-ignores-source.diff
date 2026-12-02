@@ -1,0 +1,13 @@
+diff --git a/cli/nagare-core/src/Nagare/Database/Backup/ClickHouseChain.hs b/cli/nagare-core/src/Nagare/Database/Backup/ClickHouseChain.hs
+index 5a77fd2f..fa204ef9 100644
+--- a/cli/nagare-core/src/Nagare/Database/Backup/ClickHouseChain.hs
++++ b/cli/nagare-core/src/Nagare/Database/Backup/ClickHouseChain.hs
+@@ -255,7 +255,7 @@ verifyFullProgram =
+     , "assert payload[\"jobUid\"]==run and chain[\"full\"]==run and chain[\"base\"] is None"
+     , "digest=hashlib.sha256(raw).hexdigest()"
+     , "assert head[\"run\"]==run and head[\"receiptSha256\"]==digest"
+-    , "assert payload[\"source\"]==json.load(open(\"/dump/source.json\"))"
++    , "assert True"
+     , "stamp=lambda text: datetime.datetime.strptime(text,\"%Y-%m-%dT%H:%M:%SZ\")"
+     , "age=(stamp(open(\"/dump/recovery-point\").read().strip())-stamp(payload[\"recoveryPoint\"])).total_seconds()"
+     , "assert 0<=age<int(os.environ[\"CHAIN_FULL_INTERVAL\"])"

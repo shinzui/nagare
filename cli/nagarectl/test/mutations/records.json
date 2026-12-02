@@ -1318,5 +1318,11 @@
     "suite": "nagarectl",
     "pattern": "/a chain restore refuses a missing, reordered or foreign base/",
     "expect": "test-fails"
+  },
+  {
+    "record": "EP291-chain-ignores-source",
+    "suite": "nagarectl",
+    "pattern": "/a full, then increments on that full/",
+    "expect": "test-fails"
   }
 ]
