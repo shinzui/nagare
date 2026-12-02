@@ -7,9 +7,11 @@ module Nagare.Api.Server.Test.Worker
 where
 
 import Control.Concurrent.MVar (newEmptyMVar, readMVar, tryPutMVar)
-import Data.Aeson (object, toJSON, (.=))
+import Data.Aeson (Value, encode, object, toJSON, (.=))
+import Data.ByteString (ByteString)
 import Data.ByteString.Lazy qualified as LBS
 import Data.Containers.ListUtils (nubOrd)
+import Data.Foldable (for_)
 import Data.Generics.Labels ()
 import Data.IORef
 import Data.Map.Strict qualified as Map
@@ -44,7 +46,7 @@ workerTests =
         world <- newWorld
         commit world [] [revisionOf recordingSub]
         config <- configOf world Nothing
-        activate config >>= either (assertFailure . Text.unpack) pure
+        activateFresh config >>= either (assertFailure . Text.unpack) pure
         commit world [deploy "a"] []
         source <- sourceCycle config >>= either (assertFailure . Text.unpack) pure
         Map.lookup "feed_events" source @?= Just 1
@@ -65,7 +67,7 @@ workerTests =
         let failingBackups = BackupAccess (MinioBackend (MinioRef "http://minio:9000" "b" "s")) (VersionedReader (\_ -> pure (Left "injected listing failure")) (\_ _ _ -> pure (Left "unused"))) "s3://b/" (\_ -> pure (Left "unused"))
         config <- (\c -> c & #backups ?~ failingBackups & #stopping .~ stopping) <$> configOf world Nothing
         -- Collection was never activated: every receipt cycle fails.
-        _ <- activate (config & #backups .~ Nothing)
+        _ <- activateFresh (config & #backups .~ Nothing)
         status <- newWorkerStatus
         -- One iteration of each loop, then stop.
         counter <- newIORef (0 :: Int)
@@ -89,7 +91,7 @@ workerTests =
         world <- newWorld
         commit world [] [revisionOf recordingSub]
         config <- configOf world Nothing
-        activate config >>= either (assertFailure . Text.unpack) pure
+        activateFresh config >>= either (assertFailure . Text.unpack) pure
         commit world [deploy "a"] []
         _ <- sourceCycle config >>= either (assertFailure . Text.unpack) pure
         _ <- deliveryCycle config >>= either (assertFailure . Text.unpack) pure
@@ -97,7 +99,7 @@ workerTests =
         commit world [deploy "b"] []
         commit world [deploy "c"] []
         restarted <- configOf world Nothing
-        activate restarted >>= either (assertFailure . Text.unpack) pure
+        activateFresh restarted >>= either (assertFailure . Text.unpack) pure
         caught <- sourceCycle restarted >>= either (assertFailure . Text.unpack) pure
         Map.lookup "feed_events" caught @?= Just 3
         again <- sourceCycle restarted >>= either (assertFailure . Text.unpack) pure
@@ -111,12 +113,51 @@ workerTests =
         world <- newWorld
         commit world [deploy "old"] []
         config <- configOf world Nothing
-        activate config >>= either (assertFailure . Text.unpack) pure
+        activateFresh config >>= either (assertFailure . Text.unpack) pure
         commit world [deploy "new"] []
         _ <- sourceCycle config
         headValue <- readFeedHead (world ^. #feed) fixtureBinding >>= either (assertFailure . show) pure
         headValue ^. #count @?= 1
+    , testCase "start-up over a long history reads the journal once and each converged review at most once (EP-279)" $ do
+        world <- newWorld
+        let reviews = [storedReview n | n <- [1 .. 50 :: Int]]
+        for_ reviews $ \bytes -> publishIfAbsent (world ^. #inventory) (reviewKey (contentDigest bytes)) bytes >>= either (assertFailure . show) (const (pure ()))
+        for_ [0 .. 12477 :: Int] $ \n -> commitReviewed world (contentDigest (reviews !! (n `mod` 50))) [] []
+        (history, _) <- readIORef (world ^. #journal)
+        assertBool "the fixture is shorter than Labs' journal" (headSequence history >= 12478)
+        config <- configOf world (Just emptyBackups)
+        status <- newWorkerStatus
+        writeIORef (world ^. #reads) []
+        writeIORef (world ^. #inventoryWrites) 0
+        activate config status >>= either (assertFailure . Text.unpack) pure
+        _ <- receiptCycle config status >>= either (assertFailure . Text.unpack) pure
+        reads' <- readIORef (world ^. #reads)
+        length [() | BatchRead "journal" <- reads'] @?= 1
+        let reviewReads = [name | ObjectRead name <- reads', "reviews/" `Text.isPrefixOf` name]
+        length reviewReads @?= 50
+        reviewReads @?= nubOrd reviewReads
+        readIORef (world ^. #inventoryWrites) >>= (@?= 0)
+        before <- readFeedHead (world ^. #feed) fixtureBinding >>= either (assertFailure . show) pure
+        -- A restart: collection is active, so no schedule is resolved again.
+        writeIORef (world ^. #reads) []
+        restarted <- configOf world (Just emptyBackups)
+        restartedStatus <- newWorkerStatus
+        activate restarted restartedStatus >>= either (assertFailure . Text.unpack) pure
+        afterRestart <- readIORef (world ^. #reads)
+        [() | BatchRead "journal" <- afterRestart] @?= []
+        [name | ObjectRead name <- afterRestart, "reviews/" `Text.isPrefixOf` name] @?= []
+        readIORef (restartedStatus ^. #schedules) >>= assertBool "a schedule was resolved on restart" . isNothing
+        again <- readFeedHead (world ^. #feed) fixtureBinding >>= either (assertFailure . show) pure
+        (again ^. #journal, again ^. #generation) @?= (before ^. #journal, before ^. #generation)
+        commit world [deploy "a"] []
+        _ <- sourceCycle restarted >>= either (assertFailure . Text.unpack) pure
+        _ <- sourceCycle restarted >>= either (assertFailure . Text.unpack) pure
+        page <- readFeedHead (world ^. #feed) fixtureBinding >>= either (assertFailure . show) pure
+        page ^. #count @?= 1
     ]
+
+activateFresh :: WorkerConfig -> IO (Either Text ())
+activateFresh config = newWorkerStatus >>= activate config
 
 -- * The world
 
@@ -125,15 +166,29 @@ data World = World
   , feed :: !FeedStore
   , journal :: !(IORef (HeadManifest, Maybe ContentDigest))
   , inventoryWrites :: !(IORef Int)
+  , reads :: !(IORef [InventoryRead])
   , published :: !(IORef [PublicationRequest])
   }
   deriving stock (Generic)
+
+-- | One inventory read, as the worker's transport makes it.
+data InventoryRead = ObjectRead !Text | BatchRead !Text | Listing !Text
+  deriving stock (Eq, Show)
 
 newWorld :: IO World
 newWorld = do
   base <- memoryObjectOps
   writes <- newIORef 0
-  let counted = base {putObject = \c n b -> modifyIORef' writes (+ 1) >> putObject base c n b}
+  reads' <- newIORef []
+  let seen entry = modifyIORef' reads' (entry :)
+      counted =
+        base
+          { putObject = \c n b -> modifyIORef' writes (+ 1) >> putObject base c n b
+          , getObject = \n@(ObjectName name) -> seen (ObjectRead name) >> getObject base n
+          , getImmutableObject = \n@(ObjectName name) -> seen (ObjectRead name) >> getImmutableObject base n
+          , getObjects = \n@(ObjectName name) -> seen (BatchRead name) >> getObjects base n
+          , listObjects = \n@(ObjectName name) -> seen (Listing name) >> listObjects base n
+          }
   store <- newObjectStore counted fixtureBinding "client-a" Nothing >>= either (fail . show) pure
   initial <- initializeStore store fixtureBinding "client-a" >>= either (fail . show) pure
   writeIORef writes 0
@@ -141,7 +196,7 @@ newWorld = do
   feed' <- newFeedStore feedOps
   journal' <- newIORef (initial, Nothing)
   published' <- newIORef []
-  pure (World store feed' journal' writes published')
+  pure (World store feed' journal' writes reads' published')
 
 at0 :: UTCTime
 at0 = UTCTime (fromGregorian 2026 11 17) 0
@@ -180,11 +235,16 @@ configOf world access = do
 
 commit :: World -> [EventCandidate] -> [ControlFact] -> IO ()
 commit world candidates controls' = do
+  (headValue, _) <- readIORef (world ^. #journal)
+  commitReviewed world (contentDigest (TE.encodeUtf8 (Text.pack (show (headSequence headValue))))) candidates controls'
+
+-- | A commit converged on the given review.
+commitReviewed :: World -> ContentDigest -> [EventCandidate] -> [ControlFact] -> IO ()
+commitReviewed world review candidates controls' = do
   let store = world ^. #inventory
   (headValue, previous) <- readIORef (world ^. #journal)
   let sequenceNumber = headSequence headValue
       transaction = ok (mkTransactionId ("tx-" <> Text.pack (show sequenceNumber)))
-      review = contentDigest (TE.encodeUtf8 (Text.pack (show sequenceNumber)))
       facts = SourceFacts factsSchemaVersion transaction review candidates controls'
   _ <- publishIfAbsent store (factsKey (factsDigest facts)) (encodeSourceFacts facts) >>= either (fail . show) pure
   let event = JournalEvent convergenceSchemaVersion sequenceNumber previous transaction Nothing (Completed review) "2026-11-17T00:00:00Z" "test" Nothing (Just (Convergence review (Just (factsDigest facts))))
@@ -211,3 +271,26 @@ deploy name =
 
 ok :: (Show e) => Either e a -> a
 ok = either (error . show) id
+
+-- | A distinct, decodable review document with no desired revisions,
+-- written as JSON: the plan's types are private to nagarectl's family.
+storedReview :: Int -> ByteString
+storedReview n =
+  LBS.toStrict . encode $
+    object
+      [ "version" .= (1 :: Int)
+      , "context" .= fixtureBinding
+      , "headGeneration" .= (0 :: Int)
+      , "headSequence" .= (0 :: Int)
+      , "baseRevisions" .= ([] :: [Value])
+      , "desiredRevisions" .= ([] :: [Value])
+      , "candidateDigest" .= contentDigest "candidate"
+      , "payloadIdentity" .= ("review-" <> Text.pack (show n))
+      , "policyVersion" .= ("test" :: Text)
+      , "operations" .= ([] :: [Value])
+      , "barriers" .= ([] :: [Value])
+      ]
+
+-- | Backups enabled, over an empty bucket.
+emptyBackups :: BackupAccess
+emptyBackups = BackupAccess (MinioBackend (MinioRef "http://minio:9000" "b" "s")) (VersionedReader (\_ -> pure (Right [])) (\_ _ _ -> pure (Left "unused"))) "s3://b/" (\_ -> pure (Left "unused"))

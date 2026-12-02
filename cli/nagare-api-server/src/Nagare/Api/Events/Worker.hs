@@ -48,6 +48,7 @@ import Nagare.Events.BackupSources (loadBackupSchedules)
 import Nagare.Events.Delivery
 import Nagare.Events.Delivery.Transport (AdapterRegistry)
 import Nagare.Events.Materialize (defaultBudget, enableFeed, materializeOnce)
+import Nagare.Events.Receipts (observeCollector, observedCollectorHead)
 import Nagare.Events.Source (tipCheckpoint)
 import Nagare.Events.Store (FeedError (FeedNotEnabled), FeedStore, readFeedHead)
 import Nagare.Events.Subscription (subscriptionIdText)
@@ -117,8 +118,10 @@ newWorkerStatus = WorkerStatus <$> fresh <*> fresh <*> fresh <*> newIORef Nothin
 -- | Enable the feed at the journal's tip, collection with the backups
 -- present now as its baseline, and delivery from the journal's start (so
 -- no converged subscription is missed). Each is unchanged if enabled.
-activate :: WorkerConfig -> IO (Either Text ())
-activate config = do
+-- Schedules are resolved only when collection is not yet active, and into
+-- the status's cache, so the first receipt cycle reuses them (EP-279).
+activate :: WorkerConfig -> WorkerStatus -> IO (Either Text ())
+activate config status = do
   existing <- readFeedHead (config ^. #feed) (config ^. #binding)
   feedReady <- case existing of
     Right _ -> pure (Right ())
@@ -133,10 +136,15 @@ activate config = do
   collection <- case config ^. #backups of
     Nothing -> pure (Right ())
     Just access -> do
-      loaded <- currentSchedules config access Nothing
-      case loaded of
-        Left err -> pure (Left err)
-        Right (_, schedules') -> first showText . void <$> activateCollection (config ^. #feed) (config ^. #binding) (collectorOps config access) schedules'
+      observed <- observeCollector (config ^. #feed) (config ^. #binding)
+      case observed of
+        Left err -> pure (Left (showText err))
+        Right current | isJust (observedCollectorHead current) -> pure (Right ())
+        Right _ -> do
+          loaded <- currentSchedules config access (Just status)
+          case loaded of
+            Left err -> pure (Left err)
+            Right (_, schedules') -> first showText . void <$> activateCollection (config ^. #feed) (config ^. #binding) (collectorOps config access) schedules'
   sending <- maybe (pure (Right ())) (fmap (first showText . void) . enableDelivery) (config ^. #delivery)
   pure (feedReady >> collection >> sending)
 

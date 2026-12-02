@@ -135,7 +135,7 @@ main = do
   let settings = setHost (fromString (opts ^. #host)) (setPort (opts ^. #port) defaultSettings)
   withAsync (runSettings settings (probes activated status)) $ \server -> do
     link server
-    when (opts ^. #activateAtStart) (activate config >>= either (die . Text.unpack . ("nagare-events: activation failed: " <>)) pure)
+    when (opts ^. #activateAtStart) (activate config status >>= either (die . Text.unpack . ("nagare-events: activation failed: " <>)) pure)
     let stop = void (tryPutMVar stopping ())
     _ <- installHandler sigTERM (Catch stop) Nothing
     _ <- installHandler sigINT (Catch stop) Nothing
