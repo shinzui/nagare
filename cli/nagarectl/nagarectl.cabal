@@ -443,6 +443,8 @@ library
     Nagare.Database.AppDatabase.Backup,
     Nagare.Database.AppDatabase.Sql,
     Nagare.Database.Backup,
+    Nagare.Database.Backup.PostgresChain,
+    Nagare.Database.Backup.Shared,
     Nagare.Database.Connection,
     Nagare.Database.Discover,
     Nagare.Deploy.Host,
@@ -849,6 +851,7 @@ test-suite nagarectl-test
     Nagare.Test.Backup.Escrow
     Nagare.Test.Backup.Objective
     Nagare.Test.Backup.Paths
+    Nagare.Test.Backup.PostgresChain
     Nagare.Test.Backup.Prune
     Nagare.Test.Backup.PruneWorld
     Nagare.Test.Backup.Rendering

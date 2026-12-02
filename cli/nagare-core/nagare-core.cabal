@@ -37,6 +37,8 @@ library
     Nagare.Database.AppDatabase.Backup
     Nagare.Database.AppDatabase.Sql
     Nagare.Database.Backup
+    Nagare.Database.Backup.PostgresChain
+    Nagare.Database.Backup.Shared
     Nagare.Database.Connection
     Nagare.Database.Discover
     Nagare.Deploy.Host

@@ -36,6 +36,7 @@ import Data.Vector qualified as V
 import Nagare.Cluster.GcsJob (StoreBackend, storePrefixUrl)
 import Nagare.Database.AppDatabase.Backup (appDatabaseBackupKeyPrefix, appDatabaseBackupScheduleName)
 import Nagare.Database.Backup (appDatabaseBackupExt, appOwnedBackupFormat, backupExt, dbBackupKeyPrefix, volumeBackupFormat, volumeBackupKeyPrefix, volumeBackupScheduleName)
+import Nagare.Database.Backup.PostgresChain (pgChainFormat)
 import Nagare.Dsl.Database (Engine (Postgres), parseEngine)
 import Nagare.Dsl.Prelude
 import Nagare.Dsl.Render (pvcName)
@@ -115,7 +116,7 @@ scheduledReceiptExpectationFromCronJob backend namespaceName database statefulUi
         , Just (String engineName) <- KM.lookup "engine" fields
         , Just (String extension) <- KM.lookup "format" fields
         , Just engine <- parseEngine engineName
-        , extension == backupExt engine ->
+        , extension == backupExt engine || (engine == Postgres && extension == pgChainFormat) ->
             Right (prefix, extension)
       _ -> Left "accepted scheduled backup has invalid receipt metadata"
 

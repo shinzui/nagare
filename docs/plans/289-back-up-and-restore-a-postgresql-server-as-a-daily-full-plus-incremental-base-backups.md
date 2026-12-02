@@ -69,8 +69,16 @@ It is the second child of MasterPlan 40
   ClickHouse goldens are unchanged, and nagare-dsl (585) and all 36 nagarectl shards pass. The
   image takes the arguments on first initialization (M1). Remaining: the restart on re-plan,
   observed on the local context with M6's confirmation.
-- [ ] M3: the chain producer CronJob renders, its accepted bytes yield a receipt expectation,
-  and its receipt parses as version 6. It is not yet the selected schedule. Evidence: unit tests.
+- [x] M3 (2026-12-02): the chain producer CronJob renders
+  (`Nagare.Database.Backup.PostgresChain`), its accepted bytes yield a receipt expectation for
+  `pgchain.tar`, and its receipt parses as version 6. It is not yet the selected schedule.
+  Evidence: `Nagare.Test.Backup.PostgresChain` runs the rendered containers' own scripts against
+  a directory store and a fake `pg_basebackup`: a full, two increments signing their base's
+  receipt digest, and a full after a replaced StatefulSet, an altered state object, a full past
+  its interval and a refused increment; an archive that does not read back stores no receipt
+  and leaves the state. Removing the state check's source comparison fails it. The shared Job
+  pieces moved to `Nagare.Database.Backup.Shared` with every existing producer's bytes
+  unchanged (all 36 shards).
 - [ ] M4: `db restore` from an accepted chain point materializes the chain in the Job and loads
   the initial database into a scratch database. Evidence: restore Job render tests.
 - [ ] M5: `db verify-escrowed-backup` and `db restore-rebuilt` accept a chain point, verifying
@@ -119,6 +127,13 @@ It is the second child of MasterPlan 40
   file names no database. The extra member moves the rename and recovery models' pinned
   ordinals: D1's reads shift by eight, B8's by six and seven, F79's mutation by one, each
   checked to be the same placement by probing the candidates with the ConfigMap disabled.
+  Date: 2026-12-02
+
+- Decision: The state object is a gzipped tar of `head.json` (`run`, `full`,
+  `fullRecoveryPoint`) and `backup_manifest`; `head.json` drops the plan's `receiptSha256` and
+  `source`. The source container fetches the named run's receipt and checks its HMAC, run id,
+  `chain.state` and `source` against this run's probe, so the state needs neither.
+  `scheduledProducer` waits for M6, its first caller.
   Date: 2026-12-02
 
 - Decision: The chain producer is committed unselected (M3) and selected only in M6, after
