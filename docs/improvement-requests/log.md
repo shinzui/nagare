@@ -1,5 +1,8 @@
 # Bundle Update Log
 
+## 2026-12-02
+* **Addition**: Filed [IR-56](make-scheduled-database-backups-incremental.md) from mori://tan/tan-ng-labs to make scheduled database backups incremental. A 5.6 GB app database's full 15-minute dumps used 2 to 4 cores for about 11 minutes of every 15 and wrote 3.13 TiB in about 12 days.
+
 ## 2026-11-29
 * **Update**: Complete [IR-39](publish-release-images-for-the-auth-plane-and-admin-api.md) through ExecPlan 237, released in v0.15.0; F134 (AC-1's clean rebuild from the tag) remains the caveat.
 * **Update**: Link [IR-52](enable-lifecycle-events-through-the-standard-cloud-rollout.md) to ExecPlan 279 (docs/plans/279-enable-lifecycle-events-on-an-existing-cloud-context-through-the-standard-reviewed-rollout.md) and move it to in-progress: v0.28.0 shipped the worker's own-transport listing, early probe listener, feed prefix fix and En tenant rendering; the admin API feed binding, the offline proofs and the native IAM matrix remain.
