@@ -36,6 +36,9 @@ module Nagare.Test.Model.Fixtures
   , pvcId
   , cronId
   , signingId
+  , clickHouseScope
+  , clickHouseNative
+  , clickHouseMember
   , ok
   )
 where
@@ -47,7 +50,7 @@ import Data.List.NonEmpty (NonEmpty (..))
 import Data.Map.Strict qualified as Map
 import Data.Text qualified as T
 import Nagare.Cluster.GcsJob (StoreBackend (GcsBackend))
-import Nagare.Dsl.Database (Database (Database), Engine (Postgres), defaultEngineVersion, mkDatabaseName)
+import Nagare.Dsl.Database (Database (Database), Engine (ClickHouse, Postgres), defaultEngineVersion, mkDatabaseName)
 import Nagare.Dsl.Database.Render (dbPvcName)
 import Nagare.Dsl.Prelude hiding ((.=))
 import Nagare.Dsl.Render (pvcName)
@@ -251,6 +254,41 @@ databaseMember kind name =
        ] of
     [resource] -> resource
     found -> error ("database fixture lacks one " <> T.unpack kind <> " " <> T.unpack name <> ": " <> show found)
+
+-- * A standalone ClickHouse server (EP-291)
+
+clickHouseScope :: ScopeDeclaration
+clickHouseNative :: Map.Map ResourceId (ManagedResource, ByteString)
+(clickHouseScope, clickHouseNative) =
+  ok
+    ( compileStandaloneDatabase
+        (DatabaseDirectInput database (ok (mkScopeId Standalone "database-ch")) appCluster Nothing recovery (SourceLocation "model" "ch"))
+        (DatabaseBackupTarget databaseBackend HourlyRecoveryPoint)
+    )
+  where
+    database =
+      Database
+        (ok (mkDatabaseName "ch"))
+        Nothing
+        ClickHouse
+        (defaultEngineVersion ClickHouse)
+        (ok (Dsl.mkNamespace "personal"))
+        (ok (Dsl.mkQuantity "1Gi"))
+        Nothing
+        Dsl.Retain
+    recovery = RecoveryIntent (ok (mkName "backup")) (mkSecretRef (ok (mkName "nagare-db-ch")) (ok (mkName "v1")) :| [])
+
+-- | The ClickHouse server's member at one Kubernetes kind and name.
+clickHouseMember :: Text -> Text -> ResourceId
+clickHouseMember kind name =
+  case [ member ^. #identity
+       | (member, _) <- Map.elems clickHouseNative
+       , Kubernetes _ _ nativeKind _ nativeName <- [member ^. #address]
+       , nameText nativeKind == kind
+       , nameText nativeName == name
+       ] of
+    [identity] -> identity
+    _ -> error ("the ClickHouse fixture has one " <> T.unpack kind <> " " <> T.unpack name)
 
 statefulId, pvcId, cronId, signingId :: ResourceId
 statefulId = databaseMember "statefulset" "pg"

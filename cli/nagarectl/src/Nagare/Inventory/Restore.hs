@@ -32,8 +32,7 @@ import Data.Time.Format (defaultTimeLocale, parseTimeM)
 import Data.Yaml qualified as Yaml
 import Nagare.Cluster.GcsJob (MinioRef (..), StoreBackend (..), storeObjectUrl)
 import Nagare.Database.Backup (backupExt, manualBackupObjectPath, manualDatabaseJobName)
-import Nagare.Database.Backup.PostgresChain (pgChainFormat)
-import Nagare.Database.ChainRestore (ChainRestoreLink (..), chainScratchSize, renderChainRestoreJob)
+import Nagare.Database.ChainRestore (ChainRestoreLink (..), chainScratchSize, renderChainRestoreJob, renderClickHouseChainRestoreJob)
 import Nagare.Database.Restore (RestoreJobInputs (..), VerifiedRestoreSource (..), renderRedisScratchService, renderRedisScratchStatefulSet, renderRedisScratchVerifyJob, renderRestoreJob)
 import Nagare.Dsl.Database (Engine (..), dbSecretName, engineImage, parseEngine)
 import Nagare.Dsl.Database.Render (dbPvcName)
@@ -41,7 +40,7 @@ import Nagare.Dsl.Prelude hiding ((.=))
 import Nagare.Dsl.Types (mkServiceName)
 import Nagare.Inventory.Adapter (ObservationSet, ResourceObservation (ObservedPresent), observationMap)
 import Nagare.Inventory.Backup (BackupSourceProof (..), manualBackupJobReceiptExpectation, manualBackupSourceProof, parseBackupReceipt, parseManualBackupReceipt)
-import Nagare.Inventory.ChainRestore (chainRestoreLinks, chainedRun)
+import Nagare.Inventory.ChainRestore (chainFormat, chainRestoreLinks, chainedRun)
 import Nagare.Inventory.Digest (contentDigest)
 import Nagare.Inventory.Identity (checkedPhysical, requireAccepted)
 import Nagare.Inventory.Kubernetes (bindKubernetesObject)
@@ -237,13 +236,13 @@ compileManualRestoreScope request accepted native = do
     (Left (invalid "reviewed scratch restore has an unsupported engine"))
   version <- metadataText invalid "annotations" "nagare.dev/version" statefulValue
   scratchSize <-
-    if engine == Redis || chained
+    if engine == Redis || (chained && engine == Postgres)
       then metadataText invalid "annotations" "nagare.dev/size" statefulValue
       else Right ""
-  when (chained && engine /= Postgres) (Left (invalid "only a PostgreSQL server restores from a chain point"))
+  format <- if chained then first invalid (chainFormat engine) else Right (backupExt engine)
   chainLinks <-
     if chained
-      then Just <$> first invalid (chainRestoreLinks (restoreStorageBackend request) db (scopeIdText (scopeId accepted)) (restoreChainBases request) backup)
+      then Just <$> first invalid (chainRestoreLinks format (restoreStorageBackend request) ("databases/" <> db <> "/") (scopeIdText (scopeId accepted)) (restoreChainBases request) backup)
       else Right Nothing
   ( objectUrl
     , receiptUrl
@@ -273,7 +272,7 @@ compileManualRestoreScope request accepted native = do
               && objectUrl
                 == storeObjectUrl
                   (restoreStorageBackend request)
-                  ("databases/" <> db <> "/" <> backupId <> "." <> (if chained then pgChainFormat else backupExt engine))
+                  ("databases/" <> db <> "/" <> backupId <> "." <> format)
               && all (not . T.null) [selectedObjectVersion, selectedReceiptVersion]
           )
           (Left (invalid "scheduled backup has another address or lacks exact versions"))
@@ -420,7 +419,7 @@ compileManualRestoreScope request accepted native = do
                 )
           , backend = restoreStorageBackend request
           }
-  chainScratch <- if chained then first invalid (chainScratchSize scratchSize) else Right ""
+  chainScratch <- if chained && engine == Postgres then first invalid (chainScratchSize scratchSize) else Right ""
   baseReceipts <- traverse (first invalid . mkContentDigest . (^. #receiptSha256)) (maybe [] init' chainLinks)
   rendered <-
     first
@@ -428,6 +427,7 @@ compileManualRestoreScope request accepted native = do
       ( Yaml.decodeEither'
           ( case (engine, chainLinks) of
               (Redis, _) -> renderRedisScratchVerifyJob inputs scratch
+              (ClickHouse, Just links) -> renderClickHouseChainRestoreJob inputs links
               (_, Just links) -> renderChainRestoreJob inputs chainScratch links
               _ -> renderRestoreJob inputs
           ) ::

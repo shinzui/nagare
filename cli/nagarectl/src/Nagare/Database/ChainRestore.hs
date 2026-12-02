@@ -13,7 +13,11 @@ module Nagare.Database.ChainRestore
   ( ChainRestoreLink (..)
   , renderChainRestoreJob
   , renderRebuildChainRestoreJob
+  , renderClickHouseChainRestoreJob
+  , renderRebuildClickHouseChainRestoreJob
+  , renderAppDatabaseClickHouseChainRestoreJob
   , chainDownloadShell
+  , chainDownloadShellFor
   , chainCombineShell
   , chainScratchSize
   )
@@ -23,6 +27,7 @@ import Data.Aeson (Value, object, toJSON, (.=))
 import Data.ByteString (ByteString)
 import Data.Char (isDigit)
 import Data.Generics.Labels ()
+import Data.Maybe (listToMaybe)
 import Data.Text qualified as T
 import Nagare.Cluster.GcsJob
   ( MinioRef (..)
@@ -31,7 +36,20 @@ import Nagare.Cluster.GcsJob
   , storeImage
   , storeShellPreamble
   )
-import Nagare.Database.Restore (RestoreJobInputs (..), dumpMount, rebuildRestoreContainer, renderJobWithStages, restoreContainer, restoreEnv)
+import Nagare.Database.Backup.ClickHouseChain (chChainFormat)
+import Nagare.Database.Backup.PostgresChain (pgChainFormat)
+import Nagare.Database.Restore
+  ( ClickHouseSource (..)
+  , RestoreJobInputs (..)
+  , appDatabaseRestoreContainer
+  , dumpMount
+  , rebuildRestoreContainer
+  , rebuildRestoreContainerFrom
+  , renderJobWithStages
+  , restoreContainer
+  , restoreContainerFrom
+  , restoreEnv
+  )
 import Nagare.Dsl.Prelude hiding ((.=))
 import Nagare.Dsl.Types (mkQuantity, quantityText)
 
@@ -57,6 +75,47 @@ renderChainRestoreJob i = chainJobWith (restoreContainer i) i
 renderRebuildChainRestoreJob :: RestoreJobInputs -> Text -> [ChainRestoreLink] -> ByteString
 renderRebuildChainRestoreJob i = chainJobWith (rebuildRestoreContainer i) i
 
+-- | The restore Job of a ClickHouse chain point (EP-291): download the full
+-- and the point, then the scratch load extracts both beside the server and
+-- restores the point with the full as its base.
+renderClickHouseChainRestoreJob :: RestoreJobInputs -> [ChainRestoreLink] -> ByteString
+renderClickHouseChainRestoreJob i links = clickHouseChainJob (restoreContainerFrom (clickHouseChainSource links) i) i links
+
+-- | The rebuild restore Job of a ClickHouse chain point, with the rebuilt
+-- server's own refusals.
+renderRebuildClickHouseChainRestoreJob :: RestoreJobInputs -> [ChainRestoreLink] -> ByteString
+renderRebuildClickHouseChainRestoreJob i links = clickHouseChainJob (rebuildRestoreContainerFrom (clickHouseChainSource links) i) i links
+
+-- | An app database's restore Job from a ClickHouse chain point, with a
+-- loader shell built for 'clickHouseChainSource'.
+renderAppDatabaseClickHouseChainRestoreJob :: RestoreJobInputs -> Text -> [ChainRestoreLink] -> ByteString
+renderAppDatabaseClickHouseChainRestoreJob i shell = clickHouseChainJob (appDatabaseRestoreContainer i shell) i
+
+-- | What a ClickHouse loader restores a chain point from: its full and the
+-- point, the oldest and the newest link.
+clickHouseChainSource :: [ChainRestoreLink] -> ClickHouseSource
+clickHouseChainSource links = case (listToMaybe links, listToMaybe (reverse links)) of
+  (Just full, Just point) -> ClickHouseChain (full ^. #run) (point ^. #run)
+  _ -> ClickHouseChain "" ""
+
+clickHouseChainJob :: Value -> RestoreJobInputs -> [ChainRestoreLink] -> ByteString
+clickHouseChainJob loader i links =
+  renderJobWithStages True [downloadStage chChainFormat i links] [] loader i
+
+-- | Download every link at its pinned version into @/dump/chain@.
+downloadStage :: Text -> RestoreJobInputs -> [ChainRestoreLink] -> Value
+downloadStage format i links =
+  object
+    [ "name" .= ("download" :: Text)
+    , "image" .= storeImage backend
+    , "command" .= toJSON ["/bin/sh" :: Text, "-c"]
+    , "args" .= toJSON [chainDownloadShellFor format backend (length links)]
+    , "env" .= toJSON (concat (zipWith (linkEnv backend) [0 ..] links) <> storeEnv backend)
+    , "volumeMounts" .= toJSON [dumpMount]
+    ]
+  where
+    backend = i ^. #backend
+
 chainJobWith :: Value -> RestoreJobInputs -> Text -> [ChainRestoreLink] -> ByteString
 chainJobWith loader i scratchSize links =
   renderJobWithStages
@@ -81,16 +140,7 @@ chainJobWith loader i scratchSize links =
     loader
     i
   where
-    backend = i ^. #backend
-    downloadContainer =
-      object
-        [ "name" .= ("download" :: Text)
-        , "image" .= storeImage backend
-        , "command" .= toJSON ["/bin/sh" :: Text, "-c"]
-        , "args" .= toJSON [chainDownloadShell backend (length links)]
-        , "env" .= toJSON (concat (zipWith (linkEnv backend) [0 ..] links) <> storeEnv backend)
-        , "volumeMounts" .= toJSON [dumpMount]
-        ]
+    downloadContainer = downloadStage pgChainFormat i links
     combineContainer =
       object
         [ "name" .= ("combine" :: Text)
@@ -126,7 +176,11 @@ linkEnv backend index link =
 -- | Download every link's receipt and archive at its pinned version into
 -- @/dump/chain@ and compare both digests.
 chainDownloadShell :: StoreBackend -> Int -> Text
-chainDownloadShell backend count =
+chainDownloadShell = chainDownloadShellFor pgChainFormat
+
+-- | 'chainDownloadShell' for the archives of a chain format.
+chainDownloadShellFor :: Text -> StoreBackend -> Int -> Text
+chainDownloadShellFor format backend count =
   "set -e; "
     <> storeShellPreamble backend
     <> hashTools
@@ -140,7 +194,7 @@ chainDownloadShell backend count =
       let n = T.pack (show index)
           var field = "\"$LINK_" <> n <> "_" <> field <> "\""
           receipt = "/dump/chain/" <> n <> ".receipt.json"
-          archive = "/dump/chain/" <> n <> ".pgchain.tar"
+          archive = "/dump/chain/" <> n <> "." <> format
        in ( case backend of
               GcsBackend {} ->
                 "gcloud storage cp --do-not-decompress \"$LINK_"

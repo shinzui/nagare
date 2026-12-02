@@ -19,7 +19,7 @@ import Data.Text.IO qualified as TIO
 import Data.Time (defaultTimeLocale, formatTime, getCurrentTime)
 import Nagare.Cli.Data.ScheduledPrune (runReviewedScheduledPrunePlan, runReviewedScheduledPruneRecoveryPlan)
 import Nagare.Cli.Data.ScheduledReceipts (IngestSelection (..), runReviewedAppDatabaseReceiptPlan)
-import Nagare.Cli.Data.SigningKeyEscrow (decryptEscrow, defaultAppDatabaseEscrowPath, escrowedAppDatabaseRun, runEscrowAppDatabaseSigningKey, runVerifyEscrowedBackup)
+import Nagare.Cli.Data.SigningKeyEscrow (decryptEscrow, defaultAppDatabaseEscrowPath, escrowedAppDatabaseRun, escrowedChainEvidence, runEscrowAppDatabaseSigningKey, runVerifyEscrowedBackup)
 import Nagare.Cli.Inventory.Adapters (inventoryKubernetesAdapter)
 import Nagare.Cli.Inventory.Planning (inventoryPlanRegistryWithNative)
 import Nagare.Cli.Options.AppDatabase
@@ -41,6 +41,8 @@ import Nagare.Inventory.AppDatabase
 import Nagare.Inventory.AppDatabaseBackup (AppDatabaseBackupRequest (..), compileAppDatabaseOnDemandBackupScope)
 import Nagare.Inventory.AppDatabaseEvidence (loadAppDatabaseEvidence, renderAppDatabaseEvidence)
 import Nagare.Inventory.AppDatabaseRestore (AppDatabaseRestoreRequest (..), EscrowedRun (EscrowedRun), RestoreRun (..), RestoreTarget (..), compileAppDatabaseRestoreScope)
+import Nagare.Inventory.BackupChain (chainBreakText, resolveChain)
+import Nagare.Inventory.BackupReceipt (ScheduledBackupReceipt (..))
 import Nagare.Inventory.Command qualified as Inventory
 import Nagare.Inventory.DataService (acceptedFoundationNamespace)
 import Nagare.Inventory.Database (DatabaseBackupTarget (DatabaseBackupTarget))
@@ -48,6 +50,7 @@ import Nagare.Inventory.LineageHistory (memberLineage)
 import Nagare.Inventory.Plan qualified as InventoryPlan
 import Nagare.Inventory.Restore (restoreTargetPins)
 import Nagare.Inventory.ScheduledPrune (PruneSource (AppDatabasePruneSource))
+import Nagare.Inventory.ScheduledReceipt (ScheduledReceiptEvidence (..), acceptedChainRun)
 import Nagare.Inventory.SigningKeyEscrow (EscrowSourceKind (AppDatabaseEscrow))
 import Nagare.Inventory.Status qualified as InventoryStatus
 import Nagare.Inventory.Store qualified as InventoryStore
@@ -137,6 +140,23 @@ runAppDatabase mctx = \case
                          ] of
       [found] -> pure found
       _ -> dieT "the backup is not an accepted, ingested run of this app database; ingest it with db app-database backup-receipts"
+    -- EP-291: a chain point restores with the accepted full it depends on.
+    bases <- case acceptedChainRun receiptScope of
+      Nothing -> pure []
+      Just _ -> do
+        let runs =
+              Map.fromList
+                [ (run ^. #run, (run, scope))
+                | scope <- scopes
+                , Map.lookup "scheduled.backup.source.scope" (ResourceInventory.scopeOverrides scope) == Just (Resource.scopeIdText (ResourceInventory.scopeId appScope))
+                , Just run <- [acceptedChainRun scope]
+                ]
+        links <- either (dieT . chainBreakText (T.pack (o ^. #backupId))) pure (resolveChain (fmap fst runs) (T.pack (o ^. #backupId)))
+        pure [IngestedRun scope | link <- take (length links - 1) links, Just (_, scope) <- [Map.lookup (link ^. #run) runs]]
+    let selected = [Resource.scopeIdText (ResourceInventory.scopeId scope) | scope <- receiptScope : [scope | IngestedRun scope <- bases]]
+    when
+      (or [maybe False (`elem` selected) (Map.lookup "scheduled.prune.backup.scope" (ResourceInventory.scopeOverrides scope)) | scope <- scopes])
+      (dieT "the selected backup or a run it depends on has an accepted prune operation")
     (serverScope, _, _, statefulUid, pvcUid, history, accepted) <- serverPins active snapshot appScope
     serverRevision <-
       maybe (dieT "the app database's server scope is not accepted") (pure . fst) (Map.lookup (ResourceInventory.scopeId serverScope) (InventoryPlan.historyAccepted history))
@@ -153,6 +173,7 @@ runAppDatabase mctx = \case
               , appScope = appScope
               , serverScope = serverScope
               , run = IngestedRun receiptScope
+              , chainBases = bases
               , targetStatefulUid = statefulUid
               , targetPvcUid = pvcUid
               , backend = backend
@@ -185,6 +206,13 @@ runAppDatabase mctx = \case
       (dieT "the escrow belongs to another context, namespace or app database")
     backend <- resolveStoreBackend mctx (o ^. #bucket)
     (evidence, held) <- escrowedAppDatabaseRun escrow backend backupId >>= either dieT pure
+    -- EP-291: a chain point restores with the full it depends on, verified
+    -- with the same escrowed key.
+    chain <- escrowedChainEvidence escrow backend backupId Nothing >>= either dieT pure
+    let bases =
+          [ FromEscrow (EscrowedRun (Resource.physicalIdentityText (scheduledJobUid (scheduledReceipt base))) held lineage (escrow ^. #pvcUid) base)
+          | base <- take (length chain - 1) chain
+          ]
     (restoreScope, native) <-
       either
         (dieT . renderErrors)
@@ -197,6 +225,7 @@ runAppDatabase mctx = \case
               , appScope = appScope
               , serverScope = serverScope
               , run = FromEscrow (EscrowedRun backupId held lineage (escrow ^. #pvcUid) evidence)
+              , chainBases = bases
               , targetStatefulUid = statefulUid
               , targetPvcUid = pvcUid
               , backend = backend

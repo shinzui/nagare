@@ -853,6 +853,7 @@ test-suite nagarectl-test
     Nagare.Test.Backup.Chain
     Nagare.Test.Backup.ChainRestore
     Nagare.Test.Backup.ClickHouseChain
+    Nagare.Test.Backup.ClickHouseChainRestore
     Nagare.Test.Backup.Escrow
     Nagare.Test.Backup.Objective
     Nagare.Test.Backup.Paths

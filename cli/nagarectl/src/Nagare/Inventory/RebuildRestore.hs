@@ -26,15 +26,14 @@ import Data.Text qualified as T
 import Data.Yaml qualified as Yaml
 import Nagare.Cluster.GcsJob (StoreBackend, storeObjectUrl)
 import Nagare.Database.Backup (backupExt, manualDatabaseJobName)
-import Nagare.Database.Backup.PostgresChain (pgChainFormat)
-import Nagare.Database.ChainRestore (ChainRestoreLink (..), chainScratchSize, renderRebuildChainRestoreJob)
+import Nagare.Database.ChainRestore (ChainRestoreLink (..), chainScratchSize, renderRebuildChainRestoreJob, renderRebuildClickHouseChainRestoreJob)
 import Nagare.Database.Restore (RestoreJobInputs (..), VerifiedRestoreSource (..), renderRebuildRestoreJob)
-import Nagare.Dsl.Database (Engine (Postgres), dbSecretName, engineImage, parseEngine)
+import Nagare.Dsl.Database (Engine (ClickHouse, Postgres), dbSecretName, engineImage, parseEngine)
 import Nagare.Dsl.Database.Render (dbPvcName)
 import Nagare.Dsl.Prelude hiding ((.=))
 import Nagare.Dsl.Types (mkServiceName)
 import Nagare.Inventory.Backup (ScheduledBackupReceipt (..))
-import Nagare.Inventory.ChainRestore (evidenceChainLinks)
+import Nagare.Inventory.ChainRestore (chainFormat, evidenceChainLinks)
 import Nagare.Inventory.Digest (contentDigest)
 import Nagare.Inventory.Kubernetes (bindKubernetesObject)
 import Nagare.Inventory.Lineage (RebuildSource (..), RecoveryPointKind (..))
@@ -138,17 +137,17 @@ compileRebuildRestoreScope request accepted native = do
   engineName <- metadata invalid "labels" "nagare.dev/engine" statefulValue
   engine <- maybe (Left (invalid "the database StatefulSet names an unknown engine")) Right (parseEngine engineName)
   let chained = isJust (scheduledChain receipt)
+  format <- if chained then first invalid (chainFormat engine) else Right (backupExt engine)
   unless
-    (storeObjectUrl (request ^. #backend) ("databases/" <> db <> "/") `T.isPrefixOf` objectUrl && ("." <> (if chained then pgChainFormat else backupExt engine)) `T.isSuffixOf` objectUrl)
+    (storeObjectUrl (request ^. #backend) ("databases/" <> db <> "/") `T.isPrefixOf` objectUrl && ("." <> format) `T.isSuffixOf` objectUrl)
     (Left (invalid "the recovery point is not a scheduled backup of this database's engine in the selected store"))
   unless (chained || null (request ^. #chainEvidence)) (Left (invalid "only a chain point restores with bases"))
-  when (chained && engine /= Postgres) (Left (invalid "only a PostgreSQL server restores from a chain point"))
   chainLinks <-
     if chained
-      then Just <$> first invalid (evidenceChainLinks (request ^. #backend) db (request ^. #chainEvidence) (request ^. #evidence))
+      then Just <$> first invalid (evidenceChainLinks format (request ^. #backend) ("databases/" <> db <> "/") (request ^. #chainEvidence) (request ^. #evidence))
       else Right Nothing
   chainScratch <-
-    if chained
+    if chained && engine == Postgres
       then metadata invalid "annotations" "nagare.dev/size" statefulValue >>= first invalid . chainScratchSize
       else Right ""
   version <- metadata invalid "annotations" "nagare.dev/version" statefulValue
@@ -201,7 +200,9 @@ compileRebuildRestoreScope request accepted native = do
         , ("nagare.dev/restore-rebuild-stage", stage)
         ]
   let renderedBytes = case chainLinks of
-        Just links -> renderRebuildChainRestoreJob inputs chainScratch links
+        Just links
+          | engine == ClickHouse -> renderRebuildClickHouseChainRestoreJob inputs links
+          | otherwise -> renderRebuildChainRestoreJob inputs chainScratch links
         Nothing -> renderRebuildRestoreJob inputs
       baseReceipts = map scheduledReceiptDigest (request ^. #chainEvidence)
   rendered <- first (invalid . T.pack . show) (Yaml.decodeEither' renderedBytes :: Either Yaml.ParseException Value)

@@ -29,6 +29,7 @@ import Data.Text qualified as T
 import Data.Yaml qualified as Yaml
 import Nagare.Database.AppDatabase.Backup (appDatabaseBackupKeyPrefix, appDatabaseBackupScheduleName)
 import Nagare.Database.Backup (dbBackupKeyPrefix)
+import Nagare.Database.Backup.ClickHouseChain (chChainFormat)
 import Nagare.Database.Backup.PostgresChain (pgChainFormat)
 import Nagare.Dsl.Prelude hiding ((.=))
 import Nagare.Inventory.BackupReceipt
@@ -163,15 +164,19 @@ escrowReceiptDatabases receiptBytes = do
           Right held
     _ -> Left "scheduled receipt names no databases"
 
--- | The archive formats an escrow verifies. A PostgreSQL server's schedule
--- signs logical dumps or, from PostgreSQL 17, chain points (EP-289) with the
--- same key, so its escrow, written under either format, covers both.
+-- | The archive formats an escrow verifies. A schedule that moves to chain
+-- points keeps its signing key: a PostgreSQL server's logical dumps and
+-- chain points (EP-289), and a ClickHouse server's or app database's zips
+-- and chain points (EP-291). Its escrow, written under either format of a
+-- family, covers both.
 escrowFormats :: SigningKeyEscrow -> [Text]
-escrowFormats escrow
-  | sourceKind escrow == DatabaseEscrow && format escrow `elem` postgres = format escrow : filter (/= format escrow) postgres
-  | otherwise = [format escrow]
+escrowFormats escrow = case filter (elem (format escrow)) families of
+  family : _ -> format escrow : filter (/= format escrow) family
+  [] -> [format escrow]
   where
-    postgres = ["sql.gz", pgChainFormat]
+    families =
+      [["sql.gz", pgChainFormat] | sourceKind escrow == DatabaseEscrow]
+        <> [["zip.gz", chChainFormat]]
 
 -- | Derive a receipt expectation without the cluster. The source incarnation
 -- comes from the escrow; the schedule metadata comes from the receipt itself,

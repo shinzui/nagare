@@ -81,10 +81,10 @@ appDatabaseSqlTests =
           , ("drain alpha_runtime", renderTerminateSessions ClickHouse ["alpha_runtime"] <> renderObserveDrain ClickHouse ["alpha_runtime"] ["alpha", "alpha_ledger"])
           , ("set-password alpha_runtime", renderSetPassword "alpha_runtime" (ch salt1 "pw2-alpha_runtime"))
           , ("observe", renderObserveClickHouse ["alpha_migration", "alpha_runtime"] ["alpha", "alpha_ledger"])
-          , ("restore-scratch", renderScratchRestore ClickHouse noDatabasePrivileges [("alpha", "alpha_restore_r1"), ("alpha_ledger", "alpha_ledger_restore_r1")] "alpha-ch-backup-r1.zip" "alpha_migration" "alpha_runtime")
+          , ("restore-scratch", renderScratchRestore ClickHouse noDatabasePrivileges [("alpha", "alpha_restore_r1"), ("alpha_ledger", "alpha_ledger_restore_r1")] "File('alpha-ch-backup-r1.zip')" "alpha_migration" "alpha_runtime")
           , ("database-access alpha on with privileges", renderDatabaseAccess (access "alpha" True & #privileges .~ chPrivileges ["CREATE TABLE", "DROP TABLE"]))
           , ("database-access alpha on with privileges removed", renderDatabaseAccess (access "alpha" True & #privileges .~ chPrivileges ["CREATE TABLE", "DROP TABLE"] & #revoked .~ [("alpha_runtime", "ALTER TABLE")]))
-          , ("restore-scratch with privileges", renderScratchRestore ClickHouse (chPrivileges ["CREATE TABLE", "DROP TABLE"]) [("alpha", "alpha_restore_r1"), ("alpha_ledger", "alpha_ledger_restore_r1")] "alpha-ch-backup-r1.zip" "alpha_migration" "alpha_runtime")
+          , ("restore-scratch with privileges", renderScratchRestore ClickHouse (chPrivileges ["CREATE TABLE", "DROP TABLE"]) [("alpha", "alpha_restore_r1"), ("alpha_ledger", "alpha_ledger_restore_r1")] "File('alpha-ch-backup-r1.zip')" "alpha_migration" "alpha_runtime")
           , ("reader-access alpha_reader_dash on", renderReaderAccess ClickHouse (ReaderAccess "alpha_reader_dash" LoginOpen (defaultReaderLimits ClickHouse) (map chView ["v1", "v2", "pv"]) [chView "not_yet"] [] [] [] [] [] []))
           , ("reader-access alpha_reader_dash off", renderReaderAccess ClickHouse (ReaderAccess "alpha_reader_dash" LoginClosed (defaultReaderLimits ClickHouse) (map chView ["v1", "v2", "pv"]) [] [] [] [] [] [] []))
           ]

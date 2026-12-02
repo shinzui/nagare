@@ -341,9 +341,9 @@ renderDatabaseAccess access = case (access ^. #engine, access ^. #enabled) of
 -- CREATE on the database under @createSchemas@; schema grants and owners
 -- come from the dump.
 renderScratchRestore :: Engine -> DatabasePrivileges -> [(Text, Text)] -> Text -> Text -> Text -> Text
-renderScratchRestore ClickHouse declared scratches archive migration runtime =
+renderScratchRestore ClickHouse declared scratches from migration runtime =
   T.unlines $
-    ("RESTORE " <> T.intercalate ", " ["DATABASE " <> db <> " AS " <> scratch | (db, scratch) <- scratches] <> " FROM File(" <> literal archive <> ");")
+    ("RESTORE " <> T.intercalate ", " ["DATABASE " <> db <> " AS " <> scratch | (db, scratch) <- scratches] <> " FROM " <> from <> ";")
       : [ "GRANT " <> T.intercalate ", " (clickHouseDatabaseGrants role declared) <> " ON " <> scratch <> ".* TO " <> user <> ";"
         | (role, user) <- [(MigrationRole, migration), (RuntimeRole, runtime)]
         , (_, scratch) <- scratches

@@ -11,6 +11,7 @@ module Nagare.Inventory.AppDatabaseRestore
   , RestoreRun (..)
   , EscrowedRun (..)
   , RestoreTarget (..)
+  , ClickHouseSource (..)
   , compileAppDatabaseRestoreScope
   , appDatabaseRestoreShell
   , appDatabaseRebuiltShell
@@ -34,12 +35,15 @@ import Nagare.Cluster.GcsJob (StoreBackend, storeObjectUrl)
 import Nagare.Database.AppDatabase.Backup (appDatabaseBackupKeyPrefix)
 import Nagare.Database.AppDatabase.Sql (RoleRestore (..), renderRestoreRoles, renderScratchRestore)
 import Nagare.Database.Backup (appDatabaseBackupExt, appOwnedBackupFormat, manualDatabaseJobName)
-import Nagare.Database.Restore (RestoreJobInputs (..), VerifiedRestoreSource (..), clickHouseBackupsDirShell, renderAppDatabaseRestoreJob)
+import Nagare.Database.Backup.ClickHouseChain (chChainFormat)
+import Nagare.Database.ChainRestore (renderAppDatabaseClickHouseChainRestoreJob)
+import Nagare.Database.Restore (ClickHouseSource (..), RestoreJobInputs (..), VerifiedRestoreSource (..), clickHouseArchive, clickHouseBackupsDirShell, clickHouseFrom, clickHousePlace, clickHouseRemove, renderAppDatabaseRestoreJob)
 import Nagare.Dsl.AppDatabase (DatabasePrivileges, noDatabasePrivileges)
 import Nagare.Dsl.Database (Engine (..), dbSecretName, parseEngine)
 import Nagare.Dsl.Database.Render (dbPvcName)
 import Nagare.Dsl.Prelude hiding ((.=))
 import Nagare.Inventory.Backup (ScheduledBackupReceipt (..))
+import Nagare.Inventory.ChainRestore (chainRestoreLinks, chainedRun, evidenceChainLinks)
 import Nagare.Inventory.Digest (contentDigest)
 import Nagare.Inventory.Kubernetes (bindKubernetesObject)
 import Nagare.Inventory.LineageHistory (RebuildLineage (..))
@@ -71,6 +75,9 @@ data AppDatabaseRestoreRequest = AppDatabaseRestoreRequest
   , target :: !RestoreTarget
   , serverRevision :: !ScopeRevision
   -- ^ the server scope's accepted revision, which admission re-checks
+  , chainBases :: ![RestoreRun]
+  -- ^ EP-291: for a ClickHouse chain point, the runs it depends on, oldest
+  -- first, vouched for as the run itself is
   }
   deriving stock (Generic, Eq, Show)
 
@@ -178,8 +185,29 @@ compileAppDatabaseRestoreScope request native = do
   unless (all (sameCluster cluster) [pvc, credential]) (Left (invalid "restore resources belong to different clusters"))
   clientImage <- first invalid (containerImage statefulValue)
   let RunFacts backupId objectUrl receiptUrl checksum receiptDigest objectVersion receiptVersion _ backupScope receiptJobs = facts
+      keyPrefix = appDatabaseBackupKeyPrefix ns appName
+      chained = case request ^. #run of
+        IngestedRun scope -> chainedRun scope
+        FromEscrow escrowed -> isJust (scheduledChain (scheduledReceipt (escrowed ^. #evidence)))
+  unless (chained || null (request ^. #chainBases)) (Left (invalid "only a chain point restores with bases"))
+  when (chained && (engine /= ClickHouse || isJust owned)) (Left (invalid "only a ClickHouse app database restores from a chain point"))
+  -- EP-291: the full and the point, each pinned and checked as one chain of
+  -- this app database's source and incarnation.
+  chainLinks <-
+    if not chained
+      then Right Nothing
+      else fmap Just . first invalid $ case (request ^. #run, request ^. #chainBases) of
+        (IngestedRun selected, bases)
+          | Just scopes <- traverse (\case IngestedRun scope -> Just scope; FromEscrow _ -> Nothing) bases ->
+              chainRestoreLinks chChainFormat (request ^. #backend) keyPrefix (scopeIdText (scopeId (request ^. #appScope))) scopes selected
+        (FromEscrow selected, bases)
+          | Just escrowed <- traverse (\case FromEscrow one -> Just one; IngestedRun _ -> Nothing) bases ->
+              evidenceChainLinks chChainFormat (request ^. #backend) keyPrefix (map (^. #evidence) escrowed) (selected ^. #evidence)
+        _ -> Left "a chain point's bases are vouched for differently than the point"
+  let baseJobs = concat [[member ^. #identity | member <- members scope] | IngestedRun scope <- request ^. #chainBases]
+  baseReceipts <- traverse (first invalid . mkContentDigest . (^. #receiptSha256)) (maybe [] (\links -> take (length links - 1) links) chainLinks)
   unless
-    ( objectUrl == storeObjectUrl (request ^. #backend) (appDatabaseBackupKeyPrefix ns appName <> backupId <> "." <> maybe (appDatabaseBackupExt engine) (const appOwnedBackupFormat) owned)
+    ( objectUrl == storeObjectUrl (request ^. #backend) (keyPrefix <> backupId <> "." <> (if chained then chChainFormat else maybe (appDatabaseBackupExt engine) (const appOwnedBackupFormat) owned))
         && receiptUrl == objectUrl <> ".receipt.json"
         && all (not . T.null) [objectVersion, receiptVersion]
     )
@@ -212,19 +240,22 @@ compileAppDatabaseRestoreScope request native = do
           , verifiedSource = Just (VerifiedRestoreSource receiptUrl (digestText receiptDigest) checksum firstScratch 0 (Just objectVersion) (Just receiptVersion))
           , backend = request ^. #backend
           }
+  let source = case chainLinks of
+        Just links
+          | Just full <- listToMaybe links
+          , Just point <- listToMaybe (reverse links) ->
+              ClickHouseChain (full ^. #run) (point ^. #run)
+        _ -> ClickHouseZip
+      shell = case (owned, request ^. #target) of
+        (Just (owner', databaseOwner'), ScratchTarget) -> appOwnedRestoreShell server owner' databaseOwner' scratches False
+        (Just (owner', databaseOwner'), RebuiltTarget) -> appOwnedRestoreShell server owner' databaseOwner' [(db, db) | db <- databases] True
+        (Nothing, ScratchTarget) -> appDatabaseRestoreShell source engine declared server scratches migration runtime
+        (Nothing, RebuiltTarget) -> appDatabaseRebuiltShell source engine server databases (request ^. #restoreId)
   rendered <-
     first
       (invalid . T.pack . show)
       ( Yaml.decodeEither'
-          ( renderAppDatabaseRestoreJob
-              inputs
-              ( case (owned, request ^. #target) of
-                  (Just (owner', databaseOwner'), ScratchTarget) -> appOwnedRestoreShell server owner' databaseOwner' scratches False
-                  (Just (owner', databaseOwner'), RebuiltTarget) -> appOwnedRestoreShell server owner' databaseOwner' [(db, db) | db <- databases] True
-                  (Nothing, ScratchTarget) -> appDatabaseRestoreShell engine declared server scratches migration runtime
-                  (Nothing, RebuiltTarget) -> appDatabaseRebuiltShell engine server databases (request ^. #restoreId)
-              )
-          ) ::
+          (maybe (renderAppDatabaseRestoreJob inputs shell) (renderAppDatabaseClickHouseChainRestoreJob inputs shell) chainLinks) ::
           Either Yaml.ParseException Value
       )
   job <- first invalid (annotate rendered [("nagare.dev/restore-id", request ^. #restoreId), ("nagare.dev/restore-backup-object", objectUrl), ("nagare.dev/restore-target-statefulset", resourceIdText stateful), ("nagare.dev/restore-target-statefulset-uid", physicalIdentityText (request ^. #targetStatefulUid)), ("nagare.dev/restore-target-pvc", resourceIdText (pvc ^. #identity)), ("nagare.dev/restore-target-pvc-uid", physicalIdentityText (request ^. #targetPvcUid)), ("nagare.dev/restore-target-database", firstScratch)])
@@ -245,12 +276,13 @@ compileAppDatabaseRestoreScope request native = do
             , sourceLocation = request ^. #source
             }
       )
-  let member = bound {dependencies = sort (map OrderedAfter ([serverStateful ^. #identity, pvc ^. #identity, credential ^. #identity] <> receiptJobs))}
-      proof = DeclaredOperation proofId (jobId :| []) (sort [ContentInput (contentDigest bytes), ContentInput receiptDigest]) VerifyBeforeRetry RestoreData
+  let member = bound {dependencies = sort (map OrderedAfter ([serverStateful ^. #identity, pvc ^. #identity, credential ^. #identity] <> receiptJobs <> baseJobs))}
+      proof = DeclaredOperation proofId (jobId :| []) (sort ([ContentInput (contentDigest bytes), ContentInput receiptDigest] <> map ContentInput baseReceipts)) VerifyBeforeRetry RestoreData
       overrides =
         Map.fromList $
           rebuild
             <> [("restore.backup.scope", scopeIdText selected) | Just selected <- [backupScope]]
+            <> [("restore.backup.chain", T.intercalate "," (map (^. #run) links)) | Just links <- [chainLinks]]
             <> [ ("restore.id", request ^. #restoreId)
                , ("restore.app-database", appName)
                , ("restore.namespace", ns)
@@ -348,9 +380,9 @@ data RunFacts = RunFacts
 -- already holds data; PostgreSQL then loads the dump keeping owners and ACLs,
 -- ClickHouse restores the archive into the existing empty databases under
 -- their own names (grants are kept by name).
-appDatabaseRebuiltShell :: Engine -> Text -> [Text] -> Text -> Text
-appDatabaseRebuiltShell ClickHouse server databases restoreKey =
-  let archive = "nagare-rebuild-" <> restoreKey <> ".zip"
+appDatabaseRebuiltShell :: ClickHouseSource -> Engine -> Text -> [Text] -> Text -> Text
+appDatabaseRebuiltShell source ClickHouse server databases restoreKey =
+  let archive = clickHouseArchive source ("nagare-rebuild-" <> restoreKey)
       list = T.intercalate ", " ["'" <> db <> "'" | db <- databases]
    in "set -e; ch() { clickhouse-client -h "
         <> server
@@ -367,13 +399,14 @@ appDatabaseRebuiltShell ClickHouse server databases restoreKey =
         <> archive
         <> "\"; test ! -e \"$ARCHIVE\"; "
         <> clickHouseBackupsDirShell
-        <> "cp /dump/backup.zip \"$ARCHIVE\"; "
+        <> clickHousePlace source
         <> "ch \"RESTORE "
         <> T.intercalate ", " ["DATABASE " <> db | db <- databases]
-        <> " FROM File('"
-        <> archive
-        <> "')\"; rm -- \"$ARCHIVE\""
-appDatabaseRebuiltShell _ server databases _ =
+        <> " FROM "
+        <> clickHouseFrom source archive
+        <> "\"; "
+        <> clickHouseRemove source
+appDatabaseRebuiltShell _ _ server databases _ =
   "set -e; "
     <> T.concat
       [ "relations=\"$(psql -tA -v ON_ERROR_STOP=1 -h "
@@ -434,21 +467,22 @@ appOwnedRestoreShell server owner databaseOwner targets rebuilt =
 -- keeping owners and ACLs; ClickHouse restores every database under its
 -- scratch name from the archive placed on the server's volume, then grants
 -- the declared access. A leftover scratch name refuses.
-appDatabaseRestoreShell :: Engine -> DatabasePrivileges -> Text -> [(Text, Text)] -> Text -> Text -> Text
-appDatabaseRestoreShell ClickHouse declared server scratches migration runtime =
-  let archive = "nagare-restore-" <> firstScratch <> ".zip"
+appDatabaseRestoreShell :: ClickHouseSource -> Engine -> DatabasePrivileges -> Text -> [(Text, Text)] -> Text -> Text -> Text
+appDatabaseRestoreShell source ClickHouse declared server scratches migration runtime =
+  let archive = clickHouseArchive source ("nagare-restore-" <> firstScratch)
       firstScratch = maybe "" snd (listToMaybe scratches)
    in "set -e; ARCHIVE=\"/source-data/backups/"
         <> archive
         <> "\"; test ! -e \"$ARCHIVE\"; "
         <> clickHouseBackupsDirShell
-        <> "cp /dump/backup.zip \"$ARCHIVE\"; "
+        <> clickHousePlace source
         <> "clickhouse-client -h "
         <> server
         <> " --user \"$CLICKHOUSE_USER\" --password \"$CLICKHOUSE_PASSWORD\" --multiquery <<'SQL'\n"
-        <> renderScratchRestore ClickHouse declared scratches archive migration runtime
-        <> "SQL\nrm -- \"$ARCHIVE\""
-appDatabaseRestoreShell engine declared server scratches migration runtime =
+        <> renderScratchRestore ClickHouse declared scratches (clickHouseFrom source archive) migration runtime
+        <> "SQL\n"
+        <> clickHouseRemove source
+appDatabaseRestoreShell _ engine declared server scratches migration runtime =
   "set -e; psql -v ON_ERROR_STOP=1 -X -q -h "
     <> server
     <> " -U \"$POSTGRES_USER\" -d postgres <<'SQL'\n"

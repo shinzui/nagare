@@ -5,6 +5,7 @@
 -- that 'resolveChain' walks from the full to the selected run.
 module Nagare.Inventory.ChainRestore
   ( chainedRun
+  , chainFormat
   , chainRestoreLinks
   , evidenceChainLinks
   )
@@ -15,8 +16,10 @@ import Data.Generics.Labels ()
 import Data.Map.Strict qualified as Map
 import Data.Text qualified as T
 import Nagare.Cluster.GcsJob (StoreBackend, storeObjectUrl)
+import Nagare.Database.Backup.ClickHouseChain (chChainFormat)
 import Nagare.Database.Backup.PostgresChain (pgChainFormat)
 import Nagare.Database.ChainRestore (ChainRestoreLink (..))
+import Nagare.Dsl.Database (Engine (..))
 import Nagare.Dsl.Prelude
 import Nagare.Inventory.Backup (ScheduledBackupReceipt (..))
 import Nagare.Inventory.BackupChain (chainBreakText, resolveChain)
@@ -28,13 +31,21 @@ import Nagare.Resource.Types (digestText, mkContentDigest, physicalIdentityText)
 chainedRun :: ScopeDeclaration -> Bool
 chainedRun = Map.member "scheduled.backup.chain.full" . scopeOverrides
 
+-- | The archive format of an engine's chain points: PostgreSQL's base
+-- backups (EP-289) and ClickHouse's native backups (EP-291).
+chainFormat :: Engine -> Either Text Text
+chainFormat = \case
+  Postgres -> Right pgChainFormat
+  ClickHouse -> Right chChainFormat
+  Redis -> Left "a Redis server has no chain points"
+
 -- | The links to restore, oldest first: the bases' accepted scopes as given
 -- (the restore command has checked each one's stored receipt and ingestion
 -- readback) and then the selected run. Refuses unless they are exactly the selected run's chain,
 -- each of the database's source scope and incarnation, at the chain address
 -- with exact versions. Each link pins its accepted object and receipt.
-chainRestoreLinks :: StoreBackend -> Text -> Text -> [ScopeDeclaration] -> ScopeDeclaration -> Either Text [ChainRestoreLink]
-chainRestoreLinks backend database sourceScope bases selected = do
+chainRestoreLinks :: Text -> StoreBackend -> Text -> Text -> [ScopeDeclaration] -> ScopeDeclaration -> Either Text [ChainRestoreLink]
+chainRestoreLinks format backend keyPrefix sourceScope bases selected = do
   let scopes = bases <> [selected]
   unless (all chainedRun scopes) (Left "a chain restore names a run that is not part of a chain")
   runs <- traverse (maybe (Left "an accepted chain run has malformed chain attributes") Right . acceptedChainRun) scopes
@@ -64,7 +75,7 @@ chainRestoreLinks backend database sourceScope bases selected = do
       objectSha <- required "scheduled.backup.object.sha256"
       receiptDigest <- required "scheduled.backup.receipt.digest"
       unless
-        ( objectUrl' == storeObjectUrl backend ("databases/" <> database <> "/" <> run' <> "." <> pgChainFormat)
+        ( objectUrl' == storeObjectUrl backend (keyPrefix <> run' <> "." <> format)
             && receiptUrl' == objectUrl' <> ".receipt.json"
             && all (not . T.null) [objectVersion', receiptVersion', objectSha]
         )
@@ -85,8 +96,8 @@ chainRestoreLinks backend database sourceScope bases selected = do
 -- restore, EP-289 M5), oldest first: the bases' evidence as given, then the
 -- selected run's. Refuses unless they are exactly its chain, each stored at
 -- the database's chain address.
-evidenceChainLinks :: StoreBackend -> Text -> [ScheduledReceiptEvidence] -> ScheduledReceiptEvidence -> Either Text [ChainRestoreLink]
-evidenceChainLinks backend database bases selected = do
+evidenceChainLinks :: Text -> StoreBackend -> Text -> [ScheduledReceiptEvidence] -> ScheduledReceiptEvidence -> Either Text [ChainRestoreLink]
+evidenceChainLinks format backend keyPrefix bases selected = do
   let evidence = bases <> [selected]
       runs = map receiptChainRun evidence
       byRun = Map.fromList [(r ^. #run, r) | r <- runs]
@@ -101,7 +112,7 @@ evidenceChainLinks backend database bases selected = do
         run' = physicalIdentityText (scheduledJobUid receipt)
         objectUrl' = scheduledObjectAddress receipt
     unless
-      (objectUrl' == storeObjectUrl backend ("databases/" <> database <> "/" <> run' <> "." <> pgChainFormat))
+      (objectUrl' == storeObjectUrl backend (keyPrefix <> run' <> "." <> format))
       (Left "a chain run is not stored at this database's chain address")
     pure
       ChainRestoreLink

@@ -7,6 +7,11 @@
 -- unit-testable without a cluster.
 module Nagare.Database.Restore
   ( clickHouseBackupsDirShell
+  , ClickHouseSource (..)
+  , clickHouseArchive
+  , clickHousePlace
+  , clickHouseFrom
+  , clickHouseRemove
   , isObjectUrl
   , resolveBackupObject
   , RestoreJobInputs (..)
@@ -14,11 +19,14 @@ module Nagare.Database.Restore
   , renderRestoreJob
   , renderJobWithStages
   , restoreContainer
+  , restoreContainerFrom
   , restoreEnv
   , dumpMount
   , renderAppDatabaseRestoreJob
+  , appDatabaseRestoreContainer
   , renderRebuildRestoreJob
   , rebuildRestoreContainer
+  , rebuildRestoreContainerFrom
   , renderRedisScratchService
   , renderRedisScratchStatefulSet
   , renderRedisScratchVerifyJob
@@ -48,6 +56,7 @@ import Nagare.Cluster.GcsJob
   , storeShellPreamble
   )
 import Nagare.Database.Backup (backupExt, backupRawExt, clickHouseSourceAffinity, dbBackupObjectPath, manualDatabaseJobName)
+import Nagare.Database.Backup.ClickHouseChain (chChainFormat)
 import Nagare.Database.Discover (DbRow (..), getDatabase)
 import Nagare.Dsl.Database (Engine (..), dbSecretName, engineImage, engineToken, parseEngine)
 import Nagare.Dsl.Database.Render (dbPvcName)
@@ -61,6 +70,42 @@ import System.IO (stderr)
 -- it hands the folder to the server: a root-owned one fails every later backup.
 clickHouseBackupsDirShell :: Text
 clickHouseBackupsDirShell = "mkdir -p /source-data/backups; chown clickhouse:clickhouse /source-data/backups; "
+
+-- | What a ClickHouse loader restores from (EP-291): the downloaded zip, or a
+-- chain point whose links the chain's first stage downloaded to
+-- @/dump/chain@. The loader extracts the links into one directory beside the
+-- server and names the full with @base_backup@, so they are read where they
+-- are placed and never at the live chain's paths.
+data ClickHouseSource
+  = ClickHouseZip
+  | -- | the chain's full and the selected point (the full for a chain of one)
+    ClickHouseChain !Text !Text
+  deriving stock (Eq, Show)
+
+-- | The name a loader places its backup under in the backups directory.
+clickHouseArchive :: ClickHouseSource -> Text -> Text
+clickHouseArchive ClickHouseZip stem = stem <> ".zip"
+clickHouseArchive ClickHouseChain {} stem = stem
+
+-- | Place the backup at @$ARCHIVE@.
+clickHousePlace :: ClickHouseSource -> Text
+clickHousePlace ClickHouseZip = "cp /dump/backup.zip \"$ARCHIVE\"; "
+clickHousePlace ClickHouseChain {} =
+  "mkdir -- \"$ARCHIVE\"; for link in /dump/chain/*."
+    <> chChainFormat
+    <> "; do tar -xzf \"$link\" -C \"$ARCHIVE\"; done; chown -R clickhouse:clickhouse \"$ARCHIVE\"; "
+
+-- | The @FROM@ clause, with the base for an increment.
+clickHouseFrom :: ClickHouseSource -> Text -> Text
+clickHouseFrom ClickHouseZip archive = "File('" <> archive <> "')"
+clickHouseFrom (ClickHouseChain full point) archive
+  | full == point = "File('" <> archive <> "/" <> full <> "/')"
+  | otherwise = "File('" <> archive <> "/" <> point <> "/') SETTINGS base_backup = File('" <> archive <> "/" <> full <> "/')"
+
+-- | Remove what 'clickHousePlace' placed.
+clickHouseRemove :: ClickHouseSource -> Text
+clickHouseRemove ClickHouseZip = "rm -- \"$ARCHIVE\""
+clickHouseRemove ClickHouseChain {} = "rm -rf -- \"$ARCHIVE\""
 
 -- | Is the BACKUP_ID already a full object URL (@gs://@ in cloud mode or
 -- @s3://@ in local mode)?
@@ -127,12 +172,16 @@ renderRebuildRestoreJob i = renderJobWith (i ^. #engine /= Postgres) (rebuildRes
 
 -- | The container that loads a rebuilt database from @/dump@.
 rebuildRestoreContainer :: RestoreJobInputs -> Value
-rebuildRestoreContainer i =
+rebuildRestoreContainer = rebuildRestoreContainerFrom ClickHouseZip
+
+-- | 'rebuildRestoreContainer' loading a ClickHouse chain point (EP-291).
+rebuildRestoreContainerFrom :: ClickHouseSource -> RestoreJobInputs -> Value
+rebuildRestoreContainerFrom from i =
   object
     [ "name" .= ("restore" :: Text)
     , "image" .= (i ^. #clientImage)
     , "command" .= toJSON ["/bin/sh" :: Text, "-c"]
-    , "args" .= toJSON [rebuildRestoreShell (i ^. #engine) (i ^. #serviceHost) (maybe "" (^. #scratchDatabase) (i ^. #verifiedSource)) <> enDatastoreRecovery i]
+    , "args" .= toJSON [rebuildRestoreShell from (i ^. #engine) (i ^. #serviceHost) (maybe "" (^. #scratchDatabase) (i ^. #verifiedSource)) <> enDatastoreRecovery i]
     , "env" .= toJSON (restoreEnv (i ^. #engine) (i ^. #secretName))
     , "volumeMounts"
         .= toJSON
@@ -169,8 +218,8 @@ enDatastoreRecovery i
 
 -- | The staging name (ClickHouse) or file (Redis) is the restore's own, so a
 -- leftover from a failed attempt refuses rather than mixing with a new one.
-rebuildRestoreShell :: Engine -> Text -> Text -> Text
-rebuildRestoreShell Postgres svc _ =
+rebuildRestoreShell :: ClickHouseSource -> Engine -> Text -> Text -> Text
+rebuildRestoreShell _ Postgres svc _ =
   "set -e; relations=\"$(psql -tA -v ON_ERROR_STOP=1 -h "
     <> svc
     <> " -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\" -c \"select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname not in ('pg_catalog', 'information_schema') and n.nspname not like 'pg_toast%' and n.nspname not like 'pg_temp%'\")\"; "
@@ -178,7 +227,7 @@ rebuildRestoreShell Postgres svc _ =
     <> "psql -v ON_ERROR_STOP=1 --single-transaction -h "
     <> svc
     <> " -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\" -f /dump/backup.sql"
-rebuildRestoreShell ClickHouse svc stage =
+rebuildRestoreShell source ClickHouse svc stage =
   "set -e; ch() { clickhouse-client -h "
     <> svc
     <> " --user \"$CLICKHOUSE_USER\" --password \"$CLICKHOUSE_PASSWORD\" --query \"$1\"; }; "
@@ -187,16 +236,18 @@ rebuildRestoreShell ClickHouse svc stage =
     <> "test \"$(ch \"SELECT count() FROM system.databases WHERE name = '"
     <> stage
     <> "'\")\" = 0; "
-    <> "ARCHIVE=\"/source-data/backups/nagare-restore-"
-    <> stage
-    <> ".zip\"; test ! -e \"$ARCHIVE\"; "
+    <> "ARCHIVE=\"/source-data/backups/"
+    <> clickHouseArchive source ("nagare-restore-" <> stage)
+    <> "\"; test ! -e \"$ARCHIVE\"; "
     <> clickHouseBackupsDirShell
-    <> "cp /dump/backup.zip \"$ARCHIVE\"; "
+    <> clickHousePlace source
     <> "ch \"RESTORE DATABASE default AS \\`"
     <> stage
-    <> "\\` FROM File('nagare-restore-"
-    <> stage
-    <> ".zip')\"; rm -- \"$ARCHIVE\"; "
+    <> "\\` FROM "
+    <> clickHouseFrom source (clickHouseArchive source ("nagare-restore-" <> stage))
+    <> "\"; "
+    <> clickHouseRemove source
+    <> "; "
     <> "moves=\"$(ch \"SELECT arrayStringConcat(groupArray(concat('\\`"
     <> stage
     <> "\\`.\\`', name, '\\` TO default.\\`', name, '\\`')), ', ') FROM system.tables WHERE database = '"
@@ -209,7 +260,7 @@ rebuildRestoreShell ClickHouse svc stage =
     <> "ch \"DROP DATABASE \\`"
     <> stage
     <> "\\`\"; ch \"SELECT name, total_rows FROM system.tables WHERE database = 'default' ORDER BY name\""
-rebuildRestoreShell Redis svc stage =
+rebuildRestoreShell _ Redis svc stage =
   "set -e; rc() { redis-cli -h "
     <> svc
     <> " -a \"$REDIS_PASSWORD\" --no-auth-warning \"$@\"; }; "
@@ -233,25 +284,25 @@ rebuildRestoreShell Redis svc stage =
 -- administrator with a reviewed shell (scratch names and the declared access
 -- on them); the download init container is the verified one every restore uses.
 renderAppDatabaseRestoreJob :: RestoreJobInputs -> Text -> ByteString
-renderAppDatabaseRestoreJob i shell =
-  renderJobWith
-    (i ^. #engine == ClickHouse)
-    ( object
-        [ "name" .= ("restore" :: Text)
-        , "image" .= (i ^. #clientImage)
-        , "command" .= toJSON ["/bin/sh" :: Text, "-c"]
-        , "args" .= toJSON [shell]
-        , "env" .= toJSON (restoreEnv (i ^. #engine) (i ^. #secretName))
-        , "volumeMounts"
-            .= toJSON
-              ( dumpMount
-                  : [ object ["name" .= ("source-data" :: Text), "mountPath" .= ("/source-data" :: Text)]
-                    | i ^. #engine == ClickHouse
-                    ]
-              )
-        ]
-    )
-    i
+renderAppDatabaseRestoreJob i shell = renderJobWith (i ^. #engine == ClickHouse) (appDatabaseRestoreContainer i shell) i
+
+-- | The container that runs an app database's reviewed restore shell.
+appDatabaseRestoreContainer :: RestoreJobInputs -> Text -> Value
+appDatabaseRestoreContainer i shell =
+  object
+    [ "name" .= ("restore" :: Text)
+    , "image" .= (i ^. #clientImage)
+    , "command" .= toJSON ["/bin/sh" :: Text, "-c"]
+    , "args" .= toJSON [shell]
+    , "env" .= toJSON (restoreEnv (i ^. #engine) (i ^. #secretName))
+    , "volumeMounts"
+        .= toJSON
+          ( dumpMount
+              : [ object ["name" .= ("source-data" :: Text), "mountPath" .= ("/source-data" :: Text)]
+                | i ^. #engine == ClickHouse
+                ]
+          )
+    ]
 
 -- | The data PVC is mounted, on the database's node, when the engine needs it.
 renderJobWith :: Bool -> Value -> RestoreJobInputs -> ByteString
@@ -553,7 +604,11 @@ downloadContainer i =
     ]
 
 restoreContainer :: RestoreJobInputs -> Value
-restoreContainer i =
+restoreContainer = restoreContainerFrom ClickHouseZip
+
+-- | 'restoreContainer' loading a ClickHouse chain point (EP-291).
+restoreContainerFrom :: ClickHouseSource -> RestoreJobInputs -> Value
+restoreContainerFrom from i =
   object
     [ "name" .= ("restore" :: Text)
     , "image" .= (i ^. #clientImage)
@@ -566,7 +621,7 @@ restoreContainer i =
                   (i ^. #serviceHost)
                   (i ^. #liveTarget)
               )
-              (verifiedRestoreShell (i ^. #engine) (i ^. #serviceHost))
+              (verifiedRestoreShell from (i ^. #engine) (i ^. #serviceHost))
               (i ^. #verifiedSource)
           ]
     , "env"
@@ -666,8 +721,8 @@ downloadShell backend eng = \case
 
 -- | Create a scratch database once. A failed or uncertain restore leaves its
 -- name occupied for explicit recovery; retries cannot drop its contents.
-verifiedRestoreShell :: Engine -> Text -> VerifiedRestoreSource -> Text
-verifiedRestoreShell Postgres svc _ =
+verifiedRestoreShell :: ClickHouseSource -> Engine -> Text -> VerifiedRestoreSource -> Text
+verifiedRestoreShell _ Postgres svc _ =
   "set -e; createdb -h "
     <> svc
     <> " -U \"$POSTGRES_USER\" \"$SCRATCH_DATABASE\"; "
@@ -677,19 +732,20 @@ verifiedRestoreShell Postgres svc _ =
     <> "psql -v ON_ERROR_STOP=1 -h "
     <> svc
     <> " -U \"$POSTGRES_USER\" -d \"$SCRATCH_DATABASE\" -c '\\dt'"
-verifiedRestoreShell ClickHouse svc source =
-  "set -e; ARCHIVE=\"/source-data/backups/nagare-restore-"
-    <> source ^. #scratchDatabase
-    <> ".zip\"; "
-    <> "test ! -e \"$ARCHIVE\"; cp /dump/backup.zip \"$ARCHIVE\"; "
+verifiedRestoreShell from ClickHouse svc source =
+  "set -e; ARCHIVE=\"/source-data/backups/"
+    <> archive
+    <> "\"; "
+    <> "test ! -e \"$ARCHIVE\"; "
+    <> clickHousePlace from
     <> "clickhouse-client -h "
     <> svc
     <> " --user \"$CLICKHOUSE_USER\" --password \"$CLICKHOUSE_PASSWORD\" "
     <> "--query \"RESTORE DATABASE default AS \\`"
     <> source ^. #scratchDatabase
-    <> "\\` FROM File('nagare-restore-"
-    <> source ^. #scratchDatabase
-    <> ".zip')\"; "
+    <> "\\` FROM "
+    <> clickHouseFrom from archive
+    <> "\"; "
     <> "attempt=1; while :; do "
     <> "if result=$(clickhouse-client -h "
     <> svc
@@ -698,9 +754,12 @@ verifiedRestoreShell ClickHouse svc source =
     <> "--query \"SELECT count() FROM system.databases WHERE name = '"
     <> source ^. #scratchDatabase
     <> "'\") && test \"$result\" = 1; then "
-    <> "rm -- \"$ARCHIVE\"; break; fi; "
+    <> clickHouseRemove from
+    <> "; break; fi; "
     <> "test \"$attempt\" -lt 6 || exit 1; attempt=$((attempt + 1)); sleep 2; done"
-verifiedRestoreShell _ _ _ = "exit 1"
+  where
+    archive = clickHouseArchive from ("nagare-restore-" <> source ^. #scratchDatabase)
+verifiedRestoreShell _ _ _ _ = "exit 1"
 
 -- | Legacy read-only Job preview. Reviewed execution uses accepted inventory
 -- scopes and separate Redis scratch resources instead of these Redis branches.

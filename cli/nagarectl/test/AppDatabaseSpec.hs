@@ -57,7 +57,7 @@ import Nagare.Dsl.Types qualified as Dsl
 import Nagare.Dsl.Worker (webWorker)
 import Nagare.Inventory.AppDatabase
 import Nagare.Inventory.AppDatabaseBackup (AppDatabaseBackupRequest (..), compileAppDatabaseOnDemandBackupScope, onDemandBackupJobName, validOnDemandBackupId)
-import Nagare.Inventory.AppDatabaseRestore (AppDatabaseRestoreRequest (..), EscrowedRun (EscrowedRun), RestoreRun (..), RestoreTarget (..), appDatabaseRebuiltShell, compileAppDatabaseRestoreScope)
+import Nagare.Inventory.AppDatabaseRestore (AppDatabaseRestoreRequest (..), ClickHouseSource (ClickHouseZip), EscrowedRun (EscrowedRun), RestoreRun (..), RestoreTarget (..), appDatabaseRebuiltShell, compileAppDatabaseRestoreScope)
 import Nagare.Inventory.Application (DatabaseBinding, acceptedAppDatabaseBindings, acceptedAppDatabaseReaderBindings, acceptedDatabaseBindings, compileStandaloneWorkerWithDependencies)
 import Nagare.Inventory.Backup (ScheduledBackupReceipt (ScheduledBackupReceipt))
 import Nagare.Inventory.BackupFreshness (RecoveryPointObjective (HourlyRecoveryPoint))
@@ -296,7 +296,7 @@ appDatabaseTests =
         , testCase "a restore loads one app database into scratch names as the administrator (M5)" $ do
             (appScope, serverScope, native, receiptScope, _, _) <- ingested
             let request scope =
-                  AppDatabaseRestoreRequest "alpha-pg" "personal" "r1" scope serverScope (IngestedRun receiptScope) (known (mkPhysicalIdentity "sts")) (known (mkPhysicalIdentity "pvc")) (GcsBackend "project" "bucket") (SourceLocation "test" "restore") ScratchTarget (ScopeRevision (known (mkScopeGeneration 2)) (contentDigest "server"))
+                  AppDatabaseRestoreRequest "alpha-pg" "personal" "r1" scope serverScope (IngestedRun receiptScope) (known (mkPhysicalIdentity "sts")) (known (mkPhysicalIdentity "pvc")) (GcsBackend "project" "bucket") (SourceLocation "test" "restore") ScratchTarget (ScopeRevision (known (mkScopeGeneration 2)) (contentDigest "server")) []
             (restoreScope, restoreNative) <- either (assertFailure . show) pure (compileAppDatabaseRestoreScope (request appScope) native)
             [bytes] <- pure (map snd (Map.elems restoreNative))
             let text = TE.decodeUtf8 bytes
@@ -346,7 +346,7 @@ appDatabaseTests =
         , testCase "a scratch restore extends no reader to the scratch databases (IR-33 AC-8)" $ do
             let reader = AppDatabaseReader (known (Dsl.mkReaderName "dash")) (ReaderRelation (logical "alpha") Nothing (known (mkRelationName "v1")) :| []) (defaultReaderLimits Postgres) [known (Dsl.mkServiceName "gamma")] False []
             (appScope, serverScope, native, receiptScope, _, _) <- ingestedWith (alpha Postgres & #access . #readers .~ [reader])
-            let request = AppDatabaseRestoreRequest "alpha-pg" "personal" "r1" appScope serverScope (IngestedRun receiptScope) (known (mkPhysicalIdentity "sts")) (known (mkPhysicalIdentity "pvc")) (GcsBackend "project" "bucket") (SourceLocation "test" "restore") ScratchTarget (ScopeRevision (known (mkScopeGeneration 2)) (contentDigest "server"))
+            let request = AppDatabaseRestoreRequest "alpha-pg" "personal" "r1" appScope serverScope (IngestedRun receiptScope) (known (mkPhysicalIdentity "sts")) (known (mkPhysicalIdentity "pvc")) (GcsBackend "project" "bucket") (SourceLocation "test" "restore") ScratchTarget (ScopeRevision (known (mkScopeGeneration 2)) (contentDigest "server")) []
             (_, restoreNative) <- either (assertFailure . show) pure (compileAppDatabaseRestoreScope request native)
             [bytes] <- pure (map snd (Map.elems restoreNative))
             let text = TE.decodeUtf8 bytes
@@ -354,7 +354,7 @@ appDatabaseTests =
             -- the reader cannot connect to it whatever ACLs the dump restores inside.
             assertBool "revokes PUBLIC on the scratch database" ("REVOKE ALL ON DATABASE \\\"alpha_restore_r1\\\" FROM PUBLIC" `T.isInfixOf` text)
             assertBool "grants nothing to the reader" (not ("reader" `T.isInfixOf` text))
-            assertBool "the ClickHouse scratch restore grants nothing to a reader" (not ("reader" `T.isInfixOf` renderScratchRestore ClickHouse noDatabasePrivileges [("alpha", "alpha_restore_r1")] "a.zip" "alpha_ch_migration" "alpha_ch_runtime"))
+            assertBool "the ClickHouse scratch restore grants nothing to a reader" (not ("reader" `T.isInfixOf` renderScratchRestore ClickHouse noDatabasePrivileges [("alpha", "alpha_restore_r1")] "File('a.zip')" "alpha_ch_migration" "alpha_ch_runtime"))
         , testCase "a run signed under an earlier converged schedule revision ingests and restores its own databases (EP-207)" $ do
             let cronOf native' = head [bytes | (m, bytes) <- Map.elems native', Kubernetes _ "batch" k _ _ <- [m ^. #address], nameText k == "cronjob"]
                 changes =
@@ -394,7 +394,7 @@ appDatabaseTests =
               jobMetadata (compileScheduledIngestScopeWithHistory [cronOf oldNative] request newScope native) @?= [digestOf oldNative]
               (receiptScope, _) <- either (assertFailure . show) pure (compileScheduledIngestScopeWithHistory [cronOf oldNative] request newScope native)
               Map.lookup "scheduled.backup.databases" (scopeOverrides receiptScope) @?= Just "alpha"
-              let restoreRequest = AppDatabaseRestoreRequest (if engine' == Postgres then "alpha-pg" else "alpha-ch") "personal" "r1" newScope (fst newServer) (IngestedRun receiptScope) (known (mkPhysicalIdentity "sts")) (known (mkPhysicalIdentity "pvc")) (GcsBackend "project" "bucket") (SourceLocation "test" "restore") ScratchTarget (ScopeRevision (known (mkScopeGeneration 2)) (contentDigest "server"))
+              let restoreRequest = AppDatabaseRestoreRequest (if engine' == Postgres then "alpha-pg" else "alpha-ch") "personal" "r1" newScope (fst newServer) (IngestedRun receiptScope) (known (mkPhysicalIdentity "sts")) (known (mkPhysicalIdentity "pvc")) (GcsBackend "project" "bucket") (SourceLocation "test" "restore") ScratchTarget (ScopeRevision (known (mkScopeGeneration 2)) (contentDigest "server")) []
               (restoreScope, _) <- either (assertFailure . show) pure (compileAppDatabaseRestoreScope restoreRequest native)
               -- Only the databases the run holds are restored.
               Map.lookup "restore.target.databases" (scopeOverrides restoreScope) @?= Just "alpha_restore_r1"
@@ -419,7 +419,7 @@ appDatabaseTests =
             convergedReviews events @?= [contentDigest "review-a", contentDigest "review-e"]
         , testCase "a rebuilt-server restore loads into the declared, still-empty databases (M6)" $ do
             (appScope, serverScope, native, receiptScope, _, _) <- ingested
-            let request = AppDatabaseRestoreRequest "alpha-pg" "personal" "r1" appScope serverScope (IngestedRun receiptScope) (known (mkPhysicalIdentity "sts2")) (known (mkPhysicalIdentity "pvc2")) (GcsBackend "project" "bucket") (SourceLocation "test" "restore") RebuiltTarget (ScopeRevision (known (mkScopeGeneration 2)) (contentDigest "server"))
+            let request = AppDatabaseRestoreRequest "alpha-pg" "personal" "r1" appScope serverScope (IngestedRun receiptScope) (known (mkPhysicalIdentity "sts2")) (known (mkPhysicalIdentity "pvc2")) (GcsBackend "project" "bucket") (SourceLocation "test" "restore") RebuiltTarget (ScopeRevision (known (mkScopeGeneration 2)) (contentDigest "server")) []
             (restoreScope, restoreNative) <- either (assertFailure . show) pure (compileAppDatabaseRestoreScope request native)
             [bytes] <- pure (map snd (Map.elems restoreNative))
             let text = TE.decodeUtf8 bytes
@@ -446,14 +446,14 @@ appDatabaseTests =
                 lineage' = RebuildLineage pvcId newVolume (RebuildProof (Just oldVolume) Fresh) (contentDigest "review")
                 escrowed = EscrowedRun "job-1" ["alpha"] lineage' oldVolume checked
                 request run' target' volume =
-                  AppDatabaseRestoreRequest "alpha-pg" "personal" "r1" appScope serverScope run' (known (mkPhysicalIdentity "sts2")) volume (GcsBackend "project" "bucket") (SourceLocation "test" "r1") target' (ScopeRevision (known (mkScopeGeneration 2)) (contentDigest "server"))
+                  AppDatabaseRestoreRequest "alpha-pg" "personal" "r1" appScope serverScope run' (known (mkPhysicalIdentity "sts2")) volume (GcsBackend "project" "bucket") (SourceLocation "test" "r1") target' (ScopeRevision (known (mkScopeGeneration 2)) (contentDigest "server")) []
                 compile run' target' volume = compileAppDatabaseRestoreScope (request run' target' volume) native
             (restoreScope, restoreNative) <- either (assertFailure . show) pure (compile (FromEscrow escrowed) RebuiltTarget newVolume)
             [bytes] <- pure (map snd (Map.elems restoreNative))
             assertBool "refuses a database that already holds relations" ("refusing to restore over data" `T.isInfixOf` TE.decodeUtf8 bytes)
             assertBool
               "a ClickHouse restore left its backups folder to root, which fails every later backup"
-              ("chown clickhouse:clickhouse /source-data/backups" `T.isInfixOf` appDatabaseRebuiltShell ClickHouse "smoke-ch" ["alpha"] "r1")
+              ("chown clickhouse:clickhouse /source-data/backups" `T.isInfixOf` appDatabaseRebuiltShell ClickHouseZip ClickHouse "smoke-ch" ["alpha"] "r1")
             Map.lookup "restore.rebuild.predecessor" (scopeOverrides restoreScope) @?= Just "pvc1"
             Map.lookup "restore.backup.object" (scopeOverrides restoreScope) @?= Just object'
             assertBool "an escrowed run restored beside a live server" (isLeft (compile (FromEscrow escrowed) ScratchTarget newVolume))
@@ -502,7 +502,7 @@ appDatabaseTests =
             fmap scheduledPolicyRevision (expectationOf retiredBytes) @?= fmap scheduledPolicyRevision (expectationOf (snd (native Map.! (cron ^. #identity))))
             let retiredNative = Map.union suspended native
             (receiptScope, _) <- either (assertFailure . show) pure (compileScheduledIngestScope (ingestRequest serverScope native retired) retired retiredNative)
-            let request = AppDatabaseRestoreRequest "alpha-pg" "personal" "r1" retired serverScope (IngestedRun receiptScope) (known (mkPhysicalIdentity "sts")) (known (mkPhysicalIdentity "pvc")) (GcsBackend "project" "bucket") (SourceLocation "test" "restore") ScratchTarget (ScopeRevision (known (mkScopeGeneration 2)) (contentDigest "server"))
+            let request = AppDatabaseRestoreRequest "alpha-pg" "personal" "r1" retired serverScope (IngestedRun receiptScope) (known (mkPhysicalIdentity "sts")) (known (mkPhysicalIdentity "pvc")) (GcsBackend "project" "bucket") (SourceLocation "test" "restore") ScratchTarget (ScopeRevision (known (mkScopeGeneration 2)) (contentDigest "server")) []
             either (assertFailure . show) (const (pure ())) (compileAppDatabaseRestoreScope request retiredNative)
             (again, _) <- either (assertFailure . show) pure (retireAppDatabaseScope (snapshotWith [pgServer] [retired]) retiredNative retired)
             again @?= retired

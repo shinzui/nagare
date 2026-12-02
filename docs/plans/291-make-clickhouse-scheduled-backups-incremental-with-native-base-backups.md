@@ -71,8 +71,21 @@ This is the fourth child of MasterPlan 40
   8 KB and 13 KB, the volume holding only `head.json` and the full's `.backup`; each
   increment restored from the uploaded archives with the full named by `base_backup` gave the
   row count recorded before it (2,030,000 and 2,060,000).
-- [ ] M3: scratch and rebuilt restores of a server and of an app database accept a chain point.
-  Evidence: restore render and refusal tests.
+- [x] M3 (2026-12-02): scratch and rebuilt restores of a server and of an app database accept a
+  chain point. The Job downloads the pinned links, the loader extracts them beside the server
+  under `backups/nagare-restore-<scratch>/` (`nagare-rebuild-<id>/` for a rebuilt app
+  database), restores the point with the full named by `base_backup` and removes the
+  directory; a ClickHouse restore needs no scratch volume. The app-database commands resolve
+  the full from accepted ingestions, or with the escrowed key for `restore-rebuilt`, and refuse
+  a pruned run or base. Evidence: `Nagare.Test.Backup.ClickHouseChainRestore` (a server point
+  pins both links and loads on the full; a chain of one loads the full alone; a point without
+  its full, a full of another incarnation and a point named as the full's base are refused; the
+  rebuilt server form refuses a server holding data; an app database's point restores into
+  scratch and rebuilt names on its full and is refused without it). Native run of the
+  rendered server Jobs against `clickhouse-server:26.8` and MinIO, on the M2 archives: the
+  scratch restore and the rebuild of an empty second server each gave the 2,060,000 rows
+  recorded before the point and left no extracted directory; the app-database statement
+  restoring two databases from an increment on its full gave both databases' counts.
 - [ ] M4: ClickHouse schedules are given the chain producer; the ClickHouse drill and the
   app-database smoke pass on a local context; documents updated. Evidence: their summaries.
 

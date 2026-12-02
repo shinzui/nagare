@@ -9,6 +9,7 @@ import Nagare.Test.Backup.BatchIngest (batchIngestTests)
 import Nagare.Test.Backup.Chain (backupChainTests)
 import Nagare.Test.Backup.ChainRestore (chainRestoreTests)
 import Nagare.Test.Backup.ClickHouseChain (clickHouseChainTests)
+import Nagare.Test.Backup.ClickHouseChainRestore (clickHouseChainRestoreTests)
 import Nagare.Test.Backup.Escrow (signingKeyEscrowTests)
 import Nagare.Test.Backup.Objective (backupObjectiveTests)
 import Nagare.Test.Backup.Paths (backupPathTests)
@@ -27,6 +28,6 @@ import Test.Tasty (TestTree, testGroup)
 backupRestoreTests :: [TestTree]
 backupRestoreTests =
   [ testGroup "pure path / extension / schedule" backupPathTests
-  , testGroup "Job / CronJob renderers" (backupRendererTests <> scheduledReceiptTests <> signingKeyEscrowTests <> backupObjectiveTests <> backupUploadTests <> volumeScheduleTests <> volumeIngestTests <> backupPruneTests <> backupRetentionTests <> pruneWorldTests <> batchIngestTests <> backupChainTests <> postgresChainTests <> clickHouseChainTests <> chainRestoreTests)
+  , testGroup "Job / CronJob renderers" (backupRendererTests <> scheduledReceiptTests <> signingKeyEscrowTests <> backupObjectiveTests <> backupUploadTests <> volumeScheduleTests <> volumeIngestTests <> backupPruneTests <> backupRetentionTests <> pruneWorldTests <> batchIngestTests <> backupChainTests <> postgresChainTests <> clickHouseChainTests <> clickHouseChainRestoreTests <> chainRestoreTests)
   , testGroup "restore" restoreDownloadTests
   ]
