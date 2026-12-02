@@ -11,6 +11,12 @@ provenance:
     model: "claude-fable-5-2"
     harness: "claude-code"
     at: 2026-12-02T08:10:09Z
+  revisions:
+    - model: "claude-opus-5-5"
+      harness: "claude-code"
+      at: 2026-12-02T12:17:27Z
+      mode: "implement"
+      note: "M1-M3 done; M4 selection and documents done, local drill blocked by the k3d foundation refusal"
 ---
 
 # Make ClickHouse scheduled backups incremental with native base backups

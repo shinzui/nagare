@@ -16,6 +16,11 @@ provenance:
       at: 2026-12-02T09:06:40Z
       mode: "implement"
       note: "EP-1 In Progress; registry and progress updated"
+    - model: "claude-opus-5-5"
+      harness: "claude-code"
+      at: 2026-12-02T12:17:27Z
+      mode: "implement"
+      note: "EP-2 and EP-4 in progress, both blocked only on the local k3d runs"
 ---
 
 # Make scheduled database backups incremental
@@ -265,10 +270,11 @@ EP-3 and EP-4 add producers, and any disagreement is fixed in EP-1's modules.
 ## Progress
 
 EP-1 is Complete (2026-12-02): version 6 receipts, chain ingestion, grading and retention,
-ADR 43, and a clean mutation sweep. EP-2 is In Progress (M1 to M3): its prototype passed (an
-increment is 2.4% of the full and the combined copy starts with no WAL archive), PostgreSQL 17+
-servers render WAL summaries and the replication rule, and the chain producer renders and is
-tested but no database selects it; restore (M4) is next. EP-4 may start.
+ADR 43, and a clean mutation sweep. EP-2 and EP-4 are In Progress (2026-12-02): both producers
+are selected (PostgreSQL 17+ and ClickHouse), every restore form accepts a chain point, each
+confirmed against a real server, and the documents and ADR 43 amendments are written. Both
+wait only on their local-context drills, which the k3d inventory refuses ("platform foundation
+scope is absent from accepted inventory history"). EP-3 waits on EP-2.
 
 Cross-plan gate, owned by EP-5: the VM-loss drill from chain points inside four hours, and one
 day of `kotei-pg` on the Labs intranet with at least ten times less backup storage written and

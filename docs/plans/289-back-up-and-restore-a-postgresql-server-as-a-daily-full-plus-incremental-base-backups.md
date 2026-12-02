@@ -11,6 +11,12 @@ provenance:
     model: "claude-fable-5-2"
     harness: "claude-code"
     at: 2026-12-02T08:10:09Z
+  revisions:
+    - model: "claude-opus-5-5"
+      harness: "claude-code"
+      at: 2026-12-02T12:17:27Z
+      mode: "implement"
+      note: "M1-M5 and M6 code and documents done; k3d inventory run blocked by the foundation refusal"
 ---
 
 # Back up and restore a PostgreSQL server as a daily full plus incremental base backups
