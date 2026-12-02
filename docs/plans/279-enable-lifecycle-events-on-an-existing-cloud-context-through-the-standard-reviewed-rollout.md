@@ -79,7 +79,7 @@ Four defects stand between today and that outcome. Each one is a deliverable bel
   GCS that refuses any `userProject`, and a billed request is refused there ("the lifecycle worker
   lists the inventory and writes its feed with no billing project" in
   `InventoryServiceStoreSpec.hs`).
-- [ ] M3 (AC-3, offline): the worker opens the inventory through its own read-only transport,
+- [x] M3 (AC-3, offline): the worker opens the inventory through its own read-only transport,
   which lists and batch-reads. Its probes answer from process start, and readiness waits for
   activation. Activation plus the first receipt cycle read the journal once and each converged
   review and schedule revision at most once, on a fixture with at least 12,478 journal entries
@@ -94,9 +94,15 @@ Four defects stand between today and that outcome. Each one is a deliverable bel
   activation plus one receipt cycle batch-read the journal once and each review once, with no
   inventory write; without the cache the journal is read twice. After a restart the feed head's
   checkpoint and generation are unchanged, nothing is resolved, and a later deployment is
-  published once ("start-up over a long history" in the API server's `Worker.hs` test). Open: the
-  fixture has no backup schedule, so the per-schedule scope reads and the old-versus-new
-  equivalence test still need accepted database scopes with CronJob revisions.
+  published once ("start-up over a long history" in the API server's `Worker.hs` test).
+  2026-12-02 (`089f3a7d`): `cli/nagarectl/test/EventsScheduleHistorySpec.hs` deploys three
+  standalone PostgreSQL scopes through review, the journal and the production Kubernetes adapter,
+  at three converged revisions that each change every CronJob and one refused review. Each
+  schedule's revisions are identical through the shared review set and through its own reads,
+  oldest first, without the unconverged one. Resolving the three schedules batch-reads the journal
+  once and each review and scope revision at most once; rereading reviews per schedule reads the
+  journal four times and fails. The shared review set (`convergedDesiredRevisions`) had already
+  replaced the plan's `convergedReviewSet`, so no new interface was added.
 - [ ] Release: a Nagare release that carries M1 to M3 is published through the `nagare-release`
   skill and the intranet runs it.
   v0.28.0 carries what shipped, and the intranet runs it (that release's `intranet.json`: inventory
