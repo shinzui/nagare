@@ -1324,5 +1324,11 @@
     "suite": "nagarectl",
     "pattern": "/a full, then increments on that full/",
     "expect": "test-fails"
+  },
+  {
+    "record": "EP291-restore-drops-base",
+    "suite": "nagarectl",
+    "pattern": "/restores the point on the full/",
+    "expect": "test-fails"
   }
 ]

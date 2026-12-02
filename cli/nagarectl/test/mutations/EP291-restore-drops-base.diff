@@ -1,0 +1,13 @@
+diff --git a/cli/nagarectl/src/Nagare/Database/Restore.hs b/cli/nagarectl/src/Nagare/Database/Restore.hs
+index 6833843f..3b724657 100644
+--- a/cli/nagarectl/src/Nagare/Database/Restore.hs
++++ b/cli/nagarectl/src/Nagare/Database/Restore.hs
+@@ -100,7 +100,7 @@ clickHouseFrom :: ClickHouseSource -> Text -> Text
+ clickHouseFrom ClickHouseZip archive = "File('" <> archive <> "')"
+ clickHouseFrom (ClickHouseChain full point) archive
+   | full == point = "File('" <> archive <> "/" <> full <> "/')"
+-  | otherwise = "File('" <> archive <> "/" <> point <> "/') SETTINGS base_backup = File('" <> archive <> "/" <> full <> "/')"
++  | otherwise = "File('" <> archive <> "/" <> point <> "/')"
+ 
+ -- | Remove what 'clickHousePlace' placed.
+ clickHouseRemove :: ClickHouseSource -> Text
