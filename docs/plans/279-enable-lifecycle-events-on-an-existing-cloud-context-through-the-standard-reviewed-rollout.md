@@ -10,6 +10,12 @@ provenance:
     model: "claude-opus-5-5"
     harness: "claude-code"
     at: 2026-11-23T05:25:32Z
+  revisions:
+    - model: "claude-opus-5-5"
+      harness: "claude-code"
+      at: 2026-12-02T02:05:48Z
+      mode: "implement"
+      note: "M2 offline done; M3 activation cache and 12,478-entry start-up test"
 ---
 
 # Enable lifecycle events on an existing cloud context through the standard reviewed rollout
@@ -60,13 +66,19 @@ Four defects stand between today and that outcome. Each one is a deliverable bel
   Shipped in v0.28.0 (`eda5bbe8`): `nagarectl init` renders the declared En tenants, so a
   re-rendered context keeps them ("init renders the declared En tenants, so a re-rendered context
   keeps them" in `cli/nagarectl/test/Nagare/Test/Init.hs`).
-- [ ] M2 (AC-2, offline): the Pulumi worker grants and the worker's runtime use the same feed
+- [x] M2 (AC-2, offline): the Pulumi worker grants and the worker's runtime use the same feed
   prefix for bare and nested inventory roots. The admin API reader gets object reads on the
   feed's head, segments and indexes only. The worker's GCS requests carry no billing project.
-  Partly shipped in v0.28.0 (`eda5bbe8`): a bare `inventory` root maps to `lifecycle/v1` in the
-  worker's grants (`infra/pulumi/test/lifecycleWorkerResources.test.ts`). Open: the admin API
-  reader's feed binding, which `NagareLifecycleWorker` does not declare yet, and a test that the
-  worker's requests carry no billing project.
+  Done 2026-12-02 (`21a4150d`). The bare root maps to `lifecycle/v1` in both tables
+  (`lifecycleWorkerResources.test.ts`, and "the feed sits beside a bare or nested inventory root"
+  in `EventsStoreSpec.hs`). `nagare-lifecycle-worker-api-feed` grants the reader
+  `storage.objectViewer` on `head.json`, `segments/`, `index/` and `ids/` only; its exact condition
+  is tested for both roots, and catalog parity holds (`npm test` exits 0). The new catalog section
+  is admitted only with both features ("the admin API's feed read is admitted only with both" in
+  `InventoryCloudSpec.hs`). The worker lists, batch-reads and writes its feed against a loopback
+  GCS that refuses any `userProject`, and a billed request is refused there ("the lifecycle worker
+  lists the inventory and writes its feed with no billing project" in
+  `InventoryServiceStoreSpec.hs`).
 - [ ] M3 (AC-3, offline): the worker opens the inventory through its own read-only transport,
   which lists and batch-reads. Its probes answer from process start, and readiness waits for
   activation. Activation plus the first receipt cycle read the journal once and each converged
@@ -77,6 +89,14 @@ Four defects stand between today and that outcome. Each one is a deliverable bel
   converged review once and keeps only its desired revisions (`eda5bbe8`, `1df506bc`); backup
   archives stream to scratch instead of memory (`0e75a36a`). Open: the request-count proof on a
   fixture of at least 12,478 journal entries.
+  2026-12-02 (`9944e825`): activation resolves schedules into the worker's cache, and not at all
+  when collection is active. On 12,478 journal entries over 50 stored converged reviews,
+  activation plus one receipt cycle batch-read the journal once and each review once, with no
+  inventory write; without the cache the journal is read twice. After a restart the feed head's
+  checkpoint and generation are unchanged, nothing is resolved, and a later deployment is
+  published once ("start-up over a long history" in the API server's `Worker.hs` test). Open: the
+  fixture has no backup schedule, so the per-schedule scope reads and the old-versus-new
+  equivalence test still need accepted database scopes with CronJob revisions.
 - [ ] Release: a Nagare release that carries M1 to M3 is published through the `nagare-release`
   skill and the intranet runs it.
   v0.28.0 carries what shipped, and the intranet runs it (that release's `intranet.json`: inventory
@@ -154,6 +174,13 @@ Four defects stand between today and that outcome. Each one is a deliverable bel
   worker's memory growth is EP-281's.
   Date: 2026-11-29
 
+
+- Decision: the admin API's feed read is its own catalog section, `lifecycleWorkerAdminApiEnabled`,
+  admitted only when the context enables both the admin API and lifecycle events.
+  Rationale: lifecycle events do not require the admin API, so the member exists only with both.
+  The parity test runs a `foundation-managed-admin-api-lifecycle-worker` variant and requires the
+  program to equal the base, reader, worker and new sections together.
+  Date: 2026-12-02
 
 ## Outcomes & Retrospective
 
