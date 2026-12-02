@@ -1,0 +1,13 @@
+diff --git a/cli/nagarectl/src/Nagare/Inventory/ChainRestore.hs b/cli/nagarectl/src/Nagare/Inventory/ChainRestore.hs
+index 887d45c3..cdf1927a 100644
+--- a/cli/nagarectl/src/Nagare/Inventory/ChainRestore.hs
++++ b/cli/nagarectl/src/Nagare/Inventory/ChainRestore.hs
+@@ -43,7 +43,7 @@ chainRestoreLinks backend database sourceScope bases selected = do
+     (Left "the accepted bases are not exactly the selected run's chain")
+   let incarnation s = (field s "scheduled.backup.source.statefulset.uid", field s "scheduled.backup.source.pvc.uid")
+   unless
+-    (all ((== incarnation selected) . incarnation) scopes && isJust (fst (incarnation selected)) && isJust (snd (incarnation selected)))
++    (True || all ((== incarnation selected) . incarnation) scopes && isJust (fst (incarnation selected)) && isJust (snd (incarnation selected)))
+     (Left "the chain's runs were taken from different incarnations of the database")
+   traverse link scopes
+   where

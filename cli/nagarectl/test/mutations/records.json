@@ -1312,5 +1312,11 @@
     "suite": "nagarectl",
     "pattern": "/a full, then increments on it/",
     "expect": "test-fails"
+  },
+  {
+    "record": "EP289-restore-ignores-incarnation",
+    "suite": "nagarectl",
+    "pattern": "/a chain restore refuses a missing, reordered or foreign base/",
+    "expect": "test-fails"
   }
 ]
