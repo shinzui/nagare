@@ -24,7 +24,8 @@
 #   8. server status grades all four app databases' recovery points (beta-ch retired), and a
 #      prune review of alpha-pg has no runs past policy (EP-203);
 #   8a. EP-207: a run of a fresh app database taken before a logical database is added
-#      ingests, restores only the databases it holds, and does not block a prune review;
+#      ingests, restores only the databases it holds, and does not block a prune review; its
+#      second run is a full of its own and tries no increment (EP-291);
 #   8b. BUG-7: a reviewed restart of smoke-ch keeps the migration users' FILE grant
 #      write-only and the re-plan empty;
 #   9. app-database smoke: PASS.
@@ -791,6 +792,7 @@ main =
         , namespace = ok (mkNamespace "personal")
         , logicalDatabases = ok (mapM mkLogicalDatabaseName ($2))
         , access = noAppDatabaseAccess
+        , ownership = NagareManaged
         }
     ]
 EOF
@@ -824,6 +826,10 @@ apply "$REVIEWS/zeta-restore"
 expect "EP-207: the restored pre-change run" "$(ch_admin "SELECT groupArray(v)[1] FROM ${Z}_restore_$RUN.t")" "before"
 expect "EP-207: no scratch for a database the run does not hold" "$(ch_admin "SELECT count() FROM system.databases WHERE name = '${Z}_extra_restore_$RUN'")" "0"
 after_run="$(scheduled_run "$ZETA" after)"
+# EP-291: an app database backs up as its migration user, whose FILE grant is write-only, so its
+# second run is a full of its own (it heads the chain) and it never tries an increment.
+expect "EP-291: $ZETA's second run tries no increment" "$(kubectl -n "$NS" logs "job/nagare-appdb-$ZETA-after" --all-containers | grep -c 'incremental backup refused\|does not verify' || true)" "0"
+expect "EP-291: $ZETA's second run is a full" "$(kubectl -n "$NS" exec smoke-ch-0 -- cat "/var/lib/clickhouse/backups/chain/nagare-appdb-$ZETA/head.json" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["run"])')" "$after_run"
 n db app-database backup-receipts "$ZETA" -n "$NS" --backup-id "$after_run" --save-plan "$REVIEWS/zeta-ingest-after" >/dev/null 2>&1 || fail "ingest the run after the change"
 apply "$REVIEWS/zeta-ingest-after"
 ingest_scheduled "$ZETA"

@@ -3,8 +3,10 @@
 # context already bootstrapped on the candidate (for example the root a release rehearsal
 # leaves). Create it through a reviewed scope without --version, query it authenticated over
 # both protocols through its Service, keep rows across a reviewed restart, and restore a manual
-# and a scheduled backup into isolated scratch databases. Every step stops at its first
-# unexpected result. The record is evidence/clickhouse-drill.json under the root; it names
+# and a scheduled backup into isolated scratch databases. EP-291: the scheduled run is the full
+# of a chain; two more runs are increments on it, ingested, and the second restores into scratch
+# with the rows recorded before it, its object a small fraction of the full's; deleting the
+# full's object makes `server status` name it. Every step stops at its first unexpected result. The record is evidence/clickhouse-drill.json under the root; it names
 # revisions, the image digest and observed rows, never a secret.
 set -euo pipefail
 
@@ -71,7 +73,7 @@ K() { kubectl --context "$KUBE" -n "$NS" "$@"; }
 ! K get statefulset "$DB" >/dev/null 2>&1 || { echo "$NS/$DB already exists; set NAGARE_DRILL_DATABASE to a fresh name" >&2; exit 1; }
 
 # --- 1. a fresh database on the default version, through a reviewed scope ---
-saved create db create clickhouse "$DB" -n "$NS" --size 1Gi --memory 2Gi \
+saved create db create clickhouse "$DB" -n "$NS" --size 2Gi --memory 2Gi \
   --recovery-backup "$DB-backup" --recovery-key-version v1
 K rollout status statefulset "$DB" --timeout=600s >/dev/null
 expect "declared image" "$(K get statefulset "$DB" -o jsonpath='{.spec.template.spec.containers[0].image}')" "clickhouse/clickhouse-server:26.8"
@@ -119,19 +121,24 @@ expect "rows after restart" "$(rows default)" "1:before-restart,2:backup-sentine
 # --- 3. a manual backup, a write after it, and an isolated scratch restore ---
 saved backup db backup "$DB" -n "$NS" --backup-id "$MANUAL"
 native "INSERT INTO default.ep199_probe VALUES (3, 'after-backup')"
+# EP-291: enough data that an increment's few megabytes are a small part of the full.
+native "CREATE TABLE default.ep291_bulk (id UInt64, payload String) ENGINE = MergeTree ORDER BY id"
+bulk() { native "INSERT INTO default.ep291_bulk SELECT $1 + number, repeat(toString(cityHash64($1 + number)), 10) FROM numbers($2)"; }
+bulk 0 300000
 AFTER_BACKUP="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 saved restore-manual db restore "$DB" "$MANUAL" -n "$NS" --restore-id manual
 # The scratch database is the one this database's restore scope names (scopes/*.json); a
 # review also carries other accepted scopes, including earlier restores.
-scratch_of() { # review-dir restore-id
-  python3 -I - "$1" "$DB" "$2" <<'PY'
+scratch_of() { restore_field "$1" "$2" restore.target.database; }
+restore_field() { # review-dir restore-id field
+  python3 -I - "$1" "$DB" "$2" "$3" <<'PY'
 import json, pathlib, sys
-review, database, restore_id = sys.argv[1:]
+review, database, restore_id, field = sys.argv[1:]
 found = set()
 def walk(node):
     if isinstance(node, dict):
-        if node.get("restore.database") == database and node.get("restore.id") == restore_id and isinstance(node.get("restore.target.database"), str):
-            found.add(node["restore.target.database"])
+        if node.get("restore.database") == database and node.get("restore.id") == restore_id and isinstance(node.get(field), str):
+            found.add(node[field])
         for value in node.values():
             walk(value)
     elif isinstance(node, list):
@@ -167,6 +174,44 @@ SCHED_SCRATCH="$(scratch_of "$REVIEWS/restore-scheduled" sched)"
 expect "scheduled scratch database" "$SCHED_SCRATCH" "${DB}_restore_sched"
 expect "scheduled scratch rows" "$(rows "\`$SCHED_SCRATCH\`")" "1:before-restart,2:backup-sentinel,3:after-backup"
 expect "source rows at the end" "$(rows default)" "1:before-restart,2:backup-sentinel,3:after-backup"
+
+# --- 4b. EP-291: two increments on the scheduled full, ingested; the second restores ---
+# A run's object and its size, from the local store through the context's own credentials.
+store() { # shell command run with the alias s
+  K run "ep291-mc-$RANDOM" --image="$NAGARE_LOCAL_MC_IMAGE" --restart=Never --rm -i --quiet \
+    --overrides='{"spec":{"containers":[{"name":"mc","image":"'"$NAGARE_LOCAL_MC_IMAGE"'","command":["/bin/sh","-c","mc alias set s http://minio.nagare-system.svc.cluster.local:9000 \"$AK\" \"$SK\" >/dev/null && '"$1"'"],"env":[{"name":"HOME","value":"/tmp"},{"name":"AK","valueFrom":{"secretKeyRef":{"name":"nagare-minio-credentials","key":"AWS_ACCESS_KEY_ID"}}},{"name":"SK","valueFrom":{"secretKeyRef":{"name":"nagare-minio-credentials","key":"AWS_SECRET_ACCESS_KEY"}}}]}]}}'
+}
+object_size() { store "mc stat --json s/nagare-backups/databases/$DB/$1.chchain.tar.gz" | python3 -I -c 'import json,sys; print(next(o["size"] for o in map(json.loads, sys.stdin) if o.get("name") == sys.argv[1]))' "$1.chchain.tar.gz"; }
+run_now() { # job name; prints its UID once it completed
+  K get job "$1" >/dev/null 2>&1 || K create job "$1" --from="cronjob/$SCHEDULE" >/dev/null
+  K wait --for=condition=complete "job/$1" --timeout=900s >/dev/null || { K logs "job/$1" --all-containers --tail=20 >&2 || true; echo "chain run $1 did not complete" >&2; exit 1; }
+  K get job "$1" -o jsonpath='{.metadata.uid}'
+}
+bulk 1000000 10000
+COUNT_1="$(native 'SELECT count() FROM default.ep291_bulk')"
+INC_1="$(run_now "ep291-$RUN-1")"
+bulk 2000000 10000
+COUNT_2="$(native 'SELECT count() FROM default.ep291_bulk')"
+INC_2="$(run_now "ep291-$RUN-2")"
+record "increments" "$INC_1 after $COUNT_1 bulk rows, $INC_2 after $COUNT_2"
+saved ingest-increments db backup-receipts "$DB" -n "$NS" --all
+FULL_SIZE="$(object_size "$JOB_UID")"
+INC_2_SIZE="$(object_size "$INC_2")"
+record "object sizes" "full $FULL_SIZE, first increment $(object_size "$INC_1"), second increment $INC_2_SIZE"
+expect "second increment under 10% of the full" "$([ $((INC_2_SIZE * 10)) -lt "$FULL_SIZE" ] && echo yes || echo no)" "yes"
+saved restore-increment db restore "$DB" "$INC_2" -n "$NS" --restore-id inc
+expect "restore chain" "$(restore_field "$REVIEWS/restore-increment" inc restore.backup.chain)" "$JOB_UID,$INC_2"
+INC_SCRATCH="$(scratch_of "$REVIEWS/restore-increment" inc)"
+expect "increment scratch database" "$INC_SCRATCH" "${DB}_restore_inc"
+expect "increment scratch bulk rows" "$(native "SELECT count() FROM \`$INC_SCRATCH\`.ep291_bulk")" "$COUNT_2"
+expect "increment scratch probe rows" "$(rows "\`$INC_SCRATCH\`")" "1:before-restart,2:backup-sentinel,3:after-backup"
+expect "restore directories left on the volume" "$(K exec "$DB-0" -- sh -c 'ls /var/lib/clickhouse/backups' | grep -c '^nagare-restore-' || true)" "0"
+N server status > "$EV/status-whole.txt" 2>&1 || true
+record "status with the chain whole" "$(grep -m1 "$DB" "$EV/status-whole.txt" || echo "no line for $DB")"
+store "mc rm s/nagare-backups/databases/$DB/$JOB_UID.chchain.tar.gz" >/dev/null
+N server status > "$EV/status-broken.txt" 2>&1 || true
+expect "status names the deleted full" "$(grep -q "$JOB_UID" "$EV/status-broken.txt" && echo yes || echo no)" "yes"
+record "status with the full deleted" "$(grep -m1 "$DB" "$EV/status-broken.txt")"
 
 # --- 5. no memory failure or unexplained restart over the window ---
 expect "pod after the reviewed restart" "$(K get pod "$DB-0" -o jsonpath='{.metadata.uid}')" "$POD_UID"
