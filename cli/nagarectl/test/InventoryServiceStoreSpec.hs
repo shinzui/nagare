@@ -9,6 +9,7 @@ import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (mapConcurrently)
 import Control.Monad (join)
 import Data.Aeson (encode, object, (.=))
+import Data.Aeson qualified as Aeson
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BC
 import Data.ByteString.Lazy qualified as LBS
@@ -24,7 +25,7 @@ import Gogol.Storage qualified as S
 import InventoryTransactionSpec (fixtureBinding)
 import Nagare.Dsl.Prelude hiding ((.=))
 import Nagare.Inventory.Store
-import Nagare.Inventory.Store.Gogol (inventoryManagerSettings)
+import Nagare.Inventory.Store.Gogol (gogolObjectOpsWithEnv, inventoryManagerSettings)
 import Nagare.Inventory.Store.ObjectOps
 import Nagare.Inventory.Store.Service
 import Nagare.Test.World.ObjectStore (fakeObjectState)
@@ -115,6 +116,24 @@ inventoryServiceStoreTests =
           Left (StoreCredentialsUnavailable _) -> pure ()
           Left other -> assertFailure ("expected a credential failure, got " <> show other)
           Right _ -> assertFailure "the reader opened without a token"
+    , testCase "the lifecycle worker lists the inventory and writes its feed with no billing project (EP-279)" $ withService $ \fake config -> do
+        (env, email) <- serviceWriterEnv (credentialsFile config) (managerSettings config) >>= either (assertFailure . show) pure
+        email @?= "nagare-admin-api@fixture-project.iam.gserviceaccount.com"
+        -- The test's manager routes Storage's own host to the loopback server.
+        let writer = (env, email)
+        inventory <- either (assertFailure . T.unpack) pure (workerObjectsAt writer "fixture-project" (storeUrl config))
+        listed <- listObjects inventory (ObjectName "")
+        assertBool ("the worker could not list the inventory: " <> show listed) (either (const False) (ObjectName "head.json" `elem`) listed)
+        -- The journal's batch read, as readJournalPrefix makes it: one listing and its reads.
+        batch <- getObjects inventory (ObjectName "journal")
+        assertBool ("the worker could not batch-read the journal: " <> show (Map.keys <$> batch)) (isRight batch)
+        feed <- either (assertFailure . T.unpack) pure (workerObjectsAt writer "fixture-project" "gs://fixture-bucket/nagare/fixture/lifecycle/v1")
+        putObject feed IfAbsent (ObjectName "head.json") "feed-head" >>= (@?= PutWritten (Generation 1))
+        recorded <- readIORef (calls fake)
+        assertBool "a worker request named a billing project" (not (any (\(_, _, query) -> any ((== "userProject") . fst) query) recorded))
+        -- The fake refuses a billing project, as GCS refuses one the key may not use.
+        billed <- either (assertFailure . T.unpack) pure (gogolObjectOpsWithEnv (fst writer) "fixture-project" (Just "fixture-project") (storeUrl config))
+        listObjects billed (ObjectName "") >>= assertBool "a billed listing succeeded" . isLeft
     , testCase "the caller's deadline cancels a hung read" $ withService $ \fake config -> do
         service <- openServiceStore config >>= either (assertFailure . show) pure
         writeIORef (hung fake) True
@@ -144,7 +163,8 @@ withService action = do
             inventoryManagerSettings
               { HTTP.managerModifyRequest = \request -> do
                   hardened <- HTTP.managerModifyRequest inventoryManagerSettings request
-                  if HTTP.host hardened `elem` ["www.googleapis.com", "oauth2.googleapis.com"] && HTTP.path hardened == "/oauth2/v4/token"
+                  if (HTTP.host hardened `elem` ["www.googleapis.com", "oauth2.googleapis.com"] && HTTP.path hardened == "/oauth2/v4/token")
+                    || HTTP.host hardened == "storage.googleapis.com"
                     then pure hardened {HTTP.host = "127.0.0.1", HTTP.port = port, HTTP.secure = False}
                     else
                       if HTTP.host hardened == "127.0.0.1" && HTTP.port hardened == port
@@ -206,6 +226,8 @@ server fake request respond = do
         | otherwise = send status value
       refuse status = send status (object ["error" .= ("private-provider-diagnostic" :: T.Text)])
       prefix = "/storage/v1/b/fixture-bucket/o/" :: BS.ByteString
+      metadata :: T.Text -> Integer -> BS.ByteString -> Aeson.Value
+      metadata name generation bytes = object ["bucket" .= ("fixture-bucket" :: T.Text), "name" .= name, "generation" .= show generation, "size" .= show (BS.length bytes)]
   modifyIORef' (calls fake) ((Wai.requestMethod request, path, Wai.queryString request) :)
   if path == "/oauth2/v4/token"
     then do
@@ -236,4 +258,24 @@ server fake request respond = do
                 | query "alt" == Just "media" -> refuse status404
                 | otherwise ->
                     send status200 (object ["bucket" .= ("fixture-bucket" :: T.Text), "name" .= name, "generation" .= show generation, "size" .= show (BS.length bytes)])
+          -- The worker's listing and its feed uploads (EP-279).
+          "GET" | path == "/storage/v1/b/fixture-bucket/o" -> do
+            snapshot <- readIORef (objects fake)
+            let wanted = maybe "" TE.decodeUtf8 (query "prefix")
+            send status200 (object ["items" .= [metadata name generation bytes | (name, (generation, bytes)) <- Map.toAscList snapshot, wanted `T.isPrefixOf` name]])
+          "POST"
+            | path == "/upload/storage/v1/b/fixture-bucket/o"
+            , Just name <- TE.decodeUtf8 <$> query "name" -> do
+                body <- LBS.toStrict <$> Wai.strictRequestBody request
+                snapshot <- readIORef (objects fake)
+                let (_, afterType) = BS.breakSubstring "Content-Type: application/octet-stream" body
+                    (_, afterHeaders) = BS.breakSubstring "\r\n\r\n" afterType
+                    bytes = fst (BS.breakSubstring "\r\n--" (BS.drop 4 afterHeaders))
+                    expected = readMaybe . BC.unpack =<< query "ifGenerationMatch"
+                    current = maybe 0 fst (Map.lookup name snapshot)
+                if expected /= Just current
+                  then refuse status412
+                  else do
+                    modifyIORef' (objects fake) (Map.insert name (current + 1, bytes))
+                    send status200 (metadata name (current + 1) bytes)
           _ -> refuse status403

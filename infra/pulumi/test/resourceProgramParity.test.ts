@@ -188,6 +188,7 @@ async function main(): Promise<void> {
     const foundationManagedAdminApi = runVariant("foundation-managed-admin-api");
     const foundationManagedDeployer = runVariant("foundation-managed-delegated-deployer");
     const foundationManagedLifecycleWorker = runVariant("foundation-managed-lifecycle-worker");
+    const foundationManagedAdminApiLifecycleWorker = runVariant("foundation-managed-admin-api-lifecycle-worker");
     const foundationManagedContentDomain = runVariant("foundation-managed-content-domain");
     const foundationManagedAppBucket = runVariant("foundation-managed-app-bucket");
     // ADR 34: a tunnel context keeps only the IAP SSH rule and declares no Cloud DNS.
@@ -245,6 +246,7 @@ async function main(): Promise<void> {
     verifyGuardedVariant("foundation-managed-admin-api", foundationManagedAdminApi);
     verifyGuardedVariant("foundation-managed-delegated-deployer", foundationManagedDeployer);
     verifyGuardedVariant("foundation-managed-lifecycle-worker", foundationManagedLifecycleWorker);
+    verifyGuardedVariant("foundation-managed-admin-api-lifecycle-worker", foundationManagedAdminApiLifecycleWorker);
     verifyGuardedVariant("foundation-managed-content-domain", foundationManagedContentDomain);
     verifyGuardedVariant("foundation-managed-app-bucket", foundationManagedAppBucket);
     verifyGuardedVariant("image", image);
@@ -264,6 +266,7 @@ async function main(): Promise<void> {
         adminApiReaderEnabled: CatalogEntry[];
         delegatedDeployerEnabled: CatalogEntry[];
         lifecycleWorkerEnabled: CatalogEntry[];
+        lifecycleWorkerAdminApiEnabled: CatalogEntry[];
         contentDomainEnabled: CatalogEntry[];
         workloadIdentityEnabled: CatalogEntry[];
         appBucketEnabled: CatalogEntry[];
@@ -331,6 +334,13 @@ async function main(): Promise<void> {
     const lifecycleWorkerFloor = Math.min(...catalog.lifecycleWorkerEnabled.map((entry) => entry.layer));
     assert(lifecycleWorkerFloor > Math.max(...otherLayers, ...catalog.adminApiReaderEnabled.map((entry) => entry.layer), ...deployerEntries.map((entry) => entry.layer)),
         "a lifecycle worker layer is not above every other catalog layer");
+    // EP-279: with the admin API reader too, the worker adds exactly the reader's feed read.
+    const lifecycleApiNames = catalog.foundationManaged.concat(catalog.adminApiReaderEnabled, catalog.lifecycleWorkerEnabled, catalog.lifecycleWorkerAdminApiEnabled).map(({ type, name }) => `${type}::${name}`).sort();
+    const nativeLifecycleApiNames = foundationManagedAdminApiLifecycleWorker.map(({ pulumiType, pulumiName }) => `${pulumiType}::${pulumiName}`).sort();
+    assert(JSON.stringify(lifecycleApiNames) === JSON.stringify(nativeLifecycleApiNames),
+        "reviewed cloud lifecycle worker catalog with the admin API differs from registrations in the actual Pulumi program");
+    assert(Math.min(...catalog.lifecycleWorkerAdminApiEnabled.map((entry) => entry.layer)) >= lifecycleWorkerFloor,
+        "the admin API's feed read is below the lifecycle worker's layers");
     // Disabled, the worker leaves the program as it was: no registration and,
     // enabled or not, no stack output, so an existing stack's preview is unchanged.
     for (const [label, registrations] of Object.entries({ base, foundationManaged, foundationManagedAdminApi, foundationManagedDeployer })) {
@@ -338,6 +348,7 @@ async function main(): Promise<void> {
     }
     const baseOutputs = runOutputs("foundation-managed");
     assert(JSON.stringify(runOutputs("foundation-managed-lifecycle-worker")) === JSON.stringify(baseOutputs), "the lifecycle worker changes the stack outputs");
+    assert(JSON.stringify(runOutputs("foundation-managed-admin-api-lifecycle-worker")) === JSON.stringify(runOutputs("foundation-managed-admin-api")), "the lifecycle worker changes the admin API stack's outputs");
     assert(!baseOutputs.some((output) => output.toLowerCase().includes("lifecycle")), "the program exports a lifecycle worker output");
     // EP-285: the content domain section is a template, instantiated once per listed domain by
     // nagarectl with the domain's slug for {domain}: exactly what one nagare:contentDomains entry adds.
@@ -354,7 +365,7 @@ async function main(): Promise<void> {
     assert(JSON.stringify(contentNames) === JSON.stringify(nativeContentNames),
         "reviewed cloud content domain catalog differs from registrations in the actual Pulumi program");
     const contentFloor = Math.min(...contentEntries.map((entry) => entry.layer));
-    assert(contentFloor > Math.max(...otherLayers, ...catalog.adminApiReaderEnabled.map((entry) => entry.layer), ...deployerEntries.map((entry) => entry.layer), ...catalog.lifecycleWorkerEnabled.map((entry) => entry.layer)),
+    assert(contentFloor > Math.max(...otherLayers, ...catalog.adminApiReaderEnabled.map((entry) => entry.layer), ...deployerEntries.map((entry) => entry.layer), ...catalog.lifecycleWorkerEnabled.map((entry) => entry.layer), ...catalog.lifecycleWorkerAdminApiEnabled.map((entry) => entry.layer)),
         "a content domain layer is not above every other catalog layer");
     assert(JSON.stringify(runOutputs("foundation-managed-content-domain")) === JSON.stringify(baseOutputs), "a content domain changes the stack outputs");
     let tunnelRefused = false;
@@ -383,7 +394,7 @@ async function main(): Promise<void> {
     assert(JSON.stringify(bucketNames) === JSON.stringify(nativeBucketNames),
         "reviewed cloud app bucket catalog differs from registrations in the actual Pulumi program");
     const bucketFloor = Math.min(...bucketEntries.map((entry) => entry.layer));
-    assert(bucketFloor > Math.max(...otherLayers, ...catalog.adminApiReaderEnabled.map((entry) => entry.layer), ...deployerEntries.map((entry) => entry.layer), ...catalog.lifecycleWorkerEnabled.map((entry) => entry.layer), ...contentEntries.map((entry) => entry.layer)),
+    assert(bucketFloor > Math.max(...otherLayers, ...catalog.adminApiReaderEnabled.map((entry) => entry.layer), ...deployerEntries.map((entry) => entry.layer), ...catalog.lifecycleWorkerEnabled.map((entry) => entry.layer), ...catalog.lifecycleWorkerAdminApiEnabled.map((entry) => entry.layer), ...contentEntries.map((entry) => entry.layer)),
         "an app bucket layer is not above every other catalog layer");
     assert(Math.max(...catalog.workloadIdentityEnabled.map((entry) => entry.layer)) < Math.min(...bucketEntries.filter((entry) => entry.name.startsWith("nagare-bucket-")).map((entry) => entry.layer)),
         "a workload identity layer is not below every app bucket layer");
@@ -395,7 +406,7 @@ async function main(): Promise<void> {
     const tunnelBucket = runVariant("foundation-managed-image-tunnel-app-bucket");
     assert(JSON.stringify([...names(tunnelBucket)].filter((key) => !names(tunnel).has(key)).sort()) === JSON.stringify(nativeBucketNames.filter((key) => !catalogNames.includes(key))),
         "a tunnel context does not declare the same app bucket resources");
-    const allEntries = catalog.foundationManaged.concat(catalog.nixCacheEnabled, catalog.imageEnabled, catalog.cdnEnabled, catalog.adminApiReaderEnabled, deployerEntries, catalog.lifecycleWorkerEnabled, contentEntries, bucketEntries);
+    const allEntries = catalog.foundationManaged.concat(catalog.nixCacheEnabled, catalog.imageEnabled, catalog.cdnEnabled, catalog.adminApiReaderEnabled, deployerEntries, catalog.lifecycleWorkerEnabled, catalog.lifecycleWorkerAdminApiEnabled, contentEntries, bucketEntries);
     const byKey = new Map(allEntries.map((entry) => [entry.key ?? entry.name, entry]));
     assert(byKey.size === allEntries.length, "cloud catalog has duplicate logical keys");
     for (const entry of allEntries) {

@@ -487,7 +487,7 @@ credentialRefreshTest = do
       env <- G.newEnvWith selected (\_ _ -> pure ()) manager :: IO StorageEnv
       LBS.writeFile path (credentials "other-client")
       let local = Env.override (S.storageService & G.serviceHost .~ "127.0.0.1" & G.servicePort .~ port & G.serviceSecure .~ False) env
-      ops <- either (assertFailure . T.unpack) pure (gogolObjectOpsWithEnv local "fixture-project" "gs://fixture-bucket/private/inventory")
+      ops <- either (assertFailure . T.unpack) pure (gogolObjectOpsWithEnv local "fixture-project" (Just "fixture-project") "gs://fixture-bucket/private/inventory")
       putObject ops IfAbsent (ObjectName "head.json") "after-refresh" >>= (@?= PutWritten (Generation 1))
       getObject ops (ObjectName "head.json") >>= (@?= ObjectFound (Generation 1) "after-refresh")
       readIORef exchanges >>= (@?= 2)

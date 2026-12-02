@@ -15,7 +15,18 @@ What the account can do, and nothing else, all bound per bucket with predefined 
   conditioned on that prefix);
 - read the backup bucket's objects and metadata (`storage.objectViewer`, `storage.bucketViewer`).
 
-It cannot write the inventory, write or delete a backup, or act outside these buckets. It can list
+The feed sits beside the inventory: `nagare/<context>/lifecycle/v1/` for a nested root, and
+`lifecycle/v1/` for the bare `inventory` root an inventory-bootstrap context has. The account holds no
+project role and needs none: its requests name no billing project (`userProject`), so it needs no
+`serviceusage.services.use`.
+
+When the context also runs the admin API, the same stage grants the admin API's reader
+`storage.objectViewer` on the feed's published objects only (`nagare-lifecycle-worker-api-feed`, catalog
+section `lifecycleWorkerAdminApiEnabled`): its `head.json`, `segments/`, `index/` and `ids/`. That is what
+`GET /v1/events` reads. The reader cannot list the bucket, write anything, or read the worker's
+`receipts/`, `delivery/` or `worker-transition.json`.
+
+The worker cannot write the inventory, write or delete a backup, or act outside these buckets. It can list
 object names in the state bucket. In the cluster its ServiceAccount may get only the signing Secrets
 the `platform:lifecycle-events` scope names; adding a database schedule or a webhook subscription
 re-reviews that scope.

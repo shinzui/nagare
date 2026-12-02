@@ -135,6 +135,14 @@ inventoryCloudTests =
         filter (`elem` worker) (selected True) @?= worker
         urn <- expectRight (cloudCatalogUrn (name "intranet") catalog (last (catalogLifecycleWorkerEnabled catalog)))
         assertBool "a worker grant nests under the worker component" ("nagare:env:NagareLifecycleWorker$gcp:storage/bucketIAMMember:BucketIAMMember::" `T.isInfixOf` urn)
+    , testCase "the admin API's feed read is admitted only with both the admin API and the worker (EP-279)" $ do
+        catalog <- BC.readFile "../../infra/pulumi/resource-catalog.json" >>= expectRight . decodeCloudCatalog
+        let apiFeed = "nagare-lifecycle-worker-api-feed"
+            selected adminApi lifecycle = map (nameText . catalogNativeName) (selectedCloudCatalog False False False adminApi lifecycle catalog)
+        map (nameText . catalogNativeName) (catalogLifecycleWorkerAdminApiEnabled catalog) @?= [apiFeed]
+        [apiFeed `elem` selected a l | (a, l) <- [(False, False), (True, False), (False, True), (True, True)]] @?= [False, False, False, True]
+        urn <- expectRight (cloudCatalogUrn (name "intranet") catalog (head (catalogLifecycleWorkerAdminApiEnabled catalog)))
+        assertBool "the feed read nests under the worker component" (("nagare:env:NagareLifecycleWorker$gcp:storage/bucketIAMMember:BucketIAMMember::" <> apiFeed) `T.isSuffixOf` urn)
     , testCase "registration parity refuses an undeclared native object" $ do
         let foreignRegistration = registration {registrationResource = resource "platform:cloud/foreign/bucket"}
         case validateNativeRegistrationParity [registration] [registration, foreignRegistration] of

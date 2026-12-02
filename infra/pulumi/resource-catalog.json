@@ -75,6 +75,9 @@
     {"type": "gcp:storage/bucketIAMMember:BucketIAMMember", "name": "nagare-lifecycle-worker-backups", "parent": "nagare-lifecycle-worker", "layer": 20},
     {"type": "gcp:storage/bucketIAMMember:BucketIAMMember", "name": "nagare-lifecycle-worker-backups-bucket", "parent": "nagare-lifecycle-worker", "layer": 20}
   ],
+  "lifecycleWorkerAdminApiEnabled": [
+    {"type": "gcp:storage/bucketIAMMember:BucketIAMMember", "name": "nagare-lifecycle-worker-api-feed", "parent": "nagare-lifecycle-worker", "layer": 20}
+  ],
   "contentDomainEnabled": [
     {"type": "nagare:env:NagareContentDomain", "name": "nagare-content-{domain}", "parent": null, "layer": 21},
     {"type": "gcp:dns/managedZone:ManagedZone", "name": "nagare-content-{domain}-zone", "parent": "nagare-content-{domain}", "layer": 22},

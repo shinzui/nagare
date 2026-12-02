@@ -35,10 +35,10 @@ import Nagare.Events.Store (FeedStore, feedLocation, filesystemObjectOps, newFee
 import Nagare.Events.Webhook.Subscription (webhookTransport)
 import Nagare.Events.Webhook.Transport (httpSend, productionAddressPolicy, webhookFactory)
 import Nagare.Inventory.Store (InventoryStore, openFilesystemStoreReadOnly, openObjectStoreReadOnly)
-import Nagare.Inventory.Store.Gogol (StorageEnv, gogolObjectOpsWithEnv, gogolVersionedReader, inventoryManagerSettings)
+import Nagare.Inventory.Store.Gogol (StorageEnv, gogolVersionedReader, inventoryManagerSettings)
 import Nagare.Inventory.Store.ObjectOps (ObjectOps (getObjects, listObjects))
 import Nagare.Inventory.Store.S3 (S3Credentials (..), readCredentialFile, s3HttpDownload, s3HttpTransport, s3VersionedReader)
-import Nagare.Inventory.Store.Service (ServiceStore (..), ServiceStoreConfig (..), openServiceStore, serviceWriterEnv)
+import Nagare.Inventory.Store.Service (ServiceStore (..), ServiceStoreConfig (..), openServiceStore, serviceWriterEnv, workerObjectsAt)
 import Nagare.Resource.Types (ContextBinding (..), PhysicalIdentity, mkContextId, mkName, mkPhysicalIdentity, nameText)
 import Network.HTTP.Types (status200, status404, status503)
 import Network.Wai (Application, pathInfo, responseLBS)
@@ -162,7 +162,7 @@ openStores binding = \case
     writer <- serviceWriterEnv credentials inventoryManagerSettings >>= either (die . show) pure
     let project = nameText (binding ^. #project)
     inventoryReads <- either (die . show) pure ((service ^. #objectsAt) url)
-    inventoryListing <- either (die . Text.unpack) pure (gogolObjectOpsWithEnv writer project url)
+    inventoryListing <- either (die . Text.unpack) pure (workerObjectsAt writer project url)
     inventory <-
       openObjectStoreReadOnly
         ( inventoryReads
@@ -174,9 +174,9 @@ openStores binding = \case
         "events-worker"
         cache
         >>= either (die . show) pure
-    lifecycle <- either (die . Text.unpack) pure (gogolObjectOpsWithEnv writer project (feedLocation url))
+    lifecycle <- either (die . Text.unpack) pure (workerObjectsAt writer project (feedLocation url))
     feed <- newFeedStore lifecycle
-    pure (inventory, feed, Just writer)
+    pure (inventory, feed, Just (fst writer))
 
 backupAccess :: Backups -> Maybe StorageEnv -> (SigningRef -> IO (Either Text (Text, PhysicalIdentity))) -> IO (Maybe BackupAccess)
 backupAccess choice gcsEnv signing = case choice of

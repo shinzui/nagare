@@ -39,7 +39,12 @@ eventsStoreTests =
             [ interpreterCases name open
             | (name, open) <- [("memory", withMemory), ("filesystem", withFilesystem), ("object store", withObjectStore)]
             ]
-            <> [ testCase "concurrent materializers publish each event once" $ withMemory $ \feed -> do
+            <> [ -- EP-279: the feed beside the inventory. The Pulumi grants use the same
+                 -- table (lifecyclePrefix in infra/pulumi/test/lifecycleWorkerResources.test.ts).
+                 testCase "the feed sits beside a bare or nested inventory root, as the worker's grants place it" $
+                   map (feedLocation . ("gs://b/" <>)) ["inventory", "inventory/", "nagare/intranet/inventory", "nagare/intranet/store"]
+                     @?= ["gs://b/lifecycle/v1", "gs://b/lifecycle/v1", "gs://b/nagare/intranet/lifecycle/v1", "gs://b/nagare/intranet/store-lifecycle/v1"]
+               , testCase "concurrent materializers publish each event once" $ withMemory $ \feed -> do
                    inventory <- inventoryWith [[candidate "a", candidate "b"], [candidate "c"]]
                    _ <- enable feed
                    (left, right) <- concurrently (materialize inventory feed) (materialize inventory feed)

@@ -38,6 +38,14 @@ import * as gcp from "@pulumi/gcp";
 // same update as its binding was not yet visible to IAM (EP-248 D6), and a
 // custom role ID is per project, so two contexts in one project would clash.
 //
+// When the admin API reader exists too (EP-279), the reader also gets Storage
+// Object Viewer on the feed's published objects only: its head, segments,
+// indexes and ID records, so `GET /v1/events` can read them. Never the
+// worker's private receipts, delivery state or transition record, and never
+// the bucket, so the role's list permission never applies. A separate member
+// with a predefined role leaves the reader's own custom role and condition
+// unchanged, so a stack without lifecycle events previews as it did.
+//
 // No stack output, as the delegated deployer has none: nagarectl derives the
 // email from the account ID, and a new output would change every existing
 // stack's preview. No key is created here: a key in Pulumi state would put
@@ -50,6 +58,7 @@ export interface NagareLifecycleWorkerArgs {
     stateBucket: string;        // "<project>-nagare-pulumi-state"
     inventoryPrefix: string;    // "nagare/<context>/inventory"
     backupBucket: pulumi.Input<string>; // "<project>-nagare-backups"
+    adminApiReaderEmail?: pulumi.Input<string>; // the admin API reader, when enabled
 }
 
 // The predefined roles the worker's grants bind.
@@ -115,6 +124,19 @@ export class NagareLifecycleWorker extends pulumi.ComponentResource {
             member,
         }, { parent: this });
 
+        if (args.adminApiReaderEmail !== undefined) {
+            new gcp.storage.BucketIAMMember(`${name}-api-feed`, {
+                bucket: args.stateBucket,
+                role: lifecycleWorkerRoles.objectReader,
+                member: pulumi.interpolate`serviceAccount:${args.adminApiReaderEmail}`,
+                condition: {
+                    title: "nagare-lifecycle-feed-read",
+                    description: "The admin API reads the lifecycle feed's published objects only.",
+                    expression: lifecycleFeedReadCondition(args.stateBucket, args.inventoryPrefix),
+                },
+            }, { parent: this });
+        }
+
         this.email = account.email;
         this.registerOutputs({ email: this.email });
     }
@@ -146,4 +168,17 @@ export function lifecycleInventoryReadCondition(bucket: string, inventoryPrefix:
 
 export function lifecycleFeedWriteCondition(bucket: string, inventoryPrefix: string): string {
     return `resource.name.startsWith("${objectRoot(bucket, lifecyclePrefix(inventoryPrefix))}")`;
+}
+
+// The admin API's read of the feed's published objects (EP-279), as
+// `Nagare.Events.Store` keys them: `head.json`, `segments/`, `index/` and
+// `ids/`. It names neither the bucket nor the worker's private objects.
+export function lifecycleFeedReadCondition(bucket: string, inventoryPrefix: string): string {
+    const root = objectRoot(bucket, lifecyclePrefix(inventoryPrefix));
+    return [
+        `resource.name == "${root}head.json"`,
+        `resource.name.startsWith("${root}segments/")`,
+        `resource.name.startsWith("${root}index/")`,
+        `resource.name.startsWith("${root}ids/")`,
+    ].join(" || ");
 }

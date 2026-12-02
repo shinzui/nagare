@@ -188,6 +188,7 @@ if (enableLifecycleWorkerCfg && shouldDeclareResource("nagare:env:NagareLifecycl
     stateBucket: stateBucketCfg,
     inventoryPrefix: adminApiInventoryPrefixCfg,
     backupBucket: perimeter.backupBucket,
+    adminApiReaderEmail: adminApiReader?.email,
 }, { dependsOn: apiServices });
 
 const delegatedRepositories = delegatedDeployersCfg.map((deployer) => delegatedRepositoryId(gcpProject, region, artifactRegistryIdCfg, deployer));

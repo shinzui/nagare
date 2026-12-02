@@ -133,13 +133,14 @@ newGogolObjectOps credentials project url = case location project url of
       G.newEnvWith credentials (\_ _ -> pure ()) manager
     pure $ case initialized of
       Left _ -> Left "inventory GCS credentials could not be initialized"
-      Right env -> gogolObjectOpsWithEnv env project url
+      Right env -> gogolObjectOpsWithEnv env project (Just project) url
 
 -- | Injection boundary for explicit credential lifecycle and local HTTP tests.
 -- The environment must use 'inventoryManagerSettings'; production construction
 -- uses 'newGogolObjectOps'. Retain this environment for the whole command.
-gogolObjectOpsWithEnv :: StorageEnv -> Text -> Text -> Either Text ObjectOps
-gogolObjectOpsWithEnv supplied project = objectOpsWithEnvironment (pure supplied) project (Just project)
+-- The third argument is the billing project ('quotaProjectFor').
+gogolObjectOpsWithEnv :: StorageEnv -> Text -> Maybe Text -> Text -> Either Text ObjectOps
+gogolObjectOpsWithEnv supplied = objectOpsWithEnvironment (pure supplied)
 
 -- | The manager and token source live for the command. Gogol's opaque auth store
 -- lacks a callback credential constructor. Load each bounded request's token via

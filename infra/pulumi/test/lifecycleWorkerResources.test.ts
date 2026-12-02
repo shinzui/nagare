@@ -1,6 +1,7 @@
 import * as pulumi from "@pulumi/pulumi";
 import {
     NagareLifecycleWorker,
+    lifecycleFeedReadCondition,
     lifecycleFeedWriteCondition,
     lifecycleInventoryReadCondition,
     lifecyclePrefix,
@@ -49,10 +50,22 @@ async function main(): Promise<void> {
         inventoryPrefix: "nagare/intranet/inventory/",
         backupBucket: "example-project-nagare-backups",
     });
+    // EP-279: with the admin API reader, the worker also grants it the feed's published objects.
+    new NagareLifecycleWorker("with-api", {
+        enabled: true,
+        gcpProject: "example-project",
+        accountId: "nagare-events",
+        stateBucket: "example-project-state",
+        inventoryPrefix: "inventory",
+        backupBucket: "example-project-nagare-backups",
+        adminApiReaderEmail: "nagare-admin-api@example-project.iam.gserviceaccount.com",
+    });
     const email = await (enabled.email as unknown as { promise(): Promise<string> }).promise();
     await pulumi.runtime.disconnect();
 
-    const gcp = resources.filter((resource) => resource.type.startsWith("gcp:"));
+    const all = resources.filter((resource) => resource.type.startsWith("gcp:"));
+    const withApi = all.filter((resource) => resource.name.startsWith("with-api"));
+    const gcp = all.filter((resource) => !resource.name.startsWith("with-api"));
     assert(!gcp.some((resource) => resource.name.startsWith("disabled-worker")), "a disabled worker created GCP resources");
     assert(email === "nagare-events@example-project.iam.gserviceaccount.com", "the account is not nagare-events");
     const types = gcp.map((resource) => resource.type).sort();
@@ -117,6 +130,42 @@ async function main(): Promise<void> {
     assert(lifecyclePrefix("nagare/intranet/inventory/") === "nagare/intranet/lifecycle/v1", "a trailing slash changes the feed prefix");
     assert(lifecyclePrefix("nagare/intranet/store") === "nagare/intranet/store-lifecycle/v1", "a non-inventory prefix does not get the -lifecycle/v1 suffix");
     assert(lifecyclePrefix("inventory") === "lifecycle/v1", "a bare inventory prefix does not map to the worker's feed at the bucket root");
+
+    // EP-279: the admin API reader's feed read, at the bucket root for a bare
+    // `inventory` prefix (an inventory-bootstrap context), and nested otherwise.
+    // The Haskell side of this prefix table is the feedLocation test in
+    // cli/nagarectl/test/EventsStoreSpec.hs.
+    const apiMembers = withApi.filter((resource) => resource.type === "gcp:storage/bucketIAMMember:BucketIAMMember").map((resource) => resource.name).sort();
+    assert(JSON.stringify(apiMembers) === JSON.stringify(
+        ["with-api-api-feed", "with-api-backups", "with-api-backups-bucket", "with-api-feed", "with-api-inventory", "with-api-inventory-bucket"]),
+        `unexpected worker grants with the admin API: ${JSON.stringify(apiMembers)}`);
+    const apiFeed = withApi.find((resource) => resource.name === "with-api-api-feed")!;
+    const bareRoot = "projects/_/buckets/example-project-state/objects/lifecycle/v1/";
+    const bareRead = `resource.name == "${bareRoot}head.json" || resource.name.startsWith("${bareRoot}segments/") || resource.name.startsWith("${bareRoot}index/") || resource.name.startsWith("${bareRoot}ids/")`;
+    assert(JSON.stringify({
+        bucket: apiFeed.inputs.bucket,
+        role: apiFeed.inputs.role,
+        member: apiFeed.inputs.member,
+        expression: (apiFeed.inputs.condition as { expression: string }).expression,
+    }) === JSON.stringify({
+        bucket: "example-project-state",
+        role: "roles/storage.objectViewer",
+        member: "serviceAccount:nagare-admin-api@example-project.iam.gserviceaccount.com",
+        expression: bareRead,
+    }), `the admin API feed read is ${JSON.stringify(apiFeed.inputs)}`);
+    assert(lifecycleFeedReadCondition("example-project-state", "inventory") === bareRead, "the bare feed read condition changed");
+    assert((withApi.find((resource) => resource.name === "with-api-feed")!.inputs.condition as { expression: string }).expression
+        === `resource.name.startsWith("${bareRoot}")`, "the bare root's feed write is not at lifecycle/v1");
+    const nestedRead = lifecycleFeedReadCondition(bucket, "nagare/intranet/inventory");
+    assert(nestedRead === `resource.name == "${feedRoot}head.json" || resource.name.startsWith("${feedRoot}segments/") || resource.name.startsWith("${feedRoot}index/") || resource.name.startsWith("${feedRoot}ids/")`,
+        `the nested feed read condition is ${nestedRead}`);
+    for (const read of [bareRead, nestedRead]) {
+        assert(!read.includes(`"projects/_/buckets/example-project-state"`) && !read.includes(`"projects/_/buckets/${bucket}"`), "the feed read names the bucket, so it would list");
+        for (const hidden of ["receipts/", "delivery/", "worker-transition.json", "/inventory/"]) {
+            assert(!read.includes(hidden), `the admin API reads ${hidden}`);
+        }
+    }
+    assert(lifecyclePrefix("inventory/") === "lifecycle/v1", "a bare inventory prefix with a trailing slash moves the feed");
     process.stdout.write("lifecycle worker resources: OK\n");
 }
 

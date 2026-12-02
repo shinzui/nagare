@@ -126,6 +126,9 @@ data CloudCatalog = CloudCatalog
   -- ^ The admin API's dedicated read-only account and grants (EP-196, EP-198).
   , catalogLifecycleWorkerEnabled :: ![CloudCatalogEntry]
   -- ^ The lifecycle event worker's account and prefix-scoped grants (EP-235).
+  , catalogLifecycleWorkerAdminApiEnabled :: ![CloudCatalogEntry]
+  -- ^ The admin API reader's read of the lifecycle feed, declared by the
+  -- worker only when the reader exists too (EP-279).
   , catalogDelegatedDeployerTemplate :: ![CloudCatalogTemplateEntry]
   -- ^ One delegated deployer's principal (EP-248 D6), with @{deployer}@ in
   -- its names; 'withDelegatedDeployers' instantiates it per delegation.
@@ -219,6 +222,7 @@ decodeCloudCatalog bytes = do
         <*> o .:? "cdnEnabled" .!= []
         <*> o .:? "adminApiReaderEnabled" .!= []
         <*> o .:? "lifecycleWorkerEnabled" .!= []
+        <*> o .:? "lifecycleWorkerAdminApiEnabled" .!= []
         <*> o .:? "delegatedDeployerEnabled" .!= []
         <*> pure []
         <*> o .:? "contentDomainEnabled" .!= []
@@ -238,6 +242,7 @@ catalogEntries catalog =
     <> catalogCdnEnabled catalog
     <> catalogAdminApiReaderEnabled catalog
     <> catalogLifecycleWorkerEnabled catalog
+    <> catalogLifecycleWorkerAdminApiEnabled catalog
     <> catalogDelegatedDeployers catalog
     <> catalogContentDomains catalog
     <> catalogAppBuckets catalog
@@ -309,6 +314,7 @@ selectedCloudCatalog cacheEnabled imageEnabled cdnEnabled adminApiEnabled lifecy
     <> (if imageEnabled && cdnEnabled then catalogCdnEnabled catalog else [])
     <> (if adminApiEnabled then catalogAdminApiReaderEnabled catalog else [])
     <> (if lifecycleEnabled then catalogLifecycleWorkerEnabled catalog else [])
+    <> (if adminApiEnabled && lifecycleEnabled then catalogLifecycleWorkerAdminApiEnabled catalog else [])
     <> catalogDelegatedDeployers catalog
     <> catalogContentDomains catalog
     <> catalogAppBuckets catalog
