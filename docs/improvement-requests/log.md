@@ -1,6 +1,8 @@
 # Bundle Update Log
 
 ## 2026-12-02
+* **Addition**: Filed five requests from mori://tan/tan-ng-labs after fixing `server status` there on v0.32.0. [IR-57](probe-only-the-backup-prefixes-a-context-uses.md): stop probing the hard-coded `litestream` prefix. [IR-58](prune-scheduled-backups-past-policy-without-ingesting-every-run.md): prune runs past policy without ingesting every run first, split out of IR-56. [IR-59](grade-recovery-points-across-a-schedule-change-without-walking-the-history.md): accept receipts signed under an earlier converged schedule revision in status, and bound the walk. [IR-60](make-server-status-finish-in-seconds.md): bring status from about five minutes to under one. [IR-61](keep-a-reviewed-restart-when-re-planning-a-database.md): keep a reviewed restart stamp when re-planning a database.
+* **Update**: Point [IR-56](make-scheduled-database-backups-incremental.md)'s section "Pruning must work at this scale" to IR-58.
 * **Addition**: Filed [IR-56](make-scheduled-database-backups-incremental.md) from mori://tan/tan-ng-labs to make scheduled database backups incremental. A 5.6 GB app database's full 15-minute dumps used 2 to 4 cores for about 11 minutes of every 15 and wrote 3.13 TiB in about 12 days.
 
 ## 2026-11-29

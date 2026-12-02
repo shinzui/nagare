@@ -128,14 +128,10 @@ The reviewed prune considers only runs whose receipts Nagare has ingested. On ta
 (`db app-database backup-receipts --all`) verifies each run by downloading its archive twice on the
 operator's machine (`Nagare.Inventory.ScheduledReceipt`). That would have been about 10 TB, so on
 2026-12-02 the operator deleted the 963 runs past policy by hand instead. Whatever format replaces
-full dumps:
-
-- Verify an ingested or pruned run from the provider's stored checksum and the signed receipt,
-  without downloading the archive.
-- Let a reviewed prune name runs past policy that were never ingested, so retention does not
-  depend on ingesting every run first.
-- Report in `server status` how many runs are waiting to be ingested, so this backlog shows up
-  before it grows into terabytes.
+full dumps, a reviewed prune must be able to remove runs past policy without ingesting and
+downloading every one first. That applies to the existing full-dump runs too, so it is tracked
+separately as
+[IR-58](prune-scheduled-backups-past-policy-without-ingesting-every-run.md).
 
 ## Related
 
