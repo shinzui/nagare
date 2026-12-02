@@ -12,6 +12,7 @@
 module Nagare.Database.ChainRestore
   ( ChainRestoreLink (..)
   , renderChainRestoreJob
+  , renderRebuildChainRestoreJob
   , chainDownloadShell
   , chainCombineShell
   , chainScratchSize
@@ -30,7 +31,7 @@ import Nagare.Cluster.GcsJob
   , storeImage
   , storeShellPreamble
   )
-import Nagare.Database.Restore (RestoreJobInputs (..), dumpMount, renderJobWithStages, restoreContainer, restoreEnv)
+import Nagare.Database.Restore (RestoreJobInputs (..), dumpMount, rebuildRestoreContainer, renderJobWithStages, restoreContainer, restoreEnv)
 import Nagare.Dsl.Prelude hiding ((.=))
 import Nagare.Dsl.Types (mkQuantity, quantityText)
 
@@ -49,7 +50,15 @@ data ChainRestoreLink = ChainRestoreLink
 -- | The restore Job of a chain point: download, combine, then the verified
 -- load into the scratch database. @links@ run oldest first.
 renderChainRestoreJob :: RestoreJobInputs -> Text -> [ChainRestoreLink] -> ByteString
-renderChainRestoreJob i scratchSize links =
+renderChainRestoreJob i = chainJobWith (restoreContainer i) i
+
+-- | The rebuild restore Job of a chain point (EP-183 M4's load, into the
+-- empty rebuilt database), with the same download and combine stages.
+renderRebuildChainRestoreJob :: RestoreJobInputs -> Text -> [ChainRestoreLink] -> ByteString
+renderRebuildChainRestoreJob i = chainJobWith (rebuildRestoreContainer i) i
+
+chainJobWith :: Value -> RestoreJobInputs -> Text -> [ChainRestoreLink] -> ByteString
+chainJobWith loader i scratchSize links =
   renderJobWithStages
     False
     [downloadContainer, combineContainer]
@@ -69,7 +78,7 @@ renderChainRestoreJob i scratchSize links =
               ]
         ]
     ]
-    (restoreContainer i)
+    loader
     i
   where
     backend = i ^. #backend

@@ -26,12 +26,15 @@ import Data.Text qualified as T
 import Data.Yaml qualified as Yaml
 import Nagare.Cluster.GcsJob (StoreBackend, storeObjectUrl)
 import Nagare.Database.Backup (backupExt, manualDatabaseJobName)
+import Nagare.Database.Backup.PostgresChain (pgChainFormat)
+import Nagare.Database.ChainRestore (ChainRestoreLink (..), chainScratchSize, renderRebuildChainRestoreJob)
 import Nagare.Database.Restore (RestoreJobInputs (..), VerifiedRestoreSource (..), renderRebuildRestoreJob)
-import Nagare.Dsl.Database (dbSecretName, engineImage, parseEngine)
+import Nagare.Dsl.Database (Engine (Postgres), dbSecretName, engineImage, parseEngine)
 import Nagare.Dsl.Database.Render (dbPvcName)
 import Nagare.Dsl.Prelude hiding ((.=))
 import Nagare.Dsl.Types (mkServiceName)
 import Nagare.Inventory.Backup (ScheduledBackupReceipt (..))
+import Nagare.Inventory.ChainRestore (evidenceChainLinks)
 import Nagare.Inventory.Digest (contentDigest)
 import Nagare.Inventory.Kubernetes (bindKubernetesObject)
 import Nagare.Inventory.Lineage (RebuildSource (..), RecoveryPointKind (..))
@@ -61,6 +64,9 @@ data RebuildRestoreRequest = RebuildRestoreRequest
   -- ^ The source volume the escrow binds; the receipt's signature covers it.
   , evidence :: !ScheduledReceiptEvidence
   -- ^ The receipt and archive, verified with that escrowed key.
+  , chainEvidence :: ![ScheduledReceiptEvidence]
+  -- ^ EP-289: for a chain point, every run it depends on, oldest first,
+  -- each verified with the same escrowed key; empty for any other point
   , backend :: !StoreBackend
   , source :: !SourceLocation
   }
@@ -131,9 +137,20 @@ compileRebuildRestoreScope request accepted native = do
   unless (all (sameCluster cluster) [pvc, credential]) (Left (invalid "rebuild restore resources belong to different clusters"))
   engineName <- metadata invalid "labels" "nagare.dev/engine" statefulValue
   engine <- maybe (Left (invalid "the database StatefulSet names an unknown engine")) Right (parseEngine engineName)
+  let chained = isJust (scheduledChain receipt)
   unless
-    (storeObjectUrl (request ^. #backend) ("databases/" <> db <> "/") `T.isPrefixOf` objectUrl && ("." <> backupExt engine) `T.isSuffixOf` objectUrl)
+    (storeObjectUrl (request ^. #backend) ("databases/" <> db <> "/") `T.isPrefixOf` objectUrl && ("." <> (if chained then pgChainFormat else backupExt engine)) `T.isSuffixOf` objectUrl)
     (Left (invalid "the recovery point is not a scheduled backup of this database's engine in the selected store"))
+  unless (chained || null (request ^. #chainEvidence)) (Left (invalid "only a chain point restores with bases"))
+  when (chained && engine /= Postgres) (Left (invalid "only a PostgreSQL server restores from a chain point"))
+  chainLinks <-
+    if chained
+      then Just <$> first invalid (evidenceChainLinks (request ^. #backend) db (request ^. #chainEvidence) (request ^. #evidence))
+      else Right Nothing
+  chainScratch <-
+    if chained
+      then metadata invalid "annotations" "nagare.dev/size" statefulValue >>= first invalid . chainScratchSize
+      else Right ""
   version <- metadata invalid "annotations" "nagare.dev/version" statefulValue
   owner <- first invalid (mkScopeId Standalone ("database-rebuild-" <> ns <> "-" <> db <> "-" <> request ^. #restoreId))
   key <- first invalid (mkLogicalKey (request ^. #restoreId))
@@ -183,7 +200,11 @@ compileRebuildRestoreScope request accepted native = do
         , ("nagare.dev/restore-target-database", db)
         , ("nagare.dev/restore-rebuild-stage", stage)
         ]
-  rendered <- first (invalid . T.pack . show) (Yaml.decodeEither' (renderRebuildRestoreJob inputs) :: Either Yaml.ParseException Value)
+  let renderedBytes = case chainLinks of
+        Just links -> renderRebuildChainRestoreJob inputs chainScratch links
+        Nothing -> renderRebuildRestoreJob inputs
+      baseReceipts = map scheduledReceiptDigest (request ^. #chainEvidence)
+  rendered <- first (invalid . T.pack . show) (Yaml.decodeEither' renderedBytes :: Either Yaml.ParseException Value)
   job <- case rendered of
     Object root
       | Just (Object fields) <- KM.lookup "metadata" root ->
@@ -209,7 +230,7 @@ compileRebuildRestoreScope request accepted native = do
   expected <- first invalid (kubernetesAddress cluster "batch/v1" "Job" (Just ns) jobName)
   unless (bound ^. #address == expected) (Left (invalid "rebuild restore Job has an unexpected native address"))
   let member = bound {dependencies = sort (map (OrderedAfter . (^. #identity)) [pvc, credential, stateful])}
-      proof = DeclaredOperation proofId (jobId :| []) (sort [ContentInput (contentDigest bytes), ContentInput receiptDigest]) VerifyBeforeRetry RestoreData
+      proof = DeclaredOperation proofId (jobId :| []) (sort (ContentInput (contentDigest bytes) : ContentInput receiptDigest : map ContentInput baseReceipts)) VerifyBeforeRetry RestoreData
       -- The target keys are what 'manualRestoreTargetProof' reads, so
       -- execution reloads the target's accepted native evidence and checks
       -- the live UIDs the Job pins before it runs.
@@ -235,6 +256,7 @@ compileRebuildRestoreScope request accepted native = do
           , ("restore.target.pvc.uid", physicalIdentityText (request ^. #targetPvcUid))
           , ("restore.target.database", db)
           ]
+          <> Map.fromList [("restore.backup.chain", T.intercalate "," (map (^. #run) links)) | Just links <- [chainLinks]]
   base <- mkScopeDeclaration owner [ResourceBundle [Managed member] [] [] [] [proof] []]
   pure (withScopeOverrides overrides (withScopeConfigDigest (contentDigest canonical) base), Map.singleton jobId (member, bytes))
 

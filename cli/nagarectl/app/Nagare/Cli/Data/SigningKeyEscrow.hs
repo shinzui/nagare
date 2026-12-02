@@ -11,17 +11,20 @@ module Nagare.Cli.Data.SigningKeyEscrow
   , runVerifyEscrowedBackup
   , decryptEscrow
   , escrowedReceiptEvidence
+  , escrowedChainEvidence
   , escrowedAppDatabaseRun
   , withRecoveryStore
   )
 where
 
 import Control.Exception (IOException, try)
-import Control.Monad (join)
+import Control.Monad (forM_, join)
 import Data.Bits ((.&.), (.|.))
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BC
 import Data.Generics.Labels ()
+import Data.IORef (modifyIORef', newIORef, readIORef)
+import Data.Map.Strict qualified as Map
 import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
 import Data.Time (diffUTCTime, getCurrentTime)
@@ -40,11 +43,13 @@ import Nagare.Inventory.Backup
   ( ScheduledBackupReceipt (..)
   , ScheduledReceiptExpectation (scheduledFormat)
   )
+import Nagare.Inventory.BackupChain (ChainLink (..), chainBreakText, resolveChainWith)
 import Nagare.Inventory.Digest (contentDigest)
 import Nagare.Inventory.ScheduledGcs (withScheduledObjectStore)
 import Nagare.Inventory.ScheduledReceipt
   ( ScheduledReceiptEvidence (..)
   , inspectScheduledReceipt
+  , receiptChainRun
   )
 import Nagare.Inventory.ScheduledStore (ObjectReader (readObjectToFile), parseOfflineObjectStore, readOfflineCredentials, readSecretFieldWithUid, withOfflineObjectStore)
 import Nagare.Inventory.ShomeiKeyEscrow
@@ -60,6 +65,7 @@ import Nagare.Inventory.SigningKeyEscrow
   , SigningKeyEscrow (SigningKeyEscrow)
   , archivedEscrowPath
   , escrowDecision
+  , escrowFormats
   , escrowObjectPrefix
   , escrowReceiptDatabases
   , escrowReceiptExpectation
@@ -214,13 +220,19 @@ runVerifyEscrowedBackup mctx requestedDatabase requestedNamespace escrowPath buc
     (database == requestedDatabase && namespaceName == requestedNamespace)
     (dieT "the escrow belongs to another database or namespace")
   backend <- resolveStoreBackend mctx bucketArg
-  evidence <- escrowedReceiptEvidence escrow backend backupId offline >>= either dieT pure
+  chain <- escrowedChainEvidence escrow backend backupId offline >>= either dieT pure
+  evidence <- maybe (dieT "the chain has no runs") pure (lastRun chain)
   now <- getCurrentTime
   let receipt = scheduledReceipt evidence
   TIO.putStrLn ("Verified scheduled backup " <> backupId <> " of " <> namespaceName <> "/" <> database <> " with the escrowed signing key.")
   TIO.putStrLn ("  object:  " <> scheduledObjectAddress receipt <> " (version " <> scheduledObjectVersion evidence <> ")")
   TIO.putStrLn ("  receipt: version " <> scheduledReceiptVersion evidence)
   TIO.putStrLn ("  sha256:  " <> scheduledSha256 receipt)
+  -- EP-289: a chain point restores only with every run it depends on.
+  forM_ (scheduledChain receipt) $ \link -> do
+    TIO.putStrLn ("  chain:   " <> T.pack (show (length chain)) <> " runs from the full " <> link ^. #full <> ", each verified with the escrowed key")
+    forM_ (take (length chain - 1) chain) $ \base ->
+      TIO.putStrLn ("    base " <> physicalIdentityText (scheduledJobUid (scheduledReceipt base)) <> " (object version " <> scheduledObjectVersion base <> ")")
   -- EP-183 M4: what a rebuild decision names as this recovery point. A rebuild
   -- names server volumes, never an app database's run.
   when
@@ -244,6 +256,25 @@ escrowedReceiptEvidence :: SigningKeyEscrow -> StoreBackend -> Text -> Maybe (St
 escrowedReceiptEvidence escrow backend backupId offline =
   fmap fst <$> escrowedReceiptWithBytes escrow backend backupId offline
 
+-- | A run and every run it depends on, oldest first, each read and verified
+-- with the escrowed key alone (EP-289). A run that is not a chain point is a
+-- chain of one.
+escrowedChainEvidence :: SigningKeyEscrow -> StoreBackend -> Text -> Maybe (String, FilePath) -> IO (Either Text [ScheduledReceiptEvidence])
+escrowedChainEvidence escrow backend backupId offline =
+  escrowedReceiptEvidence escrow backend backupId offline >>= \case
+    Left reason -> pure (Left reason)
+    Right selected -> do
+      found <- newIORef (Map.singleton backupId selected)
+      let lookupRun run =
+            escrowedReceiptEvidence escrow backend run offline >>= \case
+              Left _ -> pure Nothing
+              Right one -> Just (receiptChainRun one) <$ modifyIORef' found (Map.insert run one)
+      resolved <- resolveChainWith lookupRun (receiptChainRun selected)
+      verified <- readIORef found
+      pure $ case resolved of
+        Left broken -> Left (chainBreakText backupId broken)
+        Right runs -> maybe (Left "a verified run went missing") Right (traverse (\run -> Map.lookup (run ^. #run) verified) runs)
+
 -- | An app database's run with the databases its verified receipt names.
 escrowedAppDatabaseRun :: SigningKeyEscrow -> StoreBackend -> Text -> IO (Either Text (ScheduledReceiptEvidence, [Text]))
 escrowedAppDatabaseRun escrow backend backupId = do
@@ -255,8 +286,19 @@ escrowedAppDatabaseRun escrow backend backupId = do
       (Left "the receipt changed while it was verified; run the command again")
     (evidence,) <$> escrowReceiptDatabases bytes
 
+-- | The run is read under each format the escrow covers ('escrowFormats');
+-- a run id names one Job, so at most one exists.
 escrowedReceiptWithBytes :: SigningKeyEscrow -> StoreBackend -> Text -> Maybe (String, FilePath) -> IO (Either Text (ScheduledReceiptEvidence, BS.ByteString))
-escrowedReceiptWithBytes escrow@(SigningKeyEscrow context _ _ format _ _ _ key _) backend backupId offline = do
+escrowedReceiptWithBytes escrow backend backupId offline = go (escrowFormats escrow) Nothing
+  where
+    go [] failure = pure (Left (fromMaybe "the escrow covers no format" failure))
+    go (format : rest) failure =
+      escrowedReceiptAt escrow backend backupId format offline >>= \case
+        Right found -> pure (Right found)
+        Left reason -> go rest (Just (fromMaybe reason failure))
+
+escrowedReceiptAt :: SigningKeyEscrow -> StoreBackend -> Text -> Text -> Maybe (String, FilePath) -> IO (Either Text (ScheduledReceiptEvidence, BS.ByteString))
+escrowedReceiptAt escrow@(SigningKeyEscrow context _ _ _ _ _ _ key _) backend backupId format offline = do
   let prefix = storePrefixUrl backend (escrowObjectPrefix escrow)
       receiptAddress = prefix <> backupId <> "." <> format <> ".receipt.json"
   withRecoveryStore context backend offline $ \reader ->
@@ -343,3 +385,6 @@ createExclusive path bytes = do
       hSetBinaryMode handle True
       BS.hPut handle bytes
       hClose handle
+
+lastRun :: [a] -> Maybe a
+lastRun = foldl (\_ one -> Just one) Nothing

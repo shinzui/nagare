@@ -8,6 +8,7 @@ where
 import Crypto.Hash (SHA256)
 import Crypto.MAC.HMAC (HMAC, hmac, hmacGetDigest)
 import Data.Aeson qualified as Aeson
+import Data.Aeson.KeyMap qualified as KeyMap
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as LBS
 import Data.Either (isLeft)
@@ -19,7 +20,7 @@ import Nagare.Dsl.Prelude hiding ((<.>))
 import Nagare.Inventory.Adapters.CredentialTemplate (materializeCredentialWith, materializeLocalObjectStoreCredentialWith)
 import Nagare.Inventory.Backup
   ( ScheduledBackupReceipt (..)
-  , ScheduledReceiptExpectation (scheduledObjective)
+  , ScheduledReceiptExpectation (scheduledFormat, scheduledObjective)
   , parseScheduledBackupReceipt
   )
 import Nagare.Inventory.BackupFreshness (RecoveryPointObjective (..))
@@ -143,6 +144,23 @@ signingKeyEscrowTests =
       assertBool
         "a receipt for another database derived an expectation"
         (isLeft (escrowReceiptExpectation escrow prefix (signedReceipt (metadataFor "other" Nothing) keyBytes sourceUid)))
+  , testCase "EP-289: a PostgreSQL server's escrow covers its chain points, under either format" $ do
+      escrowFormats escrow @?= ["sql.gz", "pgchain.tar"]
+      escrowFormats escrow {format = "pgchain.tar"} @?= ["pgchain.tar", "sql.gz"]
+      escrowFormats appEscrow @?= ["dump.gz"]
+      escrowDecision escrow escrow {format = "pgchain.tar"} @?= AlreadyEscrowed
+      escrowDecision escrow escrow {format = "rdb.gz"} @?= DifferentEscrow
+      escrowDecision appEscrow appEscrow {format = "sql.gz"} @?= DifferentEscrow
+      let prefix = "gs://bucket/databases/mydb/"
+          chainMetadata = case hourlyMetadata of
+            Aeson.Object fields -> Aeson.Object (KeyMap.insert "format" (Aeson.String "pgchain.tar") fields)
+            other -> other
+          bytes = signedReceiptAt (prefix <> runId <> ".pgchain.tar") chainMetadata keyBytes sourceUid
+      expectation <- either (assertFailure . T.unpack) pure (escrowReceiptExpectation escrow prefix bytes)
+      scheduledFormat expectation @?= "pgchain.tar"
+      receipt <- either (assertFailure . T.unpack) pure (parseScheduledBackupReceipt expectation (prefix <> runId <> ".pgchain.tar.receipt.json") keyHex bytes)
+      scheduledObjectAddress receipt @?= prefix <> runId <> ".pgchain.tar"
+      assertBool "an app database's escrow verified a chain point" (isLeft (escrowReceiptExpectation appEscrow prefix bytes))
   ]
   where
     runId = "11111111-1111-1111-1111-111111111111"

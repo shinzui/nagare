@@ -13,7 +13,7 @@ import Data.Map qualified as Map
 import Data.Set qualified as Set
 import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
-import Nagare.Cli.Data.SigningKeyEscrow (decryptEscrow, escrowedReceiptEvidence)
+import Nagare.Cli.Data.SigningKeyEscrow (decryptEscrow, escrowedChainEvidence)
 import Nagare.Cli.Inventory.Adapters (inventoryKubernetesAdapter)
 import Nagare.Cli.Inventory.Planning (inventoryPlanRegistryWithNative)
 import Nagare.Cli.Runtime.Error (dieT)
@@ -31,6 +31,7 @@ import Nagare.Inventory.LineageHistory (memberLineage)
 import Nagare.Inventory.Plan qualified as InventoryPlan
 import Nagare.Inventory.RebuildRestore (RebuildRestoreRequest (..), compileRebuildRestoreScope)
 import Nagare.Inventory.Restore (restoreTargetPins)
+import Nagare.Inventory.SigningKeyEscrow (escrowFormats)
 import Nagare.Inventory.Status qualified as InventoryStatus
 import Nagare.Inventory.Store qualified as InventoryStore
 import Nagare.Resource.Inventory qualified as ResourceInventory
@@ -90,13 +91,19 @@ runRebuildRestorePlan mctx database namespaceName restoreKey escrowPath bucketAr
     (dieT "the escrow belongs to another context, database or namespace")
   backend <- resolveStoreBackend mctx bucketArg
   let prefix = storePrefixUrl backend (dbBackupKeyPrefix database)
-      suffix = "." <> escrow ^. #format <> ".receipt.json"
   backupId <-
-    maybe
-      (dieT "the rebuild's recovery point is not a scheduled backup of this database in the selected store")
-      pure
-      (T.stripPrefix prefix (point ^. #receipt) >>= T.stripSuffix suffix)
-  evidence <- escrowedReceiptEvidence escrow backend backupId offline >>= either dieT pure
+    case [ run
+         | format <- escrowFormats escrow
+         , Just run <- [T.stripPrefix prefix (point ^. #receipt) >>= T.stripSuffix ("." <> format <> ".receipt.json")]
+         ] of
+      [run] -> pure run
+      _ -> dieT "the rebuild's recovery point is not a scheduled backup of this database in the selected store"
+  -- EP-289: a chain point loads with every run it depends on, each verified
+  -- with the same escrowed key.
+  chain <- escrowedChainEvidence escrow backend backupId offline >>= either dieT pure
+  (bases, evidence) <- case reverse chain of
+    selected : earlier -> pure (reverse earlier, selected)
+    [] -> dieT "the recovery point's chain has no runs"
   let request =
         RebuildRestoreRequest
           { database = database
@@ -108,6 +115,7 @@ runRebuildRestorePlan mctx database namespaceName restoreKey escrowPath bucketAr
           , lineage = lineage
           , escrowPvcUid = escrow ^. #pvcUid
           , evidence = evidence
+          , chainEvidence = bases
           , backend = backend
           , source = Resource.SourceLocation ("db restore-rebuilt/" <> database) restoreKey
           }

@@ -18,6 +18,7 @@ module Nagare.Database.Restore
   , dumpMount
   , renderAppDatabaseRestoreJob
   , renderRebuildRestoreJob
+  , rebuildRestoreContainer
   , renderRedisScratchService
   , renderRedisScratchStatefulSet
   , renderRedisScratchVerifyJob
@@ -122,25 +123,25 @@ renderRestoreJob i = renderJobWith (i ^. #engine == ClickHouse) (restoreContaine
 --   then shuts down without saving, loads the file whole when its container
 --   restarts, and must report exactly the key count the RDB holds.
 renderRebuildRestoreJob :: RestoreJobInputs -> ByteString
-renderRebuildRestoreJob i =
-  renderJobWith
-    (i ^. #engine /= Postgres)
-    ( object
-        [ "name" .= ("restore" :: Text)
-        , "image" .= (i ^. #clientImage)
-        , "command" .= toJSON ["/bin/sh" :: Text, "-c"]
-        , "args" .= toJSON [rebuildRestoreShell (i ^. #engine) (i ^. #serviceHost) (maybe "" (^. #scratchDatabase) (i ^. #verifiedSource)) <> enDatastoreRecovery i]
-        , "env" .= toJSON (restoreEnv (i ^. #engine) (i ^. #secretName))
-        , "volumeMounts"
-            .= toJSON
-              ( dumpMount
-                  : [ object ["name" .= ("source-data" :: Text), "mountPath" .= ("/source-data" :: Text)]
-                    | i ^. #engine /= Postgres
-                    ]
-              )
-        ]
-    )
-    i
+renderRebuildRestoreJob i = renderJobWith (i ^. #engine /= Postgres) (rebuildRestoreContainer i) i
+
+-- | The container that loads a rebuilt database from @/dump@.
+rebuildRestoreContainer :: RestoreJobInputs -> Value
+rebuildRestoreContainer i =
+  object
+    [ "name" .= ("restore" :: Text)
+    , "image" .= (i ^. #clientImage)
+    , "command" .= toJSON ["/bin/sh" :: Text, "-c"]
+    , "args" .= toJSON [rebuildRestoreShell (i ^. #engine) (i ^. #serviceHost) (maybe "" (^. #scratchDatabase) (i ^. #verifiedSource)) <> enDatastoreRecovery i]
+    , "env" .= toJSON (restoreEnv (i ^. #engine) (i ^. #secretName))
+    , "volumeMounts"
+        .= toJSON
+          ( dumpMount
+              : [ object ["name" .= ("source-data" :: Text), "mountPath" .= ("/source-data" :: Text)]
+                | i ^. #engine /= Postgres
+                ]
+          )
+    ]
 
 -- | F147: En stamps every grant with a PostgreSQL transaction id, and a dump
 -- does not carry that counter. In the new database it restarts behind the

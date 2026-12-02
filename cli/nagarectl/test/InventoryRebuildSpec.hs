@@ -22,6 +22,7 @@ import Nagare.Dsl.AppDatabase (noDatabasePrivileges)
 import Nagare.Dsl.Prelude
 import Nagare.Inventory.Adapter
 import Nagare.Inventory.Backup (ScheduledBackupReceipt (..))
+import Nagare.Inventory.BackupChain (ChainLink (..))
 import Nagare.Inventory.Digest (contentDigest)
 import Nagare.Inventory.Execute hiding (withProcessLock)
 import Nagare.Inventory.Journal (operationIdText)
@@ -213,6 +214,26 @@ inventoryRebuildTests =
         assertBool "a receipt verified with another incarnation's escrow compiled" ("escrow of another incarnation" `T.isInfixOf` refusal restoreRequest {escrowPvcUid = uid "uid-other-pvc"})
         assertBool "another receipt than the named recovery point compiled" ("not the recovery point the rebuild named" `T.isInfixOf` refusal restoreRequest {evidence = restoreEvidence {scheduledReceiptDigest = contentDigest "another receipt"}})
         assertBool "a fresh rebuild authorized a restore" ("names no recovery point" `T.isInfixOf` refusal restoreRequest {lineage = restoreLineage & #proof . #source .~ Fresh})
+    , testCase "EP-289: a rebuild restore of a chain point loads every link the escrowed key verified" $ do
+        let chainObject run = storeObjectUrl restoreBackend ("databases/pg/" <> run <> ".pgchain.tar")
+            evidenceOf run chained digest = ScheduledReceiptEvidence (ScheduledBackupReceipt (uid run) (chainObject run) (T.replicate 64 "a") (contentDigest "schedule") Nothing (Just chained)) "11" "12" 100 10 digest
+            full = evidenceOf "job-0" (ChainLink "job-0" Nothing Nothing Nothing) (contentDigest "receipt 0")
+            middle = evidenceOf "job-1" (ChainLink "job-0" (Just "job-0") (Just (contentDigest "receipt 0")) Nothing) (contentDigest "receipt 1")
+            latest = evidenceOf "job-2" (ChainLink "job-0" (Just "job-1") (Just (contentDigest "receipt 1")) Nothing) (contentDigest "receipt 2")
+            named = restoreLineage & #proof . #source .~ FromRecoveryPoint (RecoveryPoint ScheduledRecoveryPoint (chainObject "job-2" <> ".receipt.json") (contentDigest "receipt 2"))
+            chainRequest bases = restoreRequest {evidence = latest, chainEvidence = bases, lineage = named}
+            compiled request = compileRebuildRestoreScope request Fixtures.databaseScope Fixtures.databaseNative
+            refusal request = either (\errors -> T.intercalate "; " [err ^. #message | err <- NE.toList errors]) (const "") (compiled request)
+        case compiled (chainRequest [full, middle]) of
+          Left errors -> assertFailure (show errors)
+          Right (scope, native) -> do
+            Map.lookup "restore.backup.chain" (scopeOverrides scope) @?= Just "job-0,job-1,job-2"
+            let job = T.concat [TE.decodeUtf8 bytes | (_, bytes) <- Map.elems native]
+            assertBool "the Job does not combine the links" ("pg_combinebackup" `T.isInfixOf` job)
+            assertBool "the Job does not refuse a non-empty database" ("refusing to restore over data" `T.isInfixOf` job)
+        assertBool "a chain without its full compiled" (not (T.null (refusal (chainRequest [middle]))))
+        assertBool "reordered bases compiled" (not (T.null (refusal (chainRequest [middle, full]))))
+        assertBool "a logical point compiled with bases" ("only a chain point" `T.isInfixOf` refusal restoreRequest {chainEvidence = [full]})
     ]
   where
     accepted = Just (uid "uid-accepted")
@@ -257,6 +278,7 @@ restoreRequest =
     , lineage = restoreLineage
     , escrowPvcUid = uid "uid-old-pvc"
     , evidence = restoreEvidence
+    , chainEvidence = []
     , backend = restoreBackend
     , source = SourceLocation "test" "rebuild-restore"
     }

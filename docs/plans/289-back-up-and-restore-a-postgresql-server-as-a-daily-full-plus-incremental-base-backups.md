@@ -89,8 +89,12 @@ It is the second child of MasterPlan 40
   directory store and fake `pg_combinebackup`, `pg_ctl` and `pg_dump`: an altered archive or
   another receipt version fails, links combine oldest first, and a chain of one is the full.
   Full nagarectl suite green. The combine runs on a real server in M6's confirmation.
-- [ ] M5: `db verify-escrowed-backup` and `db restore-rebuilt` accept a chain point, verifying
-  every link with the escrowed key. Evidence: rebuild-restore tests.
+- [x] M5 (2026-12-02): `db verify-escrowed-backup` and `db restore-rebuilt` accept a chain point,
+  verifying every link with the escrowed key. Evidence: "EP-289: a rebuild restore of a chain
+  point loads every link the escrowed key verified" (the Job combines the links and keeps the
+  empty-database refusal; a chain without its full, reordered bases and a logical point with
+  bases are refused) and "EP-289: a PostgreSQL server's escrow covers its chain points, under
+  either format" pass; full nagarectl suite green.
 - [ ] M6: PostgreSQL 17+ servers are given the chain producer; the local confirmation passes
   end to end (produce, ingest, grade, scratch restore, delete an increment and see the breach);
   user and runbook pages describe it. Evidence: the transcript summary in this section.
@@ -142,6 +146,12 @@ It is the second child of MasterPlan 40
   `source`. The source container fetches the named run's receipt and checks its HMAC, run id,
   `chain.state` and `source` against this run's probe, so the state needs neither.
   `scheduledProducer` waits for M6, its first caller.
+  Date: 2026-12-02
+
+- Decision: A PostgreSQL server's escrow covers both of its formats (`sql.gz` and
+  `pgchain.tar`), because the schedule keeps its signing Secret when M6 switches the producer.
+  Verification reads a run under either format, and re-escrowing after the switch reports the
+  escrow as already taken instead of refusing a "different" one.
   Date: 2026-12-02
 
 - Decision: A chain restore is a scratch restore only (M4); `db restore --recovery-backup` on a

@@ -6,9 +6,11 @@
 module Nagare.Inventory.ChainRestore
   ( chainedRun
   , chainRestoreLinks
+  , evidenceChainLinks
   )
 where
 
+import Control.Monad (forM)
 import Data.Generics.Labels ()
 import Data.Map.Strict qualified as Map
 import Data.Text qualified as T
@@ -16,10 +18,11 @@ import Nagare.Cluster.GcsJob (StoreBackend, storeObjectUrl)
 import Nagare.Database.Backup.PostgresChain (pgChainFormat)
 import Nagare.Database.ChainRestore (ChainRestoreLink (..))
 import Nagare.Dsl.Prelude
+import Nagare.Inventory.Backup (ScheduledBackupReceipt (..))
 import Nagare.Inventory.BackupChain (chainBreakText, resolveChain)
-import Nagare.Inventory.ScheduledReceipt (acceptedChainRun)
+import Nagare.Inventory.ScheduledReceipt (ScheduledReceiptEvidence (..), acceptedChainRun, receiptChainRun)
 import Nagare.Resource.Inventory (ScopeDeclaration, scopeOverrides)
-import Nagare.Resource.Types (digestText, mkContentDigest)
+import Nagare.Resource.Types (digestText, mkContentDigest, physicalIdentityText)
 
 -- | Whether an accepted scheduled run was ingested from a chain receipt.
 chainedRun :: ScopeDeclaration -> Bool
@@ -77,3 +80,36 @@ chainRestoreLinks backend database sourceScope bases selected = do
           , receiptVersion = receiptVersion'
           , receiptSha256 = receiptSha
           }
+
+-- | The links of a chain point verified with an escrowed key (a rebuild
+-- restore, EP-289 M5), oldest first: the bases' evidence as given, then the
+-- selected run's. Refuses unless they are exactly its chain, each stored at
+-- the database's chain address.
+evidenceChainLinks :: StoreBackend -> Text -> [ScheduledReceiptEvidence] -> ScheduledReceiptEvidence -> Either Text [ChainRestoreLink]
+evidenceChainLinks backend database bases selected = do
+  let evidence = bases <> [selected]
+      runs = map receiptChainRun evidence
+      byRun = Map.fromList [(r ^. #run, r) | r <- runs]
+      selectedRun = receiptChainRun selected
+  unless (isJust (scheduledChain (scheduledReceipt selected))) (Left "the recovery point is not part of a chain")
+  resolved <- first (chainBreakText (selectedRun ^. #run)) (resolveChain byRun (selectedRun ^. #run))
+  unless
+    (map (^. #run) resolved == map (^. #run) runs && Map.size byRun == length runs)
+    (Left "the verified bases are not exactly the recovery point's chain")
+  forM evidence $ \one -> do
+    let receipt = scheduledReceipt one
+        run' = physicalIdentityText (scheduledJobUid receipt)
+        objectUrl' = scheduledObjectAddress receipt
+    unless
+      (objectUrl' == storeObjectUrl backend ("databases/" <> database <> "/" <> run' <> "." <> pgChainFormat))
+      (Left "a chain run is not stored at this database's chain address")
+    pure
+      ChainRestoreLink
+        { run = run'
+        , objectUrl = objectUrl'
+        , objectVersion = scheduledObjectVersion one
+        , objectSha256 = scheduledSha256 receipt
+        , receiptUrl = objectUrl' <> ".receipt.json"
+        , receiptVersion = scheduledReceiptVersion one
+        , receiptSha256 = digestText (scheduledReceiptDigest one)
+        }

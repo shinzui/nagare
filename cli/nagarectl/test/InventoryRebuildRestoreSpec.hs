@@ -252,6 +252,7 @@ engineRequest engine =
     , lineage = (lineageFor extension) {resource = member (fst (engineDatabase engine)) "persistentvolumeclaim"}
     , escrowPvcUid = uid "uid-old-pvc"
     , evidence = evidenceFor extension
+    , chainEvidence = []
     , backend = testBackend
     , source = SourceLocation "test" "rebuild-restore"
     }

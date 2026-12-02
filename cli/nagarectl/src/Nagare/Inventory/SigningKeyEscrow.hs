@@ -9,6 +9,7 @@ module Nagare.Inventory.SigningKeyEscrow
   ( SigningKeyEscrow (..)
   , EscrowSourceKind (..)
   , escrowObjectPrefix
+  , escrowFormats
   , renderSigningKeyEscrow
   , parseSigningKeyEscrow
   , escrowReceiptExpectation
@@ -28,6 +29,7 @@ import Data.Text qualified as T
 import Data.Yaml qualified as Yaml
 import Nagare.Database.AppDatabase.Backup (appDatabaseBackupKeyPrefix, appDatabaseBackupScheduleName)
 import Nagare.Database.Backup (dbBackupKeyPrefix)
+import Nagare.Database.Backup.PostgresChain (pgChainFormat)
 import Nagare.Dsl.Prelude hiding ((.=))
 import Nagare.Inventory.BackupReceipt
   ( ScheduledReceiptExpectation (..)
@@ -75,7 +77,7 @@ data EscrowDecision
 
 escrowDecision :: SigningKeyEscrow -> SigningKeyEscrow -> EscrowDecision
 escrowDecision stored new
-  | stored == new = AlreadyEscrowed
+  | stored == new {format = format stored} && format new `elem` escrowFormats stored = AlreadyEscrowed
   | context stored == context new
       && namespace stored == namespace new
       && database stored == database new
@@ -161,6 +163,16 @@ escrowReceiptDatabases receiptBytes = do
           Right held
     _ -> Left "scheduled receipt names no databases"
 
+-- | The archive formats an escrow verifies. A PostgreSQL server's schedule
+-- signs logical dumps or, from PostgreSQL 17, chain points (EP-289) with the
+-- same key, so its escrow, written under either format, covers both.
+escrowFormats :: SigningKeyEscrow -> [Text]
+escrowFormats escrow
+  | sourceKind escrow == DatabaseEscrow && format escrow `elem` postgres = format escrow : filter (/= format escrow) postgres
+  | otherwise = [format escrow]
+  where
+    postgres = ["sql.gz", pgChainFormat]
+
 -- | Derive a receipt expectation without the cluster. The source incarnation
 -- comes from the escrow; the schedule metadata comes from the receipt itself,
 -- whose HMAC covers it, and must name this escrow's database and format.
@@ -192,9 +204,12 @@ escrowReceiptExpectation escrow objectPrefix receiptBytes = do
     ( field nameField == Just (String (database escrow))
         && field "namespace" == Just (String (namespace escrow))
         && field "schedule" == Just (String scheduleName)
-        && field "format" == Just (String (format escrow))
+        && field "format" `elem` map (Just . String) (escrowFormats escrow)
     )
     (Left "scheduled receipt belongs to another database, namespace or format than the escrow")
+  receiptFormat <- case field "format" of
+    Just (String selected) -> Right selected
+    _ -> Left "scheduled receipt metadata lacks a format"
   revision <- case field "scheduleRevision" of
     Just (String digest) -> mkContentDigest digest
     _ -> Left "scheduled receipt metadata lacks a schedule revision"
@@ -205,7 +220,7 @@ escrowReceiptExpectation escrow objectPrefix receiptBytes = do
   pure
     ScheduledReceiptExpectation
       { scheduledObjectPrefix = objectPrefix
-      , scheduledFormat = format escrow
+      , scheduledFormat = receiptFormat
       , scheduledKeep = keep
       , scheduledPolicyRevision = revision
       , scheduledMetadataDigest = contentDigest metadataBytes
