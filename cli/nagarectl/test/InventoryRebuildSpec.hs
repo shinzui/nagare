@@ -235,7 +235,7 @@ restoreBackend :: StoreBackend
 restoreBackend = GcsBackend "project" "bucket"
 
 restoreEvidence :: ScheduledReceiptEvidence
-restoreEvidence = ScheduledReceiptEvidence (ScheduledBackupReceipt (uid "job-1") restoreObject (T.replicate 64 "a") (contentDigest "schedule") Nothing) "11" "12" 100 10 (contentDigest "receipt bytes")
+restoreEvidence = ScheduledReceiptEvidence (ScheduledBackupReceipt (uid "job-1") restoreObject (T.replicate 64 "a") (contentDigest "schedule") Nothing Nothing) "11" "12" 100 10 (contentDigest "receipt bytes")
 
 restoreLineage :: RebuildLineage
 restoreLineage =

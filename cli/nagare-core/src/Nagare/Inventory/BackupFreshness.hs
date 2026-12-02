@@ -5,6 +5,7 @@ module Nagare.Inventory.BackupFreshness
   , RecoveryPointObjective (..)
   , RecoveryPointGrade (..)
   , backupFreshness
+  , gradeRecoveryPoints
   , newestRecoveryPoint
   , renderBackupFreshness
   , recoveryPointDetail
@@ -115,15 +116,41 @@ data RecoveryPointGrade = RecoveryPointGrade
   { objective :: !RecoveryPointObjective
   , freshness :: !BackupFreshness
   , latestPending :: !Bool
+  , chainBreak :: !(Maybe Text)
+  -- ^ EP-288: set when a point newer than the graded one has a broken chain,
+  -- naming the point and the run that breaks it. Such a grade is a breach.
   }
   deriving stock (Eq, Show, Generic)
+
+-- | Grade one source from its verified points (time, awaiting ingestion) and
+-- its points whose chain is broken (time, the break's detail). A broken point
+-- at least as new as the newest intact one breaches the objective whatever
+-- that intact point's age, and the grade names the break (EP-288, IR-56
+-- AC-2): the newest recovery point is not restorable.
+gradeRecoveryPoints :: RecoveryPointObjective -> UTCTime -> [(UTCTime, Bool)] -> [(UTCTime, Text)] -> RecoveryPointGrade
+gradeRecoveryPoints selected now points breaks =
+  RecoveryPointGrade
+    { objective = selected
+    , freshness = case (newestBreak, graded) of
+        (Just _, Fresh age) -> Breached age
+        (Just _, Deteriorating age) -> Breached age
+        _ -> graded
+    , latestPending = not (null points) && not (any (\(time, pending) -> time == newest && not pending) points)
+    , chainBreak = newestBreak
+    }
+  where
+    graded = backupFreshness selected now (map fst points)
+    newest = maximum (map fst points)
+    newestBreak = case sortOn (Down . fst) breaks of
+      (time, detail) : _ | null points || time >= newest -> Just detail
+      _ -> Nothing
 
 renderBackupFreshness :: RecoveryPointGrade -> Text
 renderBackupFreshness grade = "Recovery-point freshness: " <> recoveryPointDetail grade
 
 recoveryPointDetail :: RecoveryPointGrade -> Text
-recoveryPointDetail (RecoveryPointGrade selected value pending) =
-  case value of
+recoveryPointDetail (RecoveryPointGrade selected value pending broken) =
+  maybe id (\detail text -> text <> "; " <> detail) broken $ case value of
     Fresh age -> "healthy; age=" <> seconds age <> "; objective=" <> name <> pendingNote
     Deteriorating age -> "warning; age=" <> seconds age <> "; " <> name <> " objective at risk" <> pendingNote
     Breached age -> "unhealthy; age=" <> seconds age <> "; " <> name <> " objective breached" <> pendingNote

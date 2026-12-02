@@ -53,9 +53,10 @@ import Nagare.Database.Prune (PruneJobInputs (..), renderScheduledPruneJob, rend
 import Nagare.Dsl.Prelude hiding ((.=))
 import Nagare.Dsl.Types (mkServiceName)
 import Nagare.Inventory.BackupFreshness (RecoveryPointObjective, recoveryPointThresholds)
-import Nagare.Inventory.BackupRetention (RetentionPolicy, RetentionSplit (..), retentionPolicyText, splitByRetention)
+import Nagare.Inventory.BackupRetention (RetentionPolicy, retentionPolicyText)
 import Nagare.Inventory.Digest (contentDigest)
 import Nagare.Inventory.Kubernetes (bindKubernetesObject)
+import Nagare.Inventory.ScheduledPruneChain (chainPastPolicy)
 import Nagare.Inventory.ScheduledStore (ListedObject (..))
 import Nagare.Inventory.Store (RetainedIncarnation (..), ScopeRevision (..))
 import Nagare.Resource.Inventory
@@ -257,20 +258,9 @@ selectScheduledPruneCandidates source schedule bucketAddress prefix format polic
       (Set.fromList [run | scope <- scopes, sameSource scope, Just run <- [Map.lookup "scheduled.backup.id" (fields scope)]])
       (Set.fromList (mapMaybe (T.stripPrefix bucketAddress) (Set.toList expected)))
       listed
-  split <- splitByRetention policy objective now [(entry, time) | (entry, Just time) <- entries]
-  let eligible = pastPolicy split
-  pure
-    ( sortOn
-        scheduledPruneCompleted
-        ( filter
-            ( \entry ->
-                Set.notMember
-                  (scopeIdText (scheduledPruneScope entry))
-                  protected
-            )
-            eligible
-        )
-    )
+  -- EP-288: a protected run's and a kept run's bases are kept too.
+  past <- chainPastPolicy policy objective now protected backups [(scheduledPruneScope entry, time) | (entry, Just time) <- entries]
+  pure (sortOn scheduledPruneCompleted [entry | (entry, _) <- entries, scheduledPruneScope entry `elem` past])
 
 accepted ::
   Text ->
@@ -534,7 +524,7 @@ acceptedPastPolicy policy now source schedule current = do
         , Set.notMember (scopeIdText (scopeId scope)) pruned
         ]
   points <- traverse (\scope -> (scopeId scope,) <$> acceptedRecoveryPoint scope) runs
-  pastPolicy <$> splitByRetention policy widestObjective now [(name, time) | (name, Just time) <- points]
+  chainPastPolicy policy widestObjective now Set.empty runs [(name, time) | (name, Just time) <- points]
 
 -- | The objective preset with the widest breach window.
 widestObjective :: RecoveryPointObjective
@@ -591,9 +581,9 @@ scheduledPruneRetentionAdmission policy now acceptedScopes reviewed = do
     unless
       (lookup backupName points /= Just Nothing)
       (Left "pruned scheduled receipt has no signed recovery point")
-    split <- splitByRetention policy widestObjective now [(name, time) | (name, Just time) <- points]
+    past <- chainPastPolicy policy widestObjective now Set.empty siblings [(scopeId scope, time) | (scope, (_, Just time)) <- zip siblings points]
     unless
-      (backupName `elem` pastPolicy split)
+      (backupName `elem` map scopeIdText past)
       (Left "scheduled prune would remove a recovery point the retention policy keeps (the newest, one inside the keep-all window, or the newest of its day)")
 
 lowerHex :: Char -> Bool

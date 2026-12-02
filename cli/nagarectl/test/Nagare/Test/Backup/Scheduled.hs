@@ -128,9 +128,9 @@ scheduledReceiptTests =
       backupFreshness DailyRecoveryPoint now [ago 93600] @?= Breached 93600
       map parseRecoveryPointObjective ["hourly", "daily"] @?= [Right HourlyRecoveryPoint, Right DailyRecoveryPoint]
       assertBool "an unknown objective was accepted" (isLeft (parseRecoveryPointObjective "weekly"))
-      recoveryPointDetail (RecoveryPointGrade DailyRecoveryPoint (Fresh 600) True)
+      recoveryPointDetail (RecoveryPointGrade DailyRecoveryPoint (Fresh 600) True Nothing)
         @?= "healthy; age=600s; objective=daily; newest point is verified and awaits reviewed ingestion"
-      recoveryPointDetail (RecoveryPointGrade HourlyRecoveryPoint (Breached 3600) False)
+      recoveryPointDetail (RecoveryPointGrade HourlyRecoveryPoint (Breached 3600) False Nothing)
         @?= "unhealthy; age=3600s; hourly objective breached"
   , testCase "hourly schedules start at their name's minute offset; daily is unchanged (EP-238 M3)" $ do
       map
@@ -590,6 +590,7 @@ scheduledReceiptTests =
               object
               (T.replicate 64 "a")
               (contentDigest "schedule revision")
+              Nothing
               Nothing
           evidence =
             ScheduledReceiptEvidence

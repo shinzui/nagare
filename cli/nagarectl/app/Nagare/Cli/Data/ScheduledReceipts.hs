@@ -21,6 +21,8 @@ import Control.Monad (forM, forM_)
 import Data.ByteString (ByteString)
 import Data.Foldable (toList)
 import Data.Generics.Labels ()
+import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
+import Data.List (partition)
 import Data.List.NonEmpty qualified as NE
 import Data.Map qualified as Map
 import Data.Maybe (catMaybes)
@@ -50,7 +52,7 @@ import Nagare.Dsl.Prelude
 import Nagare.Inventory.Adapter qualified as InventoryAdapter
 import Nagare.Inventory.AppDatabase (AppDatabaseScheduleSource (..), appDatabaseScheduleSource, quiescedRoles, scheduleSuspended)
 import Nagare.Inventory.Backup
-  ( ScheduledBackupReceipt (scheduledRecoveryPoint)
+  ( ScheduledBackupReceipt (scheduledChain, scheduledRecoveryPoint)
   , ScheduledReceiptExpectation
     ( ScheduledReceiptExpectation
     , scheduledFormat
@@ -63,10 +65,11 @@ import Nagare.Inventory.Backup
   , scheduledReceiptExpectationFromCronJob
   , scheduledVolumeReceiptExpectationFromCronJob
   )
+import Nagare.Inventory.BackupChain (chainBreakText, resolveChainWith)
 import Nagare.Inventory.BackupFreshness
   ( BackupFreshness (Fresh)
-  , RecoveryPointGrade (RecoveryPointGrade)
-  , backupFreshness
+  , RecoveryPointGrade
+  , gradeRecoveryPoints
   , newestRecoveryPoint
   , renderBackupFreshness
   )
@@ -93,21 +96,25 @@ import Nagare.Inventory.ScheduledIngest
       , ingestSourceRevision
       )
   , ScheduledIngestSource (IngestAppDatabase, IngestDatabase, IngestVolume)
-  , compileScheduledIngestBatchWithHistory
+  , acceptedChainBases
+  , compileScheduledIngestBatchWithChain
   , pendingScheduledRuns
   , scheduledIngestEvidenceMatches
   )
 import Nagare.Inventory.ScheduledPrune (acceptedPastPolicy)
 import Nagare.Inventory.ScheduledReceipt
   ( ScheduledReceiptEvidence (scheduledReceipt)
+  , acceptedChainRun
   , classifyScheduledListingKeys
   , inspectScheduledReceipt
+  , listedChainRun
+  , receiptChainRun
   , verifyAcceptedScheduledReceiptPoint
   )
 import Nagare.Inventory.ScheduledStatus (ScheduledStatusKind (..), scheduledStatusSources)
 import Nagare.Inventory.ScheduledStore
   ( ListedObject (listedKey, listedModified)
-  , ObjectReader (listObjectEntries, listObjectKeys)
+  , ObjectReader (listObjectEntries, listObjectKeys, listObjectVersions, readObjectToFile)
   , readSecretField
   )
 import Nagare.Inventory.Status qualified as InventoryStatus
@@ -483,6 +490,43 @@ scheduledReceiptScanSource scan source = do
                       (Map.keys accepted <> map fst recognized)
                   )
               hasPart selected isObject = (selected, isObject) `elem` recognized
+          -- EP-288: a point counts only with its whole chain. An accepted
+          -- base is checked by its pinned versions still being listed, a base
+          -- not yet accepted by its authenticated receipt and listed archive.
+          versionsRef <- newIORef Nothing
+          let liveVersions = do
+                cached <- readIORef versionsRef
+                case cached of
+                  Just found -> pure found
+                  Nothing -> do
+                    found <- either (const Set.empty) Set.fromList <$> listObjectVersions reader keyPrefix
+                    writeIORef versionsRef (Just found)
+                    pure found
+              pinned scope field versionField = do
+                address <- Map.lookup field (ResourceInventory.scopeOverrides scope)
+                key <- T.stripPrefix bucketPrefix address
+                version <- Map.lookup versionField (ResourceInventory.scopeOverrides scope)
+                pure (key, version)
+              lookupRun run
+                | not (hasPart run True && hasPart run False) = pure Nothing
+                | otherwise = case Map.lookup run accepted of
+                    Just scope
+                      | Set.member (Resource.scopeIdText (ResourceInventory.scopeId scope)) pruned -> pure Nothing
+                      | otherwise -> do
+                          live <- liveVersions
+                          let held = all (maybe False (`Set.member` live)) [pinned scope "scheduled.backup.object" "scheduled.backup.object.version", pinned scope "scheduled.backup.receipt" "scheduled.backup.receipt.version"]
+                          pure (if held then acceptedChainRun scope else Nothing)
+                    Nothing -> listedChainRun (readObjectToFile reader) signingKey (prefix <> run <> "." <> scheduledFormat expectation <> ".receipt.json") Nothing run
+              checkChain self (label, point) = case (point, self) of
+                (Just (stamped, _), Just start)
+                  | Just _ <- start ^. #link >>= (^. #base) -> do
+                      walked <- resolveChainWith lookupRun start
+                      pure $ case walked of
+                        Right _ -> (label, point, Nothing)
+                        Left broken ->
+                          let detail = chainBreakText (start ^. #run) broken
+                           in (label <> "; chain broken: " <> detail, Nothing, Just (stamped, detail))
+                _ -> pure (label, point, Nothing)
           let row selected = do
                 let objectPresent = hasPart selected True
                     receiptPresent = hasPart selected False
@@ -492,10 +536,10 @@ scheduledReceiptScanSource scan source = do
                         False
                         ((`Set.member` pruned) . Resource.scopeIdText . ResourceInventory.scopeId)
                         acceptedScope
-                    unresolved message = pure (message, Nothing)
+                    unresolved message = pure (message, Nothing, Nothing)
                     acceptedPoint stamp = fmap (\at -> (at, False)) stamp
                     point = scheduledRecoveryPoint . scheduledReceipt
-                (status, recoveryPoint) <- case (objectPresent, receiptPresent, acceptedPrune) of
+                (status, recoveryPoint, broken) <- case (objectPresent, receiptPresent, acceptedPrune) of
                   (False, False, True) -> unresolved "pruned"
                   (True, _, True) -> unresolved "unresolved: pruned backup object reappeared"
                   (_, True, True) -> unresolved "unresolved: pruned receipt reappeared"
@@ -514,7 +558,7 @@ scheduledReceiptScanSource scan source = do
                         if sameSchedule
                           then inspectScheduledReceipt reader expectation selected signingKey
                           else pure (Left "accepted historical schedule revision")
-                      case inspected of
+                      checkChain (acceptedChainRun scope) =<< case inspected of
                         Right evidence
                           | scheduledIngestEvidenceMatches scope evidence ->
                               pure (acceptedStatus, acceptedPoint (point evidence))
@@ -533,42 +577,45 @@ scheduledReceiptScanSource scan source = do
                               checked
                     Nothing -> do
                       inspected <- inspectScheduledReceipt reader expectation selected signingKey
-                      pure $
-                        either
-                          (\reason -> ("unresolved: " <> reason, Nothing))
-                          ( \evidence ->
-                              ( "verified; ingestion pending"
-                              , fmap (\at -> (at, True)) (point evidence)
-                              )
-                          )
-                          inspected
-                pure (selected <> "  " <> status, recoveryPoint)
+                      case inspected of
+                        Left reason -> pure ("unresolved: " <> reason, Nothing, Nothing)
+                        Right evidence ->
+                          checkChain
+                            (Just (receiptChainRun evidence))
+                            ( "verified; ingestion pending"
+                            , fmap (\at -> (at, True)) (point evidence)
+                            )
+                pure (selected <> "  " <> status, recoveryPoint, broken)
           case scan of
             FullListing -> do
               rows <- forM candidates row
-              pure (Right (rows <> [("unresolved provider key: " <> key, Nothing) | key <- unknown]))
+              pure (Right (rows <> [("unresolved provider key: " <> key, Nothing, Nothing) | key <- unknown]))
             NewestVerified -> do
+              -- A broken point newer than the newest intact one is kept, so
+              -- the grade can name it.
+              breaks <- newIORef []
               newest <-
                 newestRecoveryPoint
                   [(selected, Map.findWithDefault (posixSecondsToUTCTime 0) selected objectTimes) | selected <- candidates]
-                  (\selected -> (\(label, point') -> (label,) <$> point') <$> row selected)
-              pure (Right [(label, Just point') | Just (label, point') <- [newest]])
+                  ( \selected -> do
+                      (label, point', broken) <- row selected
+                      forM_ broken (\found -> modifyIORef' breaks ((label, Nothing, Just found) :))
+                      pure ((label,) <$> point')
+                  )
+              brokenRows <- readIORef breaks
+              pure (Right ([(label, Just point', Nothing) | Just (label, point') <- [newest]] <> brokenRows))
   verifiedRows <- either reportFail pure listed >>= either reportFail pure
   now <- getCurrentTime
-  let points = catMaybes (map snd verifiedRows)
-      newest = maximum (map fst points)
-      latestPending =
-        not (null points)
-          && not (any (\(at, pending) -> at == newest && not pending) points)
   pure
     ScheduledReceiptReport
       { keep = scheduledKeep expectation
-      , rows = map fst verifiedRows
+      , rows = [label | (label, _, _) <- verifiedRows]
       , freshness =
-          RecoveryPointGrade
+          gradeRecoveryPoints
             (scheduledObjective expectation)
-            (backupFreshness (scheduledObjective expectation) now (map fst points))
-            latestPending
+            now
+            (catMaybes [found | (_, found, _) <- verifiedRows])
+            (catMaybes [found | (_, _, found) <- verifiedRows])
       }
 
 -- | Which scheduled runs one ingestion review names.
@@ -789,9 +836,21 @@ runReviewedScheduledSourceReceiptPlan mctx sourceSelection namespaceName bucketA
             checked <- forM (pendingScheduledRuns acceptedRuns recognized) $ \run ->
               (run,) <$> inspectRun reader run signingKey
             pure (Right ([(run, evidence) | (run, Right evidence) <- checked], [(run, reason) | (run, Left reason) <- checked]))
-  (verified, unverified) <- either dieT pure inspected >>= either dieT pure
+  (verifiedAll, unverified) <- either dieT pure inspected >>= either dieT pure
   forM_ unverified $ \(run, reason) ->
     TIO.putStrLn ("Not ingested (unresolved): " <> run <> ": " <> reason)
+  -- EP-288: a chained run is ingested only with its base accepted or in this
+  -- review; one whose base is neither waits, as does every run after it.
+  let acceptedBases = acceptedChainBases (Map.elems acceptedRuns)
+      baseOf (_, evidence) = scheduledChain (scheduledReceipt evidence) >>= (^. #base)
+      admissible = go (Map.keysSet acceptedBases) verifiedAll
+        where
+          go known runs =
+            let (ready, waiting) = partition (maybe True (`Set.member` known) . baseOf) runs
+             in if null ready then [] else ready <> go (Set.union known (Set.fromList (map fst ready))) waiting
+      verified = [entry | entry <- verifiedAll, fst entry `elem` map fst admissible]
+  forM_ [entry | entry <- verifiedAll, fst entry `notElem` map fst admissible] $ \(run, evidence) ->
+    TIO.putStrLn ("Not ingested yet: " <> run <> " depends on run " <> fromMaybe "?" (baseOf (run, evidence)) <> ", which is neither accepted nor verified in this review")
   selected <- maybe (dieT "no verified scheduled run awaits ingestion") pure (NE.nonEmpty verified)
   let request (backupId, evidence) =
         ScheduledIngestRequest
@@ -818,7 +877,7 @@ runReviewedScheduledSourceReceiptPlan mctx sourceSelection namespaceName bucketA
     either
       (dieT . T.pack . show)
       pure
-      (compileScheduledIngestBatchWithHistory pastSchedules (fmap request selected) sourceScope acceptedNative)
+      (compileScheduledIngestBatchWithChain pastSchedules acceptedBases (fmap request selected) sourceScope acceptedNative)
   forM_ compiled $ \(receiptScope', _) -> do
     case Map.lookup
       (ResourceInventory.scopeId receiptScope')

@@ -10,6 +10,7 @@ where
 import Control.Monad (forM_)
 import Data.Either (isLeft)
 import Data.Foldable (toList)
+import Data.Generics.Labels ()
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict qualified as Map
@@ -19,6 +20,7 @@ import InventoryTransactionSpec (fixtureBinding, recordingRegistryWith)
 import Nagare.Dsl.Prelude
 import Nagare.Inventory.Adapter
 import Nagare.Inventory.Backup (ScheduledBackupReceipt (..), ScheduledReceiptExpectation (..), scheduledReceiptExpectationFromCronJob)
+import Nagare.Inventory.BackupChain (ChainLink (..))
 import Nagare.Inventory.Digest (contentDigest)
 import Nagare.Inventory.Execute
 import Nagare.Inventory.Journal (operationIdText)
@@ -27,6 +29,7 @@ import Nagare.Inventory.ScheduledIngest
 import Nagare.Inventory.ScheduledReceipt (ScheduledReceiptEvidence (..))
 import Nagare.Inventory.Store
 import Nagare.Resource.Inventory
+import Nagare.Resource.Reference (Dependency (OrderedAfter))
 import Nagare.Resource.Types
 import Nagare.Test.Model.Fixtures (cronId, databaseBackend, databaseNative, databaseScope, databaseScopeId, pvcId, signingId, statefulId)
 import Test.Tasty (TestTree)
@@ -37,7 +40,47 @@ batchIngestTests =
   [ testCase "a batch ingests only listed, complete, not-yet-ingested runs" pendingRuns
   , testCase "a batch compiles each run exactly as single ingestion does, and refuses a repeat or a mixed source" batchCompile
   , testCase "a batch ingestion stopped at each operation leaves each run accepted or not on its own" stoppedBatch
+  , testCase "EP-288: a chained run is ingested only after its base, accepted or in the same batch" chainedIngest
   ]
+
+-- | EP-288: a run that names a base compiles only with that base accepted or
+-- in the same batch, at the receipt it signed; its Job is ordered after the
+-- base's ingestion Job and its scope records the chain.
+chainedIngest :: Assertion
+chainedIngest = do
+  let (baseRun, dependantRun) = (runs !! 0, runs !! 1)
+      digestOf run = contentDigest (TE.encodeUtf8 run)
+      withChain chained one = one {ingestEvidence = (ingestEvidence one) {scheduledReceipt = (scheduledReceipt (ingestEvidence one)) {scheduledChain = Just chained}}}
+      full = withChain (ChainLink baseRun Nothing Nothing Nothing) (request anyRevision baseRun)
+      dependant = withChain (ChainLink baseRun (Just baseRun) (Just (digestOf baseRun)) Nothing) (request anyRevision dependantRun)
+      jobOf scope = case [member | bundle <- scopeBundles scope, Managed member <- declarations bundle] of
+        [member] -> member
+        _ -> error "an ingestion scope has one Job"
+      batch = compileScheduledIngestBatchWithChain []
+  assertBool "a run was ingested without its base" (isLeft (batch Map.empty (dependant :| []) databaseScope databaseNative))
+  forM_ [full :| [dependant], dependant :| [full]] $ \requests -> do
+    compiled <- expectRight (batch Map.empty requests databaseScope databaseNative)
+    let byRun = Map.fromList [(Map.findWithDefault "" "scheduled.backup.id" (scopeOverrides scope), scope) | (scope, _) <- toList compiled]
+        baseJob = jobOf (byRun Map.! baseRun) ^. #identity
+        dependantScope = byRun Map.! dependantRun
+    assertBool "the dependant's Job is not ordered after its base's" (OrderedAfter baseJob `elem` (jobOf dependantScope ^. #dependencies))
+    Map.lookup "scheduled.backup.chain.base" (scopeOverrides dependantScope) @?= Just baseRun
+    Map.lookup "scheduled.backup.chain.full" (scopeOverrides dependantScope) @?= Just baseRun
+    Map.lookup "scheduled.backup.chain.base.receipt.digest" (scopeOverrides dependantScope) @?= Just (digestText (digestOf baseRun))
+    Map.lookup "scheduled.backup.chain.full" (scopeOverrides (byRun Map.! baseRun)) @?= Just baseRun
+    Map.member "scheduled.backup.chain.base" (scopeOverrides (byRun Map.! baseRun)) @?= False
+  -- An accepted base serves a later review; another receipt or a pruned base does not.
+  (fullScope, _) <- expectRight (compileScheduledIngestScope full databaseScope databaseNative)
+  let accepted = acceptedChainBases [fullScope]
+  Map.keys accepted @?= [baseRun]
+  _ <- expectRight (batch accepted (dependant :| []) databaseScope databaseNative)
+  assertBool "a base at another receipt was accepted" (isLeft (batch (fmap (fmap (const (digestOf "other"))) accepted) (dependant :| []) databaseScope databaseNative))
+  let prune = withScopeOverrides (Map.singleton "scheduled.prune.backup.scope" (scopeIdText (scopeId fullScope))) (ok (mkScopeDeclaration (ok (mkScopeId Standalone "prune")) []))
+  acceptedChainBases [fullScope, prune] @?= Map.empty
+  -- The ingestion Jobs pin the chain each receipt signed.
+  pinned <- expectRight (batch Map.empty (full :| [dependant]) databaseScope databaseNative)
+  let natives = [TE.decodeUtf8 bytes | (_, native) <- toList pinned, (_, bytes) <- Map.elems native]
+  length (filter ("\"CHAIN\"" `T.isInfixOf`) natives) @?= 2
 
 runs :: [Text]
 runs = ["11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222", "33333333-3333-3333-3333-333333333333"]
@@ -84,6 +127,7 @@ request revision run =
                     (scheduledObjectPrefix expectation <> run <> "." <> scheduledFormat expectation)
                     (T.replicate 64 "0")
                     (scheduledPolicyRevision expectation)
+                    Nothing
                     Nothing
               , scheduledObjectVersion = "1"
               , scheduledReceiptVersion = "1"

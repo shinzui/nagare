@@ -8,6 +8,9 @@ module Nagare.Inventory.ScheduledReceipt
   , verifyAcceptedScheduledReceipt
   , verifyAcceptedScheduledReceiptPoint
   , classifyScheduledListingKeys
+  , acceptedChainRun
+  , receiptChainRun
+  , listedChainRun
   )
 where
 
@@ -27,10 +30,12 @@ import Nagare.Inventory.Backup
   , ScheduledReceiptExpectation (..)
   , parseScheduledBackupReceipt
   )
+import Nagare.Inventory.BackupChain (ChainLink (..), ChainRun (..))
+import Nagare.Inventory.BackupReceipt (authenticatedReceiptChain)
 import Nagare.Inventory.Digest (contentDigest)
 import Nagare.Inventory.ScheduledStore (ObjectReader (..), StoredObject (..))
 import Nagare.Resource.Inventory (ScopeDeclaration, scopeOverrides)
-import Nagare.Resource.Types (ContentDigest, mkContentDigest)
+import Nagare.Resource.Types (ContentDigest, mkContentDigest, physicalIdentityText)
 import System.Directory (getFileSize)
 import System.IO.Temp (withSystemTempDirectory)
 
@@ -288,7 +293,7 @@ verifyAcceptedScheduledReceiptPoint reader expectedAddress scope =
       case value of
         Object root | KM.lookup "version" root == Just (Number 4) -> Right Nothing
         Object root
-          | KM.lookup "version" root == Just (Number 5)
+          | KM.lookup "version" root `elem` [Just (Number 5), Just (Number 6)]
           , Just (Object payload) <- KM.lookup "payload" root
           , Just (String stamp) <- KM.lookup "recoveryPoint" payload ->
               Just
@@ -361,3 +366,47 @@ sha256File :: FilePath -> IO Text
 sha256File path = do
   bytes <- LBS.readFile path
   pure (T.pack (show (hashlazy bytes :: Digest SHA256)))
+
+-- | An accepted run as a chain walk sees it (EP-288), from the attributes its
+-- ingestion recorded. A run ingested from a version 4 or 5 receipt has no
+-- link; malformed attributes give 'Nothing', which a walk treats as missing.
+acceptedChainRun :: ScopeDeclaration -> Maybe ChainRun
+acceptedChainRun scope = do
+  run <- field "scheduled.backup.id"
+  digest <- field "scheduled.backup.receipt.digest" >>= either (const Nothing) Just . mkContentDigest
+  link <- case field "scheduled.backup.chain.full" of
+    Nothing -> pure Nothing
+    Just full -> do
+      baseReceipt <- traverse (either (const Nothing) Just . mkContentDigest) (field "scheduled.backup.chain.base.receipt.digest")
+      let base = field "scheduled.backup.chain.base"
+      guard (isJust base == isJust baseReceipt)
+      pure (Just ChainLink {full = full, base = base, baseReceipt = baseReceipt, state = Nothing})
+  pure ChainRun {run = run, link = link, receiptDigest = digest}
+  where
+    field key = Map.lookup key (scopeOverrides scope)
+
+-- | A verified run as a chain walk sees it, from its parsed receipt.
+receiptChainRun :: ScheduledReceiptEvidence -> ChainRun
+receiptChainRun evidence =
+  ChainRun
+    { run = physicalIdentityText (scheduledJobUid (scheduledReceipt evidence))
+    , link = scheduledChain (scheduledReceipt evidence)
+    , receiptDigest = scheduledReceiptDigest evidence
+    }
+
+-- | A run not yet accepted, as a chain walk sees it: its receipt read at one
+-- version (the current one when 'Nothing') and authenticated with the
+-- schedule's key. 'Nothing' when it cannot be read, does not authenticate or
+-- names another run, which a walk reports as missing.
+listedChainRun :: (Text -> Maybe Text -> FilePath -> IO (Either Text StoredObject)) -> Text -> Text -> Maybe Text -> Text -> IO (Maybe ChainRun)
+listedChainRun readOne signingKey receiptAddress version run =
+  withSystemTempDirectory "nagare-chain-receipt" $ \scratch -> do
+    let path = scratch <> "/receipt"
+    stored <- readOne receiptAddress version path
+    case stored of
+      Left _ -> pure Nothing
+      Right _ -> do
+        bytes <- BS.readFile path
+        pure $ case authenticatedReceiptChain signingKey bytes of
+          Right (named, link) | named == run -> Just ChainRun {run = run, link = link, receiptDigest = contentDigest bytes}
+          _ -> Nothing

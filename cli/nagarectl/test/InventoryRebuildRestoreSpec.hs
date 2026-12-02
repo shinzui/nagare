@@ -230,7 +230,7 @@ objectFor :: Text -> Text
 objectFor extension = storeObjectUrl testBackend ("databases/db/job-1." <> extension)
 
 evidenceFor :: Text -> ScheduledReceiptEvidence
-evidenceFor extension = ScheduledReceiptEvidence (ScheduledBackupReceipt (uid "job-1") (objectFor extension) (T.replicate 64 "a") (contentDigest "schedule") Nothing) "11" "12" 100 10 (contentDigest "receipt bytes")
+evidenceFor extension = ScheduledReceiptEvidence (ScheduledBackupReceipt (uid "job-1") (objectFor extension) (T.replicate 64 "a") (contentDigest "schedule") Nothing Nothing) "11" "12" 100 10 (contentDigest "receipt bytes")
 
 lineageFor :: Text -> RebuildLineage
 lineageFor extension =

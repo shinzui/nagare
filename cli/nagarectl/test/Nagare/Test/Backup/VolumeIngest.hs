@@ -198,6 +198,7 @@ syntheticRequest =
         (T.replicate 64 "0")
         (scheduledPolicyRevision expectation)
         Nothing
+        Nothing
     )
     1
     1

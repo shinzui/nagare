@@ -7,6 +7,7 @@ module Nagare.Inventory.BackupRetention
   , retentionPolicyText
   , RetentionSplit (..)
   , splitByRetention
+  , splitChainsByRetention
   , retentionDetail
   )
 where
@@ -14,10 +15,12 @@ where
 import Data.List (partition, sortOn)
 import Data.Map.Strict qualified as Map
 import Data.Ord (Down (..))
+import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Time (Day, NominalDiffTime, UTCTime (utctDay), diffUTCTime)
 import Nagare.Dsl.Prelude
+import Nagare.Inventory.BackupChain (chainAncestors)
 import Nagare.Inventory.BackupFreshness (RecoveryPointObjective, recoveryPointThresholds)
 
 -- | Every point younger than 'keepAllFor' is kept, then the newest point of
@@ -85,6 +88,31 @@ splitByRetention policy objective now points
               { kept = map fst (sortOn (Down . snd) keep)
               , pastPolicy = map fst (sortOn snd past)
               }
+
+-- | 'splitByRetention' over runs that may depend on earlier ones (EP-288).
+-- @bases@ maps a run to the run it was taken against. Every run a kept run
+-- depends on, transitively, is kept too, so a run is past policy only when no
+-- kept run depends on it. Past-policy runs stay oldest first, so a whole chain
+-- past policy is listed full first; a prune orders its deletions by the chain
+-- itself.
+splitChainsByRetention ::
+  (Ord key) =>
+  RetentionPolicy ->
+  RecoveryPointObjective ->
+  UTCTime ->
+  Map.Map key key ->
+  [(key, UTCTime)] ->
+  Either Text (RetentionSplit key)
+splitChainsByRetention policy objective now bases points = do
+  split <- splitByRetention policy objective now points
+  let closure = chainAncestors bases (Set.fromList (kept split))
+      (ancestors, past) = partition (`Set.member` closure) (pastPolicy split)
+      times = Map.fromList points
+  pure
+    RetentionSplit
+      { kept = map fst (sortOn (Down . snd) [(key, Map.lookup key times) | key <- kept split <> ancestors])
+      , pastPolicy = past
+      }
 
 -- | The @server status@ detail for one source, naming the command that
 -- reviews its prune (@db@ or, for a volume, @storage prune-scheduled-backups@).

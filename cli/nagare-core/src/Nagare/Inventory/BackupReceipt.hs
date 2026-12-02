@@ -13,6 +13,7 @@ module Nagare.Inventory.BackupReceipt
   , parseBackupReceipt
   , parseManualBackupReceipt
   , parseScheduledBackupReceipt
+  , authenticatedReceiptChain
   )
 where
 
@@ -38,6 +39,7 @@ import Nagare.Database.Backup (appDatabaseBackupExt, appOwnedBackupFormat, backu
 import Nagare.Dsl.Database (Engine (Postgres), parseEngine)
 import Nagare.Dsl.Prelude
 import Nagare.Dsl.Render (pvcName)
+import Nagare.Inventory.BackupChain (ChainLink (..))
 import Nagare.Inventory.BackupFreshness
   ( RecoveryPointObjective (HourlyRecoveryPoint)
   , parseRecoveryPointObjective
@@ -78,6 +80,9 @@ data ScheduledBackupReceipt = ScheduledBackupReceipt
   , scheduledSha256 :: !T.Text
   , scheduledScheduleRevision :: !ContentDigest
   , scheduledRecoveryPoint :: !(Maybe UTCTime)
+  , scheduledChain :: !(Maybe ChainLink)
+  -- ^ a version 6 receipt's link to the run it was taken against (EP-288);
+  -- 'Nothing' for versions 4 and 5, which stand alone
   }
   deriving stock (Eq, Show)
 
@@ -433,8 +438,6 @@ parseBackupReceipt expectation address bytes = do
             (Left "manual backup receipt metadata differs from the accepted review")
           pure checksum
     _ -> Left "manual backup receipt has an invalid version or shape"
-  where
-    lowerHex c = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')
 
 -- | Validate one receipt fetched from the exact address in an accepted scope.
 parseManualBackupReceipt :: ScopeDeclaration -> T.Text -> ByteString -> Either T.Text T.Text
@@ -450,8 +453,9 @@ parseManualBackupReceipt scope address bytes = do
         Right
         (Map.lookup key (scopeOverrides scope))
 
--- | Verify a version-4 or timestamped version-5 envelope after reading it from one exact object
--- address. The payload is canonical JSON for HMAC purposes; all fields that
+-- | Verify a version-4, timestamped version-5 or chained version-6 envelope
+-- after reading it from one exact object address. Version 6 is version 5 plus
+-- one payload field, @chain@ (EP-288). The payload is canonical JSON for HMAC purposes; all fields that
 -- affect restore authority are inside it. A caller must still check the
 -- object-store version and freshly hash the referenced backup bytes.
 parseScheduledBackupReceipt ::
@@ -461,31 +465,10 @@ parseScheduledBackupReceipt ::
   ByteString ->
   Either T.Text ScheduledBackupReceipt
 parseScheduledBackupReceipt expectation receiptAddress signingKeyHex bytes = do
-  unless
-    (T.length signingKeyHex == 64 && T.all lowerHex signingKeyHex)
-    (Left "scheduled receipt signing key is invalid")
-  value <- first T.pack (eitherDecodeStrict bytes)
-  (version, payload, signature) <- case value of
-    Object root
-      | KM.size root == 3
-      , Just (Number version) <- KM.lookup "version" root
-      , version == 4 || version == 5
-      , Just body <- KM.lookup "payload" root
-      , Just (String mac) <- KM.lookup "hmacSha256" root ->
-          Right (version, body, mac)
-    _ -> Left "scheduled receipt has an invalid version or envelope"
-  unless
-    (T.length signature == 64 && T.all lowerHex signature)
-    (Left "scheduled receipt has an invalid HMAC")
-  canonical <- canonicalValue payload
-  let key = BS.pack (hexBytes (T.unpack signingKeyHex))
-      expected = BC.pack (show (hmacGetDigest (hmac key canonical :: HMAC SHA256)))
-  unless
-    (BA.constEq (TE.encodeUtf8 signature) expected)
-    (Left "scheduled receipt HMAC differs from the accepted signing key")
+  (version, payload) <- authenticatedPayload signingKeyHex bytes
   (checksum, jobUidText, objectAddress, source, metadata) <- case payload of
     Object fields
-      | KM.size fields == (if version == 5 then 6 else 5)
+      | KM.size fields == (if version == 4 then 5 else if version == 5 then 6 else 7)
       , Just (String sha) <- KM.lookup "sha256" fields
       , Just (String uid) <- KM.lookup "jobUid" fields
       , Just (String address) <- KM.lookup "object" fields
@@ -545,16 +528,94 @@ parseScheduledBackupReceipt expectation receiptAddress signingKeyHex bytes = do
                   Right
                   (parseTimeM True defaultTimeLocale "%Y-%m-%dT%H:%M:%SZ" (T.unpack stamp))
         _ -> Left "scheduled receipt lacks its recovery point"
-  pure (ScheduledBackupReceipt jobUid objectAddress checksum scheduleRevision recoveryPoint)
+  chain <- payloadChain version jobUidText payload
+  pure (ScheduledBackupReceipt jobUid objectAddress checksum scheduleRevision recoveryPoint chain)
+
+-- | A receipt's run id and chain link, after authenticating its envelope with
+-- the schedule's key (EP-288). It does not check the receipt against a
+-- schedule revision: a chain walk uses it for a base that is not accepted yet,
+-- whose own archive and metadata are verified when it is ingested.
+authenticatedReceiptChain :: T.Text -> ByteString -> Either T.Text (T.Text, Maybe ChainLink)
+authenticatedReceiptChain signingKeyHex bytes = do
+  (version, payload) <- authenticatedPayload signingKeyHex bytes
+  run <- case payload of
+    Object fields | Just (String uid) <- KM.lookup "jobUid" fields, kubernetesUid uid -> Right uid
+    _ -> Left "scheduled receipt has an invalid physical Job UID"
+  (run,) <$> payloadChain version run payload
+
+-- | The envelope's version and payload, once its HMAC verifies.
+authenticatedPayload :: T.Text -> ByteString -> Either T.Text (Int, Value)
+authenticatedPayload signingKeyHex bytes = do
+  unless
+    (T.length signingKeyHex == 64 && T.all lowerHex signingKeyHex)
+    (Left "scheduled receipt signing key is invalid")
+  value <- first T.pack (eitherDecodeStrict bytes)
+  (version, payload, signature) <- case value of
+    Object root
+      | KM.size root == 3
+      , Just (Number number) <- KM.lookup "version" root
+      , Just version <- lookup number [(4, 4), (5, 5), (6, 6 :: Int)]
+      , Just body <- KM.lookup "payload" root
+      , Just (String mac) <- KM.lookup "hmacSha256" root ->
+          Right (version, body, mac)
+    _ -> Left "scheduled receipt has an invalid version or envelope"
+  unless
+    (T.length signature == 64 && T.all lowerHex signature)
+    (Left "scheduled receipt has an invalid HMAC")
+  canonical <- canonicalValue payload
+  let key = BS.pack (hexBytes (T.unpack signingKeyHex))
+      expected = BC.pack (show (hmacGetDigest (hmac key canonical :: HMAC SHA256)))
+  unless
+    (BA.constEq (TE.encodeUtf8 signature) expected)
+    (Left "scheduled receipt HMAC differs from the accepted signing key")
+  pure (version, payload)
   where
-    lowerHex c = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')
     hexBytes [] = []
     hexBytes (high : low : rest) =
       fromIntegral (digitToInt high * 16 + digitToInt low) : hexBytes rest
     hexBytes _ = [] -- length is checked before conversion
-    kubernetesUid uid =
-      T.length uid == 36
-        && and
-          [ if position `elem` [8, 13, 18, 23] then character == '-' else lowerHex character
-          | (position, character) <- zip [0 :: Int ..] (T.unpack uid)
-          ]
+
+-- | A version 6 payload's chain link; earlier versions have none.
+payloadChain :: Int -> T.Text -> Value -> Either T.Text (Maybe ChainLink)
+payloadChain version self payload
+  | version /= 6 = Right Nothing
+  | Object fields <- payload, Just (Object link) <- KM.lookup "chain" fields = Just <$> chainLink link
+  | otherwise = Left "scheduled receipt lacks its chain link"
+  where
+    -- A full names itself and nothing else; an increment names its chain's
+    -- full, another run as its base, and that base's receipt digest.
+    chainLink link = do
+      unless
+        (KM.size link == 4)
+        (Left "scheduled receipt chain link has an invalid shape")
+      full <- case KM.lookup "full" link of
+        Just (String uid) | kubernetesUid uid -> Right uid
+        _ -> Left "scheduled receipt chain names an invalid full run"
+      let optional key valid = case KM.lookup key link of
+            Just Null -> Right Nothing
+            Just (String value) | valid value -> Right (Just value)
+            _ -> Left ("scheduled receipt chain has an invalid " <> K.toText key)
+          digest key = optional key (\value -> T.length value == 64 && T.all lowerHex value) >>= traverse mkContentDigest
+      base <- optional "base" (\uid -> kubernetesUid uid && uid /= self)
+      baseReceipt <- digest "baseReceipt"
+      state <- digest "state"
+      case (base, baseReceipt) of
+        (Nothing, Nothing)
+          | full == self -> Right ()
+          | otherwise -> Left "scheduled receipt chain full does not name itself"
+        (Just _, Just _)
+          | full /= self -> Right ()
+          | otherwise -> Left "scheduled receipt chain increment names itself as its full"
+        _ -> Left "scheduled receipt chain base and base receipt disagree"
+      pure ChainLink {full = full, base = base, baseReceipt = baseReceipt, state = state}
+
+lowerHex :: Char -> Bool
+lowerHex c = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')
+
+kubernetesUid :: T.Text -> Bool
+kubernetesUid uid =
+  T.length uid == 36
+    && and
+      [ if position `elem` [8, 13, 18, 23] then character == '-' else lowerHex character
+      | (position, character) <- zip [0 :: Int ..] (T.unpack uid)
+      ]

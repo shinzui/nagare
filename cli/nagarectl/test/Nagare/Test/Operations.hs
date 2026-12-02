@@ -144,10 +144,10 @@ opsProbeTests =
   , testCase "backupPrefixes: databases and volumes are graded by receipts, not object age" $
       backupPrefixes ["notes", "shop"] @?= ["litestream"]
   , testCase "recoveryPointProbe: fresh, warning, breach and unknown grades" $ do
-      let hourly value = RecoveryPointGrade HourlyRecoveryPoint value False
+      let hourly value = RecoveryPointGrade HourlyRecoveryPoint value False Nothing
       recoveryPointProbe "personal/notes" (Right (hourly (Fresh 120)))
         @?= Probe "recovery point" StatusOk "personal/notes: healthy; age=120s; objective=hourly"
-      recoveryPointProbe "personal/notes" (Right (RecoveryPointGrade DailyRecoveryPoint (Fresh 600) True))
+      recoveryPointProbe "personal/notes" (Right (RecoveryPointGrade DailyRecoveryPoint (Fresh 600) True Nothing))
         @?= Probe "recovery point" StatusOk "personal/notes: healthy; age=600s; objective=daily; newest point is verified and awaits reviewed ingestion"
       status (recoveryPointProbe "personal/notes" (Right (hourly (Deteriorating 1900)))) @?= StatusWarn
       map (status . recoveryPointProbe "personal/notes" . Right . hourly) [Breached 3600, NoRecoveryPoint, FutureRecoveryPoint]

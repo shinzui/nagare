@@ -14,6 +14,11 @@ module Nagare.Inventory.ScheduledIngest
   , pendingScheduledRuns
   , compileScheduledIngestBatch
   , compileScheduledIngestBatchWithHistory
+  , compileScheduledIngestBatchWithChain
+  , compileScheduledIngestScopeWithChain
+  , ChainBases
+  , acceptedChainBases
+  , chainLinkValue
   , scheduledIngestJobSourcePins
   , ingestScriptFor
   , volumeIngestScriptFor
@@ -39,6 +44,7 @@ import Nagare.Database.AppDatabase.Backup (appDatabaseBackupScheduleName)
 import Nagare.Dsl.Database.Render (dbPvcName)
 import Nagare.Dsl.Prelude hiding ((.=))
 import Nagare.Inventory.Backup (ScheduledBackupReceipt (..), ScheduledReceiptExpectation (..), scheduledReceiptExpectationFromCronJob, scheduledVolumeReceiptExpectationFromCronJob)
+import Nagare.Inventory.BackupChain (ChainLink (..))
 import Nagare.Inventory.BackupReceipt (scheduledAppDatabaseReceiptExpectationFromCronJob, scheduledReceiptDatabases)
 import Nagare.Inventory.Digest (contentDigest)
 import Nagare.Inventory.Identity (checkedPhysical, requireAccepted)
@@ -157,8 +163,11 @@ scheduledIngestEvidenceMatches scope evidence =
       , ("scheduled.backup.receipt.digest", digestText (scheduledReceiptDigest evidence))
       , ("scheduled.backup.schedule.revision", digestText (scheduledScheduleRevision receipt))
       ]
+    && Map.lookup "scheduled.backup.chain.full" (scopeOverrides scope) == fmap (^. #full) chained
+    && Map.lookup "scheduled.backup.chain.base" (scopeOverrides scope) == (chained >>= (^. #base))
   where
     receipt = scheduledReceipt evidence
+    chained = scheduledChain receipt
 
 -- | EP-183 M2 (ADR 22 amendment): the runs one batch review may ingest. Both
 -- the archive and its receipt are listed under the schedule's prefix, and no
@@ -199,7 +208,41 @@ compileScheduledIngestBatchWithHistory ::
   Either
     (NonEmpty InventoryError)
     (NonEmpty (ScopeDeclaration, Map ResourceId (ManagedResource, ByteString)))
-compileScheduledIngestBatchWithHistory history requests@(first' :| _) accepted native = do
+compileScheduledIngestBatchWithHistory history = compileScheduledIngestBatchWithChain history Map.empty
+
+-- | The runs a chained run may name as its base (EP-288): run id to the base's
+-- ingestion Job and the SHA-256 of its accepted receipt bytes.
+type ChainBases = Map Text (ResourceId, ContentDigest)
+
+-- | The accepted, unpruned runs among @scopes@ that a later run of the same
+-- schedule may name as its base.
+acceptedChainBases :: [ScopeDeclaration] -> ChainBases
+acceptedChainBases scopes =
+  Map.fromList
+    [ (run, (job ^. #identity, receiptDigest))
+    | scope <- scopes
+    , scopeIdText (scopeId scope) `notElem` pruned
+    , let fields = scopeOverrides scope
+    , Just run <- [Map.lookup "scheduled.backup.id" fields]
+    , Just (Right receiptDigest) <- [mkContentDigest <$> Map.lookup "scheduled.backup.receipt.digest" fields]
+    , [job] <- [[member | bundle <- scopeBundles scope, Managed member <- declarations bundle]]
+    ]
+  where
+    pruned = [name | scope <- scopes, Just name <- [Map.lookup "scheduled.prune.backup.scope" (scopeOverrides scope)]]
+
+-- | As 'compileScheduledIngestBatchWithHistory', also accepting chained runs
+-- (EP-288) whose base is among @accepted@ or in the same batch. Each chained
+-- run's Job is ordered after its base's, so a base is ingested first.
+compileScheduledIngestBatchWithChain ::
+  [ByteString] ->
+  ChainBases ->
+  NonEmpty ScheduledIngestRequest ->
+  ScopeDeclaration ->
+  Map ResourceId (ManagedResource, ByteString) ->
+  Either
+    (NonEmpty InventoryError)
+    (NonEmpty (ScopeDeclaration, Map ResourceId (ManagedResource, ByteString)))
+compileScheduledIngestBatchWithChain history acceptedBases requests@(first' :| _) accepted native = do
   let invalid message =
         inventoryError "invalid-scheduled-ingest" message
           & #scopes
@@ -222,7 +265,15 @@ compileScheduledIngestBatchWithHistory history requests@(first' :| _) accepted n
   unless
     (length (Map.keys (Map.fromList [(run, ()) | run <- runs])) == length runs)
     (Left (invalid "a batch ingestion names a run twice"))
-  traverse (\request -> compileScheduledIngestScopeWithHistory history request accepted native) requests
+  batchBases <-
+    traverse
+      ( \request -> do
+          (_, job) <- first invalid (ingestOwnerAndJob request)
+          pure (ingestBackupId request, (job, scheduledReceiptDigest (ingestEvidence request)))
+      )
+      (toList requests)
+  let bases = Map.union (Map.fromList batchBases) acceptedBases
+  traverse (\request -> compileScheduledIngestScopeWithChain history bases request accepted native) requests
 
 compileScheduledIngestScope ::
   ScheduledIngestRequest ->
@@ -246,7 +297,51 @@ compileScheduledIngestScopeWithHistory ::
   Either
     (NonEmpty InventoryError)
     (ScopeDeclaration, Map ResourceId (ManagedResource, ByteString))
-compileScheduledIngestScopeWithHistory history request accepted native = do
+compileScheduledIngestScopeWithHistory history = compileScheduledIngestScopeWithChain history Map.empty
+
+-- | One run's ingestion scope id and its Job's resource id.
+ingestOwnerAndJob :: ScheduledIngestRequest -> Either Text (ScopeId, ResourceId)
+ingestOwnerAndJob request = do
+  let namespaceName = ingestNamespace request
+  owner <-
+    mkScopeId
+      Standalone
+      ( ( case ingestSourceKind request of
+            IngestDatabase database _ -> "database-scheduled-receipt-" <> namespaceName <> "-" <> database
+            IngestVolume schedule -> "volume-scheduled-receipt-" <> namespaceName <> "-" <> schedule
+            IngestAppDatabase appDatabase _ _ _ -> "appdb-scheduled-receipt-" <> namespaceName <> "-" <> appDatabase
+        )
+          <> "-"
+          <> ingestBackupId request
+      )
+  key <- mkLogicalKey (ingestBackupId request)
+  role <- mkName "job"
+  pure (owner, mintResourceId owner key role)
+
+-- | The @chain@ object exactly as a version 6 payload carries it.
+chainLinkValue :: ChainLink -> Value
+chainLinkValue chained =
+  object
+    [ "full" .= (chained ^. #full)
+    , "base" .= (chained ^. #base)
+    , "baseReceipt" .= fmap digestText (chained ^. #baseReceipt)
+    , "state" .= fmap digestText (chained ^. #state)
+    ]
+
+-- | As 'compileScheduledIngestScopeWithHistory'. A chained run (EP-288) is
+-- compiled only when its base is in @bases@ with the receipt digest the run
+-- signed; its Job is ordered after the base's ingestion Job, and its scope
+-- records the chain.
+compileScheduledIngestScopeWithChain ::
+  [ByteString] ->
+  ChainBases ->
+  ScheduledIngestRequest ->
+  ScopeDeclaration ->
+  Map ResourceId (ManagedResource, ByteString) ->
+  Either
+    (NonEmpty InventoryError)
+    (ScopeDeclaration, Map ResourceId (ManagedResource, ByteString))
+compileScheduledIngestScopeWithChain history bases request accepted native = do
   let invalid message =
         inventoryError "invalid-scheduled-ingest" message
           & #scopes
@@ -380,25 +475,19 @@ compileScheduledIngestScopeWithHistory history request accepted native = do
   unless
     (all (sameCluster cluster) [pvc, cron, signing])
     (Left (invalid "scheduled receipt sources use different clusters"))
-  owner <-
-    first
-      invalid
-      ( mkScopeId
-          Standalone
-          ( ( case ingestSourceKind request of
-                IngestDatabase database _ -> "database-scheduled-receipt-" <> namespaceName <> "-" <> database
-                IngestVolume schedule -> "volume-scheduled-receipt-" <> namespaceName <> "-" <> schedule
-                IngestAppDatabase appDatabase _ _ _ -> "appdb-scheduled-receipt-" <> namespaceName <> "-" <> appDatabase
-            )
-              <> "-"
-              <> ingestBackupId request
-          )
-      )
+  (owner, jobId) <- first invalid (ingestOwnerAndJob request)
   key <- first invalid (mkLogicalKey (ingestBackupId request))
-  role <- first invalid (mkName "job")
   proofRole <- first invalid (mkName "ingest")
-  let jobId = mintResourceId owner key role
-      proofId = mintResourceId owner key proofRole
+  -- EP-288: a chained run's base must be accepted or in this review, with the
+  -- exact receipt the run signed.
+  baseJob <- case scheduledChain receipt >>= (\chained -> (,) <$> chained ^. #base <*> chained ^. #baseReceipt) of
+    Nothing -> Right Nothing
+    Just (baseRun, signed) -> case Map.lookup baseRun bases of
+      Nothing -> Left (invalid ("scheduled run's base " <> baseRun <> " is neither accepted nor in this review"))
+      Just (job, acceptedDigest)
+        | acceptedDigest /= signed -> Left (invalid ("scheduled run's base " <> baseRun <> " has another accepted receipt than the one the run signed"))
+        | otherwise -> Right (Just job)
+  let proofId = mintResourceId owner key proofRole
       jobName =
         "nagare-receipt-"
           <> T.take
@@ -449,7 +538,7 @@ compileScheduledIngestScopeWithHistory history request accepted native = do
     (bound ^. #address == expectedAddress)
     (Left (invalid "scheduled ingestion Job has another native address"))
   let sources = maybe [] (pure . fst) statefulSource <> [pvc, cron, signing]
-      member = bound {dependencies = sort (map (OrderedAfter . (^. #identity)) sources)}
+      member = bound {dependencies = sort (map (OrderedAfter . (^. #identity)) sources <> [OrderedAfter job | Just job <- [baseJob]])}
       proof =
         DeclaredOperation
           proofId
@@ -504,6 +593,13 @@ compileScheduledIngestScopeWithHistory history request accepted native = do
             <> [("scheduled.backup.source.kind", "app-database") | IngestAppDatabase {} <- [ingestSourceKind request]]
             -- EP-207: the databases the run holds, which a restore loads.
             <> [("scheduled.backup.databases", T.intercalate "," databases) | Just databases <- [runDatabases]]
+            -- EP-288: the chain a version 6 run belongs to.
+            <> concat
+              [ [("scheduled.backup.chain.full", chained ^. #full)]
+                  <> [("scheduled.backup.chain.base", baseRun) | Just baseRun <- [chained ^. #base]]
+                  <> [("scheduled.backup.chain.base.receipt.digest", digestText signed) | Just signed <- [chained ^. #baseReceipt]]
+              | Just chained <- [scheduledChain receipt]
+              ]
   base <- mkScopeDeclaration owner [ResourceBundle [Managed member] [] [] [] [proof] []]
   let recoveryOverrides =
         maybe
@@ -543,6 +639,7 @@ renderIngestJob
         evidence = ingestEvidence request
         receipt = scheduledReceipt evidence
         prefix = storeObjectUrl backend ""
+    chainBytes <- traverse (canonicalValue . chainLinkValue) (scheduledChain receipt)
     objectKey <-
       maybe
         (Left "scheduled backup is outside the accepted bucket")
@@ -600,6 +697,7 @@ renderIngestJob
                , plain "RECOVERY_POINT" (maybe "" (T.pack . formatTime defaultTimeLocale "%Y-%m-%dT%H:%M:%SZ") (scheduledRecoveryPoint receipt))
                , signingEnv
                ]
+            <> [plain "CHAIN" (TE.decodeUtf8 chain) | Just chain <- [chainBytes]]
         -- A database's Job pins its StatefulSet; a volume's Job says it has
         -- none, so the executor requires exactly three pins (EP-183 M3).
         statefulAnnotations = case statefulPin of
@@ -724,9 +822,10 @@ ingestScriptWith sourceCheck backend = T.intercalate "\n" (["set -eu"] <> downlo
       , "assert json.load(open(\"/work/receipt-response.json\")).get(\"VersionId\")==e[\"RECEIPT_VERSION\"]"
       , "assert json.load(open(\"/work/object-response.json\")).get(\"VersionId\")==e[\"OBJECT_VERSION\"]"
       , "envelope=json.loads(r)"
-      , "assert envelope.get(\"version\") in [4,5]"
+      , "assert envelope.get(\"version\") in [4,5,6]"
       , "payload=envelope[\"payload\"]"
-      , "assert (envelope[\"version\"]==4 and not e.get(\"RECOVERY_POINT\",\"\")) or (envelope[\"version\"]==5 and payload[\"recoveryPoint\"]==e[\"RECOVERY_POINT\"])"
+      , "assert (envelope[\"version\"]==4 and not e.get(\"RECOVERY_POINT\",\"\")) or (envelope[\"version\"] in [5,6] and payload[\"recoveryPoint\"]==e[\"RECOVERY_POINT\"])"
+      , "assert (envelope[\"version\"]!=6 and not e.get(\"CHAIN\",\"\")) or (envelope[\"version\"]==6 and json.dumps(payload[\"chain\"],sort_keys=True,separators=(\",\",\":\"),ensure_ascii=False)==e[\"CHAIN\"])"
       , "canonical=json.dumps(payload,sort_keys=True,separators=(\",\",\":\"),ensure_ascii=False).encode(\"utf-8\")"
       , "signature=hmac.new(bytes.fromhex(e[\"BACKUP_SIGNING_KEY\"]),canonical,hashlib.sha256).hexdigest()"
       , "assert hmac.compare_digest(signature,envelope[\"hmacSha256\"])"

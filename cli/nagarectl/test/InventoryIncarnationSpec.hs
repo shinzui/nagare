@@ -374,7 +374,7 @@ ingestRequest recorded =
     , ingestSigningUid = uid "uid-signing"
     , ingestEvidence =
         ScheduledReceiptEvidence
-          { scheduledReceipt = ScheduledBackupReceipt (uid "job-1") "databases/pg/job-1.sql.gz" (T.replicate 64 "0") (contentDigest "schedule") Nothing
+          { scheduledReceipt = ScheduledBackupReceipt (uid "job-1") "databases/pg/job-1.sql.gz" (T.replicate 64 "0") (contentDigest "schedule") Nothing Nothing
           , scheduledObjectVersion = "1"
           , scheduledReceiptVersion = "1"
           , scheduledObjectLength = 1

@@ -73,6 +73,7 @@ library
     Nagare.Inventory.AppDatabase
     Nagare.Inventory.BackendMap
     Nagare.Inventory.Backup
+    Nagare.Inventory.BackupChain
     Nagare.Inventory.BackupFreshness
     Nagare.Inventory.BackupReceipt
     Nagare.Inventory.Components.Foundation

@@ -10,6 +10,12 @@ provenance:
     model: "claude-fable-5-2"
     harness: "claude-code"
     at: 2026-12-02T08:03:21Z
+  revisions:
+    - model: "claude-opus-5-5"
+      harness: "claude-code"
+      at: 2026-12-02T09:06:40Z
+      mode: "implement"
+      note: "EP-1 In Progress; registry and progress updated"
 ---
 
 # Make scheduled database backups incremental
@@ -154,7 +160,7 @@ drill result.
 
 | # | Title | Path | Hard Deps | Soft Deps | Status |
 |---|-------|------|-----------|-----------|--------|
-| 1 | Let a scheduled recovery point depend on an earlier one, and grade and prune the whole chain | docs/plans/288-let-a-scheduled-recovery-point-depend-on-an-earlier-one-and-grade-and-prune-the-whole-chain.md | None | None | Not Started |
+| 1 | Let a scheduled recovery point depend on an earlier one, and grade and prune the whole chain | docs/plans/288-let-a-scheduled-recovery-point-depend-on-an-earlier-one-and-grade-and-prune-the-whole-chain.md | None | None | In Progress |
 | 2 | Back up and restore a PostgreSQL server as a daily full plus incremental base backups | docs/plans/289-back-up-and-restore-a-postgresql-server-as-a-daily-full-plus-incremental-base-backups.md | EP-1 | None | Not Started |
 | 3 | Restore one app database from its server's chain and stop the per-app PostgreSQL dump schedule | docs/plans/290-restore-one-app-database-from-its-server-s-chain-and-stop-the-per-app-postgresql-dump-schedule.md | EP-2 | None | Not Started |
 | 4 | Make ClickHouse scheduled backups incremental with native base backups | docs/plans/291-make-clickhouse-scheduled-backups-incremental-with-native-base-backups.md | EP-1 | EP-2 | Not Started |
@@ -258,8 +264,9 @@ EP-3 and EP-4 add producers, and any disagreement is fixed in EP-1's modules.
 
 ## Progress
 
-No child plan has started. EP-1 is ready to start. The first milestones of EP-2 and EP-4
-(prototypes) may start alongside it.
+EP-1 is In Progress: the version 6 receipt, chain resolution, chain-aware ingestion, grading
+and prune selection are implemented and tested (2026-12-02); its mutation records and ADR
+remain. The first milestones of EP-2 and EP-4 (prototypes) may start alongside it.
 
 Cross-plan gate, owned by EP-5: the VM-loss drill from chain points inside four hours, and one
 day of `kotei-pg` on the Labs intranet with at least ten times less backup storage written and

@@ -437,7 +437,7 @@ appDatabaseTests =
                 object' = "gs://bucket/app-databases/personal/alpha-pg/job-1.dump.gz"
                 checked =
                   ScheduledReceiptEvidence
-                    (ScheduledBackupReceipt (known (mkPhysicalIdentity "job-1")) object' "sum" (contentDigest "revision") Nothing)
+                    (ScheduledBackupReceipt (known (mkPhysicalIdentity "job-1")) object' "sum" (contentDigest "revision") Nothing Nothing)
                     "7"
                     "8"
                     1
@@ -825,7 +825,7 @@ ingestRequestFor engine' server native appScope =
     , ingestSigningUid = uid "signing"
     , ingestEvidence =
         ScheduledReceiptEvidence
-          { scheduledReceipt = ScheduledBackupReceipt (uid run) (scheduledObjectPrefix expectation <> run <> "." <> scheduledFormat expectation) (T.replicate 64 "0") (scheduledPolicyRevision expectation) Nothing
+          { scheduledReceipt = ScheduledBackupReceipt (uid run) (scheduledObjectPrefix expectation <> run <> "." <> scheduledFormat expectation) (T.replicate 64 "0") (scheduledPolicyRevision expectation) Nothing Nothing
           , scheduledObjectVersion = "1"
           , scheduledReceiptVersion = "1"
           , scheduledObjectLength = 1

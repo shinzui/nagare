@@ -81,6 +81,7 @@ import Nagare.Inventory.ScheduledPrune
   , scheduledPruneRecoveryBasis
   , selectScheduledPruneCandidates
   )
+import Nagare.Inventory.ScheduledPruneChain (orderChainPrunes)
 import Nagare.Inventory.ScheduledStore
   ( ListedObject (listedKey, listedModified)
   , ObjectReader
@@ -219,6 +220,10 @@ runReviewedScheduledPrunePlan mctx runSource namespaceName bucketArg output = do
               ]
          in ResourceInventory.scopeId scope /= ResourceInventory.scopeId backup
               && Map.notMember "scheduled.prune.backup.scope" (ResourceInventory.scopeOverrides scope)
+              -- EP-288: a later run of the schedule orders its ingestion after
+              -- its base's; retention keeps a kept run's bases, and a whole
+              -- past-policy chain is pruned together.
+              && ResourceInventory.scopeId scope `notElem` map ResourceInventory.scopeId receiptScopes
               && ( backupId `elem` Map.elems (ResourceInventory.scopeOverrides scope)
                      || any (`elem` Map.elems (ResourceInventory.scopeOverrides scope)) (Map.lookup "scheduled.backup.receipt" (ResourceInventory.scopeOverrides backup))
                      || or
@@ -314,7 +319,7 @@ runReviewedScheduledPrunePlan mctx runSource namespaceName bucketArg output = do
   let contextName = contextNameText (active ^. #contextName)
   context <- either dieT pure (Resource.mkContextId contextName)
   let config = KubernetesRuntimeConfig context contextName (fmap (fmap (const ())) (guardKubernetesContext active))
-  compiled <- forM candidates $ \selected -> do
+  compiledRuns <- forM candidates $ \selected -> do
     backup <- case [scope | scope <- receiptScopes, ResourceInventory.scopeId scope == scheduledPruneScope selected] of
       [single] -> pure single
       _ -> dieT "selected scheduled receipt is no longer unique"
@@ -359,7 +364,9 @@ runReviewedScheduledPrunePlan mctx runSource namespaceName bucketArg output = do
     case Map.lookup (ResourceInventory.scopeId pruneScope) (ResourceInventory.snapshotScopes snapshot) of
       Just (_, prior) | prior /= pruneScope -> dieT "scheduled prune review for this run has another accepted intent"
       _ -> pure ()
-    pure (pruneScope, Map.union pruneNative backupNative)
+    pure (ResourceInventory.scopeId backup, (pruneScope, Map.union pruneNative backupNative))
+  -- EP-288: a base is pruned after every dependant pruned in this review.
+  compiled <- either dieT pure (orderChainPrunes receiptScopes compiledRuns)
   replacements <-
     maybe
       (dieT "no scheduled prune or cleanup change")

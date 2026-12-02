@@ -22,6 +22,7 @@ import InventoryTransactionSpec (fixtureBinding, recordingRegistryWith)
 import Nagare.Cluster.GcsJob (StoreBackend (GcsBackend))
 import Nagare.Dsl.Prelude
 import Nagare.Inventory.Adapter
+import Nagare.Inventory.BackupChain (resolveChain)
 import Nagare.Inventory.BackupFreshness (RecoveryPointObjective (..), recoveryPointThresholds)
 import Nagare.Inventory.BackupRetention
 import Nagare.Inventory.Digest
@@ -30,6 +31,8 @@ import Nagare.Inventory.Journal (OperationId, TransactionId, operationIdText)
 import Nagare.Inventory.Lifecycle (decideRetirementAndCollection)
 import Nagare.Inventory.Plan
 import Nagare.Inventory.ScheduledPrune
+import Nagare.Inventory.ScheduledPruneChain (orderChainPrunes)
+import Nagare.Inventory.ScheduledReceipt (acceptedChainRun)
 import Nagare.Inventory.ScheduledStore (ListedObject (..))
 import Nagare.Inventory.Store
 import Nagare.Resource.Inventory
@@ -57,7 +60,59 @@ backupRetentionTests =
   , testCase "a prune stopped at each operation closes by per-operation proof; its receipt recovery passes admission" stoppedPrunes
   , testCase "cleanup retires a run's scopes once its prune or recovery converged, never after a closed failure, and collects only retained Jobs" cleanupSelection
   , testCase "cleanup retires in the next prune review and collects in the two after, alone or beside a new prune, at every stop" laggedCleanup
+  , testCase "IR-56 AC-4: a prune keeps every base of a kept point and takes a whole past-policy chain, dependants first" chainedPrune
   ]
+
+-- | EP-288: chain A's newest-of-day point ten days ago depends on two
+-- earlier runs of that day; chain B is forty days old.
+chainedPrune :: Assertion
+chainedPrune = do
+  let chained name point full base =
+        withScopeOverrides
+          ( Map.union
+              ( Map.fromList
+                  ( ("scheduled.backup.chain.full", runId full)
+                      : concat [[("scheduled.backup.chain.base", runId b), ("scheduled.backup.chain.base.receipt.digest", T.replicate 64 "b")] | Just b <- [base]]
+                  )
+              )
+              (receiptFields name (Just point))
+          )
+          (scopeOf (receiptOwner name) [member (receiptOwner name) "receipt"])
+      scopes =
+        [ chained "a-full" (tenDaysAt 8) "a-full" Nothing
+        , chained "a-1" (tenDaysAt 9) "a-full" (Just "a-full")
+        , chained "a-2" (tenDaysAt 20) "a-full" (Just "a-1")
+        , chained "b-full" (hoursAgo (40 * 24)) "b-full" Nothing
+        , chained "b-1" (hoursAgo (40 * 24 - 1)) "b-full" (Just "b-full")
+        , receiptScope "one-hour" (Just (hoursAgo 1))
+        ]
+      listed = concat [[ListedObject (objectKey name) (hoursAgo 0), ListedObject (receiptKey name) (hoursAgo 0)] | name <- ["a-full", "a-1", "a-2", "b-full", "b-1", "one-hour"]]
+      select protected = selectScheduledPruneCandidates sourceScope scheduleId bucketAddress (bucketAddress <> keyPrefix) "sql.gz" standardRetention HourlyRecoveryPoint now protected scopes listed
+      admit' = scheduledPruneRetentionAdmission standardRetention now (acceptedOf scopes)
+  candidates <- expectRight (select Set.empty)
+  Set.fromList (map scheduledPruneId candidates) @?= Set.fromList (map runId ["b-full", "b-1"])
+  -- A run an accepted restore names keeps its base too.
+  protectedB <- expectRight (select (Set.singleton (scopeIdText (receiptOwner "b-1"))))
+  map scheduledPruneId protectedB @?= []
+  forM_ ["a-full", "a-1"] $ \name ->
+    assertBool ("admission removed " <> T.unpack name <> ", a base of a kept point") (isLeft (admit' [pruneScope name []]))
+  admit' [pruneScope "b-full" [], pruneScope "b-1" []] @?= Right ()
+  acceptedPastPolicy standardRetention now sourceScope scheduleId scopes @?= Right [receiptOwner "b-full", receiptOwner "b-1"]
+  -- After chain B is pruned, every kept point still resolves to its full.
+  let pruned = [receiptOwner "b-full", receiptOwner "b-1"]
+      remaining = Map.fromList [(entry ^. #run, entry) | scope <- scopes, scopeId scope `notElem` pruned, Just entry <- [acceptedChainRun scope]]
+  fmap (map (^. #run)) (resolveChain remaining (runId "a-2")) @?= Right (map runId ["a-full", "a-1", "a-2"])
+  -- A base's prune runs after its dependant's.
+  ordered <- either (assertFailure . T.unpack) pure (orderChainPrunes scopes [(receiptOwner name, (pruneScope name [], Map.empty)) | name <- ["b-full", "b-1"]])
+  let jobOf scope = case [value | bundle <- scopeBundles scope, Managed value <- declarations bundle] of
+        value : _ -> value
+        [] -> error "a prune scope has a Job"
+  case ordered of
+    [(fullPrune, _), (dependantPrune, _)] -> do
+      assertBool "a base's prune is not ordered after its dependant's" (OrderedAfter (jobOf dependantPrune ^. #identity) `elem` (jobOf fullPrune ^. #dependencies))
+      jobOf dependantPrune ^. #dependencies @?= jobOf (pruneScope "b-1" []) ^. #dependencies
+      scopeOverrides fullPrune @?= scopeOverrides (pruneScope "b-full" [])
+    _ -> assertFailure "orderChainPrunes changed the number of prunes"
 
 -- | EP-183 M2 (decided 2026-10-10): which scopes the next prune review
 -- retires and which retained Jobs the one after collects.

@@ -49,6 +49,7 @@ import Data.Aeson
 import Data.Aeson.KeyMap qualified as KM
 import Data.Aeson.Types (parseEither)
 import Data.ByteString (ByteString)
+import Data.Either (isRight)
 import Data.Generics.Labels ()
 import Data.List (nub, sortOn)
 import Data.Map.Strict (Map)
@@ -66,8 +67,9 @@ import Nagare.Events.Receipts
 import Nagare.Events.Source
 import Nagare.Events.Store
 import Nagare.Inventory.Backup (ScheduledBackupReceipt (..), ScheduledReceiptExpectation (..))
+import Nagare.Inventory.BackupChain (resolveChainWith)
 import Nagare.Inventory.BackupFreshness (BackupFreshness (..), RecoveryPointObjective (..), backupFreshness)
-import Nagare.Inventory.ScheduledReceipt (ScheduledReceiptEvidence (..), inspectScheduledReceiptAt)
+import Nagare.Inventory.ScheduledReceipt (ScheduledReceiptEvidence (..), inspectScheduledReceiptAt, listedChainRun, receiptChainRun)
 import Nagare.Inventory.ScheduledStore (StoredObject, VersionedObject (..), VersionedReader (..))
 import Nagare.Resource.Types
 import Nagare.Resource.Wire (canonicalValue)
@@ -286,14 +288,6 @@ collectOnce store binding ops budget schedules = do
                     , maybe True (not . isTerminal . classifyFailure . (^. #reason)) (Map.lookup (foundKey candidate) pendingBy)
                     , Right event <- [failureEvent candidate why detail']
                     ]
-                  points =
-                    Map.fromListWith
-                      max
-                      [ (candidate ^. #schedule . #label, point)
-                      | (candidate, run') <- successes
-                      , Just point <- [scheduledRecoveryPoint (scheduledReceipt (run' ^. #evidence))]
-                      , point <= now
-                      ]
                   listedKeys = Set.fromList (map foundKey found)
                   -- Verified, already known, or no longer listed: nothing is pending.
                   resolved =
@@ -302,6 +296,7 @@ collectOnce store binding ops budget schedules = do
                           <> [foundKey candidate | candidate <- found, Just backup <- [backupOf candidate], Set.member backup recentSet || seenInFeed candidate]
                           <> [key' | key' <- Map.keys pendingBy, Set.notMember key' listedKeys]
                       )
+              points <- chainedPoints now keys found successes
               committed <- commit store binding now (events' <> failures') (gradeSchedules now schedules points) updates resolved
               pure $ do
                 (wrote', stateAfter) <- committed
@@ -318,6 +313,37 @@ collectOnce store binding ops budget schedules = do
                     , wrote = wrote'
                     }
   where
+    -- EP-288: each schedule's newest verified point counts only when every
+    -- run it depends on is listed with its archive and an authenticated
+    -- receipt, so the freshness event agrees with @server status@. A broken
+    -- point records nothing new; the schedule ages from its last intact one.
+    chainedPoints now keys found successes = do
+      let newestOf =
+            Map.fromListWith
+              (\left right -> if fst left >= fst right then left else right)
+              [ (candidate ^. #schedule . #label, (point, (candidate, run')))
+              | (candidate, run') <- successes
+              , Just point <- [scheduledRecoveryPoint (scheduledReceipt (run' ^. #evidence))]
+              , point <= now
+              ]
+      checked <- traverse (\(point, (candidate, run')) -> (point,) <$> chainHolds keys found candidate run') newestOf
+      pure (Map.mapMaybe (\(point, holds) -> if holds then Just point else Nothing) checked)
+    chainHolds keys found candidate run' = case (Map.lookup label keys, start ^. #link >>= (^. #base)) of
+      (_, Nothing) -> pure True
+      (Just (Right key), Just _) -> isRight <$> resolveChainWith (lookupRun key) start
+      _ -> pure False
+      where
+        label = candidate ^. #schedule . #label
+        start = receiptChainRun (run' ^. #evidence)
+        lookupRun key selected = case [other | other <- found, other ^. #schedule . #label == label, other ^. #run == selected, isJust (other ^. #archive)] of
+          [other] ->
+            listedChainRun
+              (\fullAddress version path -> maybe (pure (Left "no version")) (\exact -> readAt ops fullAddress exact path) version)
+              key
+              (address ops (versionedKey (other ^. #receipt)))
+              (Just (versionedVersion (other ^. #receipt)))
+              selected
+          _ -> pure Nothing
     discover objectsListed =
       let byKey = Map.fromList [(versionedKey object', object') | object' <- objectsListed]
        in [ Found schedule' run' receipt' (Map.lookup archiveKey byKey)

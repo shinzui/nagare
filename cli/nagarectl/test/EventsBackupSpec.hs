@@ -158,6 +158,22 @@ eventsBackupTests =
           @?= [(GradeFresh, GradeDeteriorating), (GradeDeteriorating, GradeBreached), (GradeBreached, GradeFresh)]
         map (^. #newestRecoveryPoint) changes' @?= ["2026-11-17T00:05:00Z", "2026-11-17T00:05:00Z", "2026-11-17T01:08:00Z"]
         map (^. #objective) changes' @?= [HourlyObjective, HourlyObjective, HourlyObjective]
+    , testCase "a point whose chain is broken does not refresh its schedule; an intact successor does (EP-288)" $ do
+        world <- newWorld
+        activate world
+        let full = validRun {pointAt = "2026-11-17T00:05:00Z", chainAt = Just (chainOf run1 Nothing Nothing)}
+            fullDigest = digestText (contentDigest (receiptBytes run1 full))
+        uploadRun world run1 (minutes 6) full
+        _ <- collect world
+        -- 01:10: an increment whose base receipt is not the one listed.
+        advance world 3600
+        uploadRun world run2 (minutes 66) validRun {pointAt = "2026-11-17T01:05:00Z", chainAt = Just (chainOf run1 (Just run1) (Just (T.replicate 64 "0")))}
+        _ <- collect world
+        uploadRun world run3 (minutes 69) validRun {pointAt = "2026-11-17T01:08:00Z", chainAt = Just (chainOf run1 (Just run1) (Just fullDigest))}
+        _ <- collect world
+        changes' <- freshnessOf <$> publishedEvents world
+        map (\change -> (change ^. #from, change ^. #to)) changes' @?= [(GradeFresh, GradeBreached), (GradeBreached, GradeFresh)]
+        map (^. #newestRecoveryPoint) changes' @?= ["2026-11-17T00:05:00Z", "2026-11-17T01:08:00Z"]
     , testCase "a schedule the cycle is not given drops out, and a point in the future records nothing (EP-276)" $ do
         world <- newWorld
         activate world
@@ -616,11 +632,17 @@ data RunSpec = RunSpec
   , metadataEdit :: !(KeyMap.KeyMap Aeson.Value -> KeyMap.KeyMap Aeson.Value)
   , pointAt :: !Text
   -- ^ The signed recovery point.
+  , chainAt :: !(Maybe Aeson.Value)
+  -- ^ A version 6 receipt's chain link (EP-288); 'Nothing' signs version 5.
   }
   deriving stock (Generic)
 
 validRun :: RunSpec
-validRun = RunSpec signingKeyHex claimIncarnation "archive bytes" "archive bytes" id "2026-11-17T00:00:00Z"
+validRun = RunSpec signingKeyHex claimIncarnation "archive bytes" "archive bytes" id "2026-11-17T00:00:00Z" Nothing
+
+-- | A chain link: the chain's full, the base and its receipt digest.
+chainOf :: Text -> Maybe Text -> Maybe Text -> Aeson.Value
+chainOf full base baseReceipt = Aeson.object ["full" Aeson..= full, "base" Aeson..= base, "baseReceipt" Aeson..= baseReceipt, "state" Aeson..= Aeson.Null]
 
 uploadRun :: World -> Text -> UTCTime -> RunSpec -> IO ()
 uploadRun world run' at spec = do
@@ -645,10 +667,10 @@ receiptBytes = receiptBytesFor postgresVariant
 
 receiptBytesFor :: Variant -> Text -> RunSpec -> ByteString
 receiptBytesFor v run' spec =
-  LBS.toStrict (Aeson.encode (Aeson.object ["version" Aeson..= (5 :: Int), "payload" Aeson..= payload, "hmacSha256" Aeson..= signature]))
+  LBS.toStrict (Aeson.encode (Aeson.object ["version" Aeson..= (maybe 5 (const 6) (spec ^. #chainAt) :: Int), "payload" Aeson..= payload, "hmacSha256" Aeson..= signature]))
   where
     payload =
-      Aeson.object
+      Aeson.object $
         [ "sha256" Aeson..= digestText (contentDigest (spec ^. #signedArchive))
         , "jobUid" Aeson..= run'
         , "object" Aeson..= ("s3://nagare-backups/" <> variantArchiveKey v run')
@@ -656,6 +678,7 @@ receiptBytesFor v run' spec =
         , "backup" Aeson..= Aeson.Object ((spec ^. #metadataEdit) (v ^. #metadata))
         , "recoveryPoint" Aeson..= (spec ^. #pointAt)
         ]
+          <> ["chain" Aeson..= link | Just link <- [spec ^. #chainAt]]
     key = BS.pack (hexBytes (T.unpack (spec ^. #signingHex)))
     signature = T.pack (show (hmacGetDigest (hmac key (canonical payload) :: HMAC SHA256)))
     hexBytes (high : low : rest) = fromIntegral (hexDigit high * 16 + hexDigit low) : hexBytes rest

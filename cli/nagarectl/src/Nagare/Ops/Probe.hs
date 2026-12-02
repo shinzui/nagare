@@ -284,8 +284,8 @@ recoveryPointProbe database result = Probe "recovery point" grade (database <> "
   where
     grade = case result of
       Left _ -> StatusUnknown
-      Right (RecoveryPointGrade _ (Fresh _) _) -> StatusOk
-      Right (RecoveryPointGrade _ (Deteriorating _) _) -> StatusWarn
+      Right (RecoveryPointGrade _ (Fresh _) _ _) -> StatusOk
+      Right (RecoveryPointGrade _ (Deteriorating _) _ _) -> StatusWarn
       Right _ -> StatusFail
     detail = either ("receipts unobservable: " <>) recoveryPointDetail result
 

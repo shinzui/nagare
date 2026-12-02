@@ -73,6 +73,7 @@ ingestReceipt run clean = do
                               (T.replicate 64 "0")
                               (scheduledPolicyRevision expectation)
                               Nothing
+                              Nothing
                         , scheduledObjectVersion = "1"
                         , scheduledReceiptVersion = "1"
                         , scheduledObjectLength = 1

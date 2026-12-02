@@ -11,6 +11,12 @@ provenance:
     model: "claude-fable-5-2"
     harness: "claude-code"
     at: 2026-12-02T08:10:09Z
+  revisions:
+    - model: "claude-opus-5-5"
+      harness: "claude-code"
+      at: 2026-12-02T09:06:40Z
+      mode: "implement"
+      note: "M1-M3 implemented and M4's rules and tests; mutation records and ADR remain"
 ---
 
 # Let a scheduled recovery point depend on an earlier one, and grade and prune the whole chain
@@ -44,18 +50,27 @@ AC-2 and AC-4 at the level of rules. The first real producer of chain points is 
 
 ## Progress
 
-- [ ] M1: a version 6 receipt with a `chain` field parses and authenticates, version 4 and 5
-  receipts parse exactly as before, and `Nagare.Inventory.BackupChain.resolveChain` returns the
-  ordered chain or the first broken link. Evidence: the new unit tests pass.
-- [ ] M2: ingestion accepts a chain run only with its base accepted or in the same batch, stores
-  the three chain attributes, and names the base's scope. Evidence: batch-ingest tests.
-- [ ] M3: the recovery-point scan and the lifecycle collector grade a point through its whole
-  chain; a missing or altered ancestor is a breach that names the run. Evidence: scan tests,
-  including the deleted-increment case of IR-56 AC-2.
+- [x] M1 (2026-12-02): a version 6 receipt with a `chain` field parses and authenticates, version
+  4 and 5 receipts parse exactly as before, and `Nagare.Inventory.BackupChain.resolveChain`
+  returns the ordered chain or the first broken link. Evidence: `Nagare.Test.Backup.Chain`
+  ("a version 6 receipt carries…", "…of any other shape refuses; versions 4 and 5 have none",
+  "a chain resolves from its full…") pass.
+- [x] M2 (2026-12-02): ingestion accepts a chain run only with its base accepted or in the same
+  batch, stores the three chain attributes, orders its Job after the base's ingestion Job and
+  pins the `chain` object in the in-cluster check. Evidence: BatchIngest "EP-288: a chained run
+  is ingested only after its base, accepted or in the same batch" passes.
+- [x] M3 (2026-12-02): the recovery-point scan and the lifecycle collector grade a point through
+  its whole chain; a missing or altered ancestor is a breach that names the run. Evidence:
+  Chain "IR-56 AC-2: a deleted increment breaches the objective and names the missing run" and
+  EventsBackupSpec "a point whose chain is broken does not refresh its schedule; an intact
+  successor does (EP-288)" pass.
 - [ ] M4: retention keeps every ancestor of a kept point; planning and admission of a prune
   refuse a base whose dependant is kept; a whole chain past policy is pruned in one review,
-  dependants first. Evidence: retention and prune tests, and new mutation records that fail
-  when the closure is removed.
+  dependants first. Evidence: Retention "IR-56 AC-4: a prune keeps every base of a kept point
+  and takes a whole past-policy chain, dependants first" and Chain "retention keeps every run a
+  kept run depends on…" pass (2026-12-02); `just gate-commit` green. Remaining: the mutation
+  records for the closure, and regenerating `EP183-admission-admits-kept-run`, which no longer
+  applies to the rewritten admission line.
 - [ ] M5: a new ADR records the chain contract, and `docs/user/backups-and-disaster-recovery.md`
   describes chain points in its retention section.
 
@@ -80,6 +95,30 @@ AC-2 and AC-4 at the level of rules. The first real producer of chain points is 
   Rationale: Hashing every ancestor on every `server status` would download the day's full each
   time. A pinned version identifies the exact bytes that ingestion already hashed. Every link is
   hashed in full at ingestion and again at restore.
+  Date: 2026-12-02
+
+- Decision: A chained run's ingestion Job is ordered after its base's ingestion Job
+  (`OrderedAfter` across the two receipt scopes); the scope also records the three chain
+  attributes. `pendingScheduledRuns` stays a list of run ids: apply order comes from the
+  dependency, and the review drops a run whose base is neither accepted nor verified in it.
+  The prune review's generic rule ("a scope that names a run protects it") skips the schedule's
+  own receipt scopes; protection inside a chain is the retention closure, and every run a
+  protected run depends on is protected too.
+  Rationale: The inventory graph already refuses a dangling dependency and orders apply, so the
+  "base first" rule needs no second mechanism. Without the skip, every base would protect
+  itself through its dependant and no chain could ever be pruned.
+  Date: 2026-12-02
+
+- Decision: A broken point at least as new as the newest intact one grades the objective as
+  breached, whatever the intact point's age (`gradeRecoveryPoints`). The collector instead
+  records no new point for a broken one, so its schedule ages from its last intact point. An
+  accepted ancestor is checked by its pinned object and receipt versions being live in the
+  provider's version listing (which gives no lengths); an ancestor not yet accepted by its
+  receipt's HMAC alone (`authenticatedReceiptChain`), not against a schedule revision.
+  Rationale: IR-56 AC-2 asks that the breach never read healthy, and a 20-minute-old intact
+  point would. A schedule revision can change mid-chain, and a base signed under the previous
+  revision must not read as a break before it is ingested; ingestion and restore still verify
+  every link in full. A version identifies exact bytes on both backends.
   Date: 2026-12-02
 
 - Decision: Lifecycle event payloads do not change.

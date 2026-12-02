@@ -308,6 +308,7 @@ library
     Nagare.Inventory.ScheduledGcs
     Nagare.Inventory.ScheduledIngest
     Nagare.Inventory.ScheduledPrune
+    Nagare.Inventory.ScheduledPruneChain
     Nagare.Inventory.ShomeiKeyEscrow
     Nagare.Inventory.SigningKeyEscrow
     Nagare.Inventory.Site
@@ -478,6 +479,7 @@ library
     Nagare.Inventory.AppDatabase,
     Nagare.Inventory.BackendMap,
     Nagare.Inventory.Backup,
+    Nagare.Inventory.BackupChain,
     Nagare.Inventory.BackupFreshness,
     Nagare.Inventory.BackupReceipt,
     Nagare.Inventory.Components.Foundation,
@@ -843,6 +845,7 @@ test-suite nagarectl-test
     Nagare.Test.Application
     Nagare.Test.Backend
     Nagare.Test.Backup.BatchIngest
+    Nagare.Test.Backup.Chain
     Nagare.Test.Backup.Escrow
     Nagare.Test.Backup.Objective
     Nagare.Test.Backup.Paths
