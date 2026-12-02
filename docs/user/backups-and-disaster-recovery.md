@@ -154,6 +154,23 @@ schedule template and the UTC time captured before the dump starts. The CronJob
 never deletes anything. Existing accepted schedules keep their earlier scripts
 until a review updates them.
 
+**PostgreSQL 17 and later take physical, incremental backups** (EP-289). Their
+CronJob runs `pg_basebackup`: a full once a day under `hourly` (once a week under
+`daily`), and between fulls an increment against the previous run
+(`pg_basebackup --incremental`), so a run reads and uploads only what changed. Each
+run is one `databases/<name>/<Job UID>.pgchain.tar` holding the backup, its WAL and
+its manifest, with a version 6 receipt naming the run it was taken against (see
+**Chained points** below). The server runs with `summarize_wal = on` and a local
+replication rule; a server created before this release picks both up the next
+time it is reconciled, which restarts it once. A failed or refused increment is
+never fatal: the next run takes a full. PostgreSQL 16 and older, Redis and
+ClickHouse keep standalone dumps. The restore of a chain point is described in
+[Total cluster loss](#recover-from-a-fresh-operator-root); `db restore` and `db
+restore-rebuilt` combine the chain with `pg_combinebackup` in a scratch volume
+three times the server's declared size, start the result privately, and load its
+dump, so a chain point restores into a scratch or rebuilt database exactly as a
+dump does. A live restore from a chain point is refused.
+
 **Retention** ([ADR 28](../adr/0028-the-intranet-stays-single-node-with-hourly-recovery-points-and-a-four-hour-rebuild.md)).
 Nagare keeps every scheduled recovery point for 48 hours, the newest point of
 each UTC day for 30 days, and always the newest point. The release fixes the
@@ -663,6 +680,33 @@ cluster's workstation state. Note the start time.
    The restore must report no errors (`ON_ERROR_STOP=1` makes psql stop at the
    first one). Backups are taken with `pg_dump --no-owner --no-privileges`, so
    restoring as `postgres` into a new database needs no roles from the source.
+
+   **A PostgreSQL 17+ chain point** (`JOB_UID.pgchain.tar`) needs every run
+   back to its full. `verify-escrowed-backup` verifies every run with the escrowed
+   key and prints one `base` line per earlier run, oldest first, with its archive
+   version and SHA-256; the point's own archive is the `object` line. Fetch each
+   archive by its version as in step 2 into `link-0.pgchain.tar`,
+   `link-1.pgchain.tar`, … oldest first, check each hash, then combine and dump
+   them in the server's image:
+
+   ```bash
+   mkdir -p chain && for f in link-*.pgchain.tar; do
+     d="chain/${f%.pgchain.tar}"; mkdir -p "$d/pg_wal"
+     tar -C "$d" -xf "$f"; tar -C "$d" -xzf "$d/base.tar.gz"; tar -C "$d/pg_wal" -xzf "$d/pg_wal.tar.gz"
+     rm "$d/base.tar.gz" "$d/pg_wal.tar.gz"
+   done
+   docker run --rm -v "$PWD/chain:/chain" -e POSTGRES_USER=USER -e POSTGRES_DB=DB postgres:18 sh -c '
+     set -e; pg_combinebackup -o /chain/combined $(ls -d /chain/link-* | sort -V)   # a chain of one: mv it instead
+     rm -f /chain/combined/postmaster.pid; mkdir -p /chain/run; printf "local all all trust\n" > /chain/hba.conf
+     chown -R postgres /chain; chmod 700 /chain/combined
+     gosu postgres pg_ctl -D /chain/combined -w -o "-c listen_addresses= -c unix_socket_directories=/chain/run -c hba_file=/chain/hba.conf -c archive_mode=off" start
+     gosu postgres pg_dump --no-owner --no-privileges -h /chain/run -U "$POSTGRES_USER" -d "$POSTGRES_DB" > /chain/backup.sql
+     gosu postgres pg_ctl -D /chain/combined -m fast -w stop'
+   ```
+
+   Then load `chain/backup.sql` as in step 3, without `gunzip`. Use the image
+   of the database's major version; `pg_combinebackup` refuses links that are
+   not one chain.
 
 4. **Compare the content** with what you know was written before the recovery
    point: known rows, counts, or an application-level checksum.

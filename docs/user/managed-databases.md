@@ -386,7 +386,8 @@ the update itself is left stuck, the next review replaces the pod.
 PostgreSQL cannot open data files that another major version initialized. Planning therefore refuses
 a major-version change of an existing database, and any engine change, and names this section (F86).
 A minor update within one major (`"17"` to `"17.6"`) is an ordinary in-place update. Upgrade a major
-side by side instead:
+side by side instead. A new server at 17 or later backs up as a physical chain from its first run;
+the old server's logical dumps stay restorable as before.
 
 1. Take a fresh backup and prove it restores.
 2. Declare a second database at the new major.
@@ -1367,7 +1368,10 @@ self-prunes. Inspect its cloud backup objects with:
 gsutil ls gs://tan-nb-exp-nagare-backups/databases/pg-main/   # cloud mode
 ```
 
-The dump is an engine-appropriate logical export (`pg_dump` for Postgres, an RDB
+PostgreSQL 17 and later take a physical chain instead (a daily `pg_basebackup` full and
+incremental runs between, `databases/<name>/<run>.pgchain.tar`; see
+[Backups and disaster recovery](backups-and-disaster-recovery.md#managed-databases-backed-up-by-default)).
+For other servers the dump is an engine-appropriate logical export (`pg_dump` for Postgres, an RDB
 dump for Redis, a native database backup ZIP for ClickHouse), gzipped, at
 `databases/<name>/<timestamp>.<ext>` in the active store for legacy schedules.
 Legacy scheduled backups keep the newest seven. Reviewed schedules never

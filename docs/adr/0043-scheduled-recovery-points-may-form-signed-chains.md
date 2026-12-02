@@ -75,3 +75,22 @@ grading, retention, the prune Job, lifecycle events, escrow and restore.
 - Lifecycle event payloads are unchanged: a completion still describes one archive.
 - Redis, application volumes and PostgreSQL before 17 keep standalone points; either can adopt
   the chain later without another change to receipts, grading or pruning.
+
+## Amendment (2026-12-02): PostgreSQL
+
+EP-289 implements decision 7 for PostgreSQL 17 and later
+([plan 289](../plans/289-back-up-and-restore-a-postgresql-server-as-a-daily-full-plus-incremental-base-backups.md)).
+
+- **Format.** One run is `databases/NAME/RUN.pgchain.tar`: an uncompressed tar of
+  `pg_basebackup -Ft -X stream --gzip`'s `base.tar.gz`, `pg_wal.tar.gz` and `backup_manifest`.
+  The producer keeps its state in `database-chains/NAMESPACE/NAME/head`, overwritten only after
+  the run's receipt is stored and read back; the state is a hint, every link is checked against
+  its signed receipt before an increment is taken.
+- **Server settings.** A server at 17 or later runs with `summarize_wal = on` and a local
+  replication rule in its `pg_hba.conf`. Adding them to an existing server restarts it once, when
+  the upgraded release first reconciles it. Below 17 the server and its logical dump are unchanged.
+- **Restore.** `pg_combinebackup` joins the links oldest first in a scratch volume three times the
+  server's declared size; the result is started privately and dumped, and that dump is loaded as a
+  logical point is. A chain point restores into a scratch or rebuilt database, never live.
+- **Escrow.** One database escrow covers both of its formats, so a server that moves to the chain
+  keeps one key and its older dumps stay verifiable.

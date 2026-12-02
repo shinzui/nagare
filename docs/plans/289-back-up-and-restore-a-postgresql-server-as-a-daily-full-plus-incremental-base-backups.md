@@ -98,6 +98,22 @@ It is the second child of MasterPlan 40
 - [ ] M6: PostgreSQL 17+ servers are given the chain producer; the local confirmation passes
   end to end (produce, ingest, grade, scratch restore, delete an increment and see the breach);
   user and runbook pages describe it. Evidence: the transcript summary in this section.
+  - [x] (2026-12-02) Selection: `scheduledProducer` gives PostgreSQL 17+ the chain producer
+    (the DSL's `incrementalBaseBackupsFor` drives both it and the server settings), and an
+    accepted logical schedule is reviewed into the chain schedule. Evidence: the two EP-289
+    selection tests in `Nagare.Test.Backup.PostgresChain`; full nagarectl and DSL suites green.
+  - [x] (2026-12-02) Native run of the rendered Jobs in Docker against `postgres:18` (with the
+    rendered `pg_hba.conf` and `summarize_wal = on`) and MinIO: five runs, a 38 MB full and four
+    increments of about 2.9 MB, each version 6 receipt naming its base, the full and the base
+    receipt's digest; the rendered restore Job's download, combine (real `pg_combinebackup`) and
+    load of the fourth point gave `4800:-173947` rows:balance, the value before that run (live
+    then `6400:-148577`). It found the private server's log in the root-owned `/scratch`; the
+    log moved to `/scratch/run`.
+  - [x] (2026-12-02) Documents: user guide (producer, chain total-loss procedure), managed
+    databases, capability limits, runbook inventory; ADR 43 amended.
+  - [ ] The k3d inventory run (produce, ingest, grade, scratch restore, delete an increment and
+    see the breach). Blocked: the existing `local` cluster refuses reviews with "platform
+    foundation scope is absent from accepted inventory history".
 
 
 ## Surprises & Discoveries
@@ -165,6 +181,19 @@ It is the second child of MasterPlan 40
   restore exists.
   Rationale: Commits land on `master` and any landed commit may be released. A selected
   producer whose points cannot be restored would leave a server without a usable recovery point.
+  Date: 2026-12-02
+
+- Decision: No planning line for PostgreSQL servers older than 17; the user guide states that
+  they keep logical dumps.
+  Rationale: Planning has no note channel; its notes come only from observations. A channel for
+  one sentence would be a new surface, and the producer choice is already visible in the
+  reviewed CronJob. Removing a step is preferred to adding one.
+  Date: 2026-12-02
+
+- Decision: The collector's 256 MiB budget needs no change for chains.
+  Rationale: A run past the budget is still verified when it is the first of a cycle
+  (`withinBudget` defers only after one run is kept), so a large daily full is verified alone
+  and the increments after it follow in the next cycle. Nothing is skipped or starved.
   Date: 2026-12-02
 
 
