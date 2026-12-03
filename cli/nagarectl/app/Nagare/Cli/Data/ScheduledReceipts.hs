@@ -50,7 +50,7 @@ import Nagare.Database.Backup (volumeBackupScheduleName)
 import Nagare.Dsl.Database.Render (dbPvcName)
 import Nagare.Dsl.Prelude
 import Nagare.Inventory.Adapter qualified as InventoryAdapter
-import Nagare.Inventory.AppDatabase (AppDatabaseScheduleSource (..), appDatabaseScheduleSource, quiescedRoles, scheduleSuspended)
+import Nagare.Inventory.AppDatabase (AppDatabaseScheduleSource (..), appDatabaseScheduleSource, appDatabaseServerName, quiescedRoles, retiredAppDatabase, scheduleSuspended)
 import Nagare.Inventory.Backup
   ( ScheduledBackupReceipt (scheduledChain, scheduledRecoveryPoint)
   , ScheduledReceiptExpectation
@@ -119,7 +119,7 @@ import Nagare.Inventory.ScheduledStore
   )
 import Nagare.Inventory.Status qualified as InventoryStatus
 import Nagare.Inventory.Store qualified as InventoryStore
-import Nagare.Ops.Probe (Probe, quiescedRecoveryPointProbe, recoveryPointProbe, retentionProbe, retiredRecoveryPointProbe)
+import Nagare.Ops.Probe (Probe, quiescedRecoveryPointProbe, recoveryPointProbe, retentionProbe, retiredRecoveryPointProbe, serverRecoveryPointProbe)
 import Nagare.Resource.Inventory qualified as ResourceInventory
 import Nagare.Resource.Reference (Dependency (OrderedAfter))
 import Nagare.Resource.Types qualified as Resource
@@ -183,11 +183,20 @@ scheduledRecoveryPointProbes mctx =
                 ( Right <$> do
                     source <- resolve
                     if retirable && source ^. #suspended
-                      then pure (Left (if null (quiescedRoles (source ^. #sourceScope)) then retiredRecoveryPointProbe label else quiescedRecoveryPointProbe label))
+                      then Left <$> suspendedProbe source
                       else Right . (^. #freshness) <$> scheduledReceiptScanSource NewestVerified source
                 )
                   `catches` unobservable
               pure (either (recoveryPointProbe label . Left) (either id (recoveryPointProbe label . Right)) result)
+            -- EP-290: a suspended schedule that is neither retired nor
+            -- quiesced belongs to an app database its server's chain covers.
+            suspendedProbe source
+              | retiredAppDatabase (source ^. #sourceScope) = pure (retiredRecoveryPointProbe label)
+              | not (null (quiescedRoles (source ^. #sourceScope))) = pure (quiescedRecoveryPointProbe label)
+              | Just server <- appDatabaseServerName snapshot (source ^. #sourceScope) = do
+                  serverSource <- resolveScheduledSource mctx server namespaceName Nothing
+                  serverRecoveryPointProbe label server . Right . (^. #freshness) <$> scheduledReceiptScanSource NewestVerified serverSource
+              | otherwise = pure (retiredRecoveryPointProbe label)
         case status ^. #kind of
           DatabaseStatus database -> do
             point <- graded False (resolveScheduledSource mctx database namespaceName Nothing)

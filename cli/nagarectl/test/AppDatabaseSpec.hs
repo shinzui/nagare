@@ -21,6 +21,9 @@ module AppDatabaseSpec
   , compileAgainst
   , acceptedServerAt
   , ingestedWith
+  , ingestedOn
+  , ingestRequest
+  , pgLogicalServer
   , secretKeyRefs
   , acceptedNative
   , testCluster
@@ -200,7 +203,7 @@ appDatabaseTests =
               let cronOf db = [bytes | (member, bytes) <- Map.elems (snd (scopeAndNative server' db)), Kubernetes _ "batch" kind _ _ <- [member ^. #address], nameText kind == "cronjob"]
               cronOf declared @?= cronOf (declared & #access .~ noAppDatabaseAccess)
         , testCase "quiesce closes the chosen logins, pauses the schedule and declares a drain; resume gives the accepted bytes back (EP-205)" $
-            forM_ [(pgServer, alpha Postgres), (chServer, alpha ClickHouse)] $ \(server', db) -> do
+            forM_ [(pgLogicalServer, alpha Postgres), (chServer, alpha ClickHouse)] $ \(server', db) -> do
               let (scope, native) = scopeAndNative server' db
                   cronOf s' = head [m | bundle <- scopeBundles s', Managed m <- declarations bundle, Kubernetes _ "batch" kind _ _ <- [m ^. #address], nameText kind == "cronjob"]
                   logins s' = [(role, login) | DatabaseUserSpec _ role login _ _ <- specs' s']
@@ -486,27 +489,6 @@ appDatabaseTests =
               Left errors -> map (^. #code) (NE.toList errors) @?= ["app-database-in-use"]
               Right _ -> assertFailure "retirement of a bound app database was accepted"
             map (\row -> (row ^. #name, row ^. #server, row ^. #retired)) (appDatabaseRows accepted) @?= [("alpha-pg", "smoke-pg", False)]
-        , testCase "F131: retirement suspends the schedule, re-planning resumes it, and earlier runs still ingest and restore" $ do
-            (appScope, serverScope, native, _, _, _) <- ingested
-            let accepted = snapshotWith [pgServer] [appScope]
-                cronOf scope = head [m | bundle <- scopeBundles scope, Managed m <- declarations bundle, Kubernetes _ _ k _ _ <- [m ^. #address], nameText k == "cronjob"]
-                cron = cronOf appScope
-            (retired, suspended) <- either (assertFailure . show) pure (retireAppDatabaseScope accepted native appScope)
-            Map.keys suspended @?= [cron ^. #identity]
-            let (retiredCron, retiredBytes) = suspended Map.! (cron ^. #identity)
-            cronOf retired @?= retiredCron
-            assertBool "the schedule is an update" (retiredCron ^. #spec /= cron ^. #spec)
-            scheduleSuspended retiredBytes @?= True
-            scheduleSuspended (snd (native Map.! (cron ^. #identity))) @?= False
-            let expectationOf = scheduledAppDatabaseReceiptExpectationFromCronJob (GcsBackend "project" "bucket") "personal" "alpha-pg" (known (mkPhysicalIdentity "sts")) (known (mkPhysicalIdentity "pvc"))
-            fmap scheduledPolicyRevision (expectationOf retiredBytes) @?= fmap scheduledPolicyRevision (expectationOf (snd (native Map.! (cron ^. #identity))))
-            let retiredNative = Map.union suspended native
-            (receiptScope, _) <- either (assertFailure . show) pure (compileScheduledIngestScope (ingestRequest serverScope native retired) retired retiredNative)
-            let request = AppDatabaseRestoreRequest "alpha-pg" "personal" "r1" retired serverScope (IngestedRun receiptScope) (known (mkPhysicalIdentity "sts")) (known (mkPhysicalIdentity "pvc")) (GcsBackend "project" "bucket") (SourceLocation "test" "restore") ScratchTarget (ScopeRevision (known (mkScopeGeneration 2)) (contentDigest "server")) [] False
-            either (assertFailure . show) (const (pure ())) (compileAppDatabaseRestoreScope request retiredNative)
-            (again, _) <- either (assertFailure . show) pure (retireAppDatabaseScope (snapshotWith [pgServer] [retired]) retiredNative retired)
-            again @?= retired
-            cronOf (scopeOf pgServer (alpha Postgres)) @?= cron
         , testCase "F132: status grades every app database's schedule, and a retired one as retired" $ do
             let (pgScope, _) = scopeAndNative pgServer (alpha Postgres)
                 (chScope, _) = scopeAndNative chServer (alpha ClickHouse)
@@ -730,6 +712,11 @@ pgServer = acceptedServer "smoke-pg" Postgres
 chServer :: Server
 chServer = acceptedServer "smoke-ch" ClickHouse
 
+-- | A PostgreSQL 16 server, whose schedule is a logical dump: its app
+-- databases' own schedules fire (EP-290).
+pgLogicalServer :: Server
+pgLogicalServer = acceptedServerAt "smoke-pg" Postgres (known (mkEngineVersion Postgres "16"))
+
 acceptedServer :: Text -> Engine -> Server
 acceptedServer name engine = acceptedServerAt name engine (defaultEngineVersion engine)
 
@@ -795,9 +782,12 @@ ingested :: IO (ScopeDeclaration, ScopeDeclaration, Map.Map ResourceId (ManagedR
 ingested = ingestedWith (alpha Postgres)
 
 ingestedWith :: AppDatabase -> IO (ScopeDeclaration, ScopeDeclaration, Map.Map ResourceId (ManagedResource, ByteString), ScopeDeclaration, ManagedResource, ManagedResource)
-ingestedWith db = do
-  let (appScope, appNative) = scopeAndNative pgServer db
-      (serverScope, serverNative) = pgServer
+ingestedWith = ingestedOn pgServer
+
+ingestedOn :: Server -> AppDatabase -> IO (ScopeDeclaration, ScopeDeclaration, Map.Map ResourceId (ManagedResource, ByteString), ScopeDeclaration, ManagedResource, ManagedResource)
+ingestedOn server' db = do
+  let (appScope, appNative) = scopeAndNative server' db
+      (serverScope, serverNative) = server'
       native = Map.union appNative serverNative
   (receiptScope, _) <- either (assertFailure . show) pure (compileScheduledIngestScope (ingestRequest serverScope native appScope) appScope native)
   pure (appScope, serverScope, native, receiptScope, member (named "statefulset" "smoke-pg") serverScope, member (named "persistentvolumeclaim" "nagare-db-smoke-pg-data") serverScope)

@@ -710,7 +710,12 @@ quiesceTests engine' =
            let operations' = proposalOperations proposal
                cron = [plannedOperationId o | o <- operations', any (\r -> "/backup" `T.isSuffixOf` resourceIdText r) (NE.toList (plannedResources o))]
                drains = [o | o <- operations', plannedAction o == RunDeclaredOperation]
-           assertBool ("the schedule's suspension is planned: " <> show (map plannedResources operations')) (not (null cron))
+           -- EP-290: the PostgreSQL 18 server's schedule is a chain, so the
+           -- app database's own schedule is already suspended and the quiesce
+           -- leaves it alone.
+           if engine' == Postgres
+             then assertBool ("a covered schedule was changed: " <> show (map plannedResources operations')) (null cron)
+             else assertBool ("the schedule's suspension is planned: " <> show (map plannedResources operations')) (not (null cron))
            case drains of
              [drained] -> assertBool "the drain waits for the suspension" (all (`elem` plannedDependencies drained) cron)
              other -> assertFailure ("expected one drain: " <> show (length other))

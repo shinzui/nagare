@@ -726,6 +726,7 @@ test-suite nagarectl-test
     AppDatabaseCredentialSpec
     AppDatabasePrivilegeSpec
     AppDatabaseRestartSpec
+    AppDatabaseScheduleSpec
     AppDatabaseSpec
     AppDatabaseSqlSpec
     AppDatabaseTaskSpec

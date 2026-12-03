@@ -13,6 +13,7 @@ import AccessRouteRefreshSpec (accessRouteRefreshTests)
 import AppDatabaseCredentialSpec (appDatabaseCredentialTests)
 import AppDatabasePrivilegeSpec (appDatabasePrivilegeTests)
 import AppDatabaseRestartSpec (appDatabaseRestartTests)
+import AppDatabaseScheduleSpec (appDatabaseScheduleTests)
 import AppDatabaseSpec (appDatabaseTests)
 import AppDatabaseSqlSpec (appDatabaseSqlTests)
 import AppDatabaseTaskSpec (appDatabaseTaskTests)
@@ -274,7 +275,7 @@ main = do
             , objectBucketBindingTests
             , inventoryIncarnationTests
             , inventoryKindTotalityTests
-            , testGroup "AppDatabase" [appDatabaseTests, appDatabaseCredentialTests, appDatabaseSqlTests, appDatabaseWorldTests, appDatabasePrivilegeTests, appDatabaseRestartTests, appDatabaseTaskTests, appOwnedDatabaseTests]
+            , testGroup "AppDatabase" [appDatabaseTests, appDatabaseScheduleTests, appDatabaseCredentialTests, appDatabaseSqlTests, appDatabaseWorldTests, appDatabasePrivilegeTests, appDatabaseRestartTests, appDatabaseTaskTests, appOwnedDatabaseTests]
             , inventoryKindSemanticsTests
             , inventoryWorldConformanceTests
             , inventoryWorldFaultsTests

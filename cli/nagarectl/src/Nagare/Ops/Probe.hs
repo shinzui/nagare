@@ -45,6 +45,7 @@ module Nagare.Ops.Probe
   , recoveryPointProbe
   , retiredRecoveryPointProbe
   , quiescedRecoveryPointProbe
+  , serverRecoveryPointProbe
   , retentionProbe
   , parseDfUsage
 
@@ -293,6 +294,13 @@ recoveryPointProbe database result = Probe "recovery point" grade (database <> "
 -- recovery points and is not stale.
 retiredRecoveryPointProbe :: Text -> Probe
 retiredRecoveryPointProbe source = Probe "recovery point" StatusOk (source <> ": retired; schedule suspended")
+
+-- | EP-290: an app database on a server whose schedule is a chain takes its
+-- recovery points from the server's chain, so it has the server's grade.
+serverRecoveryPointProbe :: Text -> Text -> Either Text RecoveryPointGrade -> Probe
+serverRecoveryPointProbe source server result =
+  let Probe name grade detail = recoveryPointProbe source result
+   in Probe name grade (detail <> "; from server " <> server)
 
 -- | EP-205: a quiesced app database's schedule is paused until resume.
 quiescedRecoveryPointProbe :: Text -> Probe

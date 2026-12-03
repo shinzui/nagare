@@ -30,7 +30,7 @@ import Nagare.Dsl.Prelude
 import Nagare.Events.Backup
 import Nagare.Events.Source (ResourceRef (..))
 import Nagare.Inventory.AcceptedNative (loadObservedAcceptedNativeSelected)
-import Nagare.Inventory.AppDatabase (AppDatabaseScheduleSource (..), appDatabaseScheduleSource)
+import Nagare.Inventory.AppDatabase (AppDatabaseScheduleSource (..), appDatabaseScheduleSource, chainSchedule, scheduleSuspended)
 import Nagare.Inventory.Backup (ScheduledReceiptExpectation (..), scheduledReceiptExpectationFromCronJob)
 import Nagare.Inventory.BackupReceipt (scheduledAppDatabaseReceiptExpectationFromCronJob)
 import Nagare.Inventory.Journal (decodeJournalEvent)
@@ -71,12 +71,19 @@ loadBackupSchedules store backend = do
                   case loadedReviews of
                     Left err -> pure (Left err)
                     Right reviews -> do
-                      built <- traverse (build accepted reviews) sources
+                      -- EP-290: an app database on a server whose schedule is
+                      -- the chain producer, with its own schedule suspended.
+                      let serverCrons = Map.fromList [(found ^. #stateful, found ^. #cron . #identity) | Right found <- map snd sources, found ^. #kind == DatabaseSchedule]
+                          covered found cronBytes =
+                            found ^. #kind == AppDatabaseSchedule
+                              && scheduleSuspended cronBytes
+                              && maybe False (chainSchedule . snd) (Map.lookup (found ^. #stateful) serverCrons >>= (`Map.lookup` accepted))
+                      built <- traverse (build accepted reviews covered) sources
                       pure (Right ([schedule | Right schedule <- built], [problem | Left problem <- built]))
   where
-    build :: Map ResourceId (ManagedResource, ByteString) -> [Map ScopeId ScopeRevision] -> (Text, Either Text Resolved) -> IO (Either (Text, Text) BackupSchedule)
-    build _ _ (label', Left reason) = pure (Left (label', reason))
-    build accepted reviews (label', Right found) = case Map.lookup (found ^. #cron . #identity) accepted of
+    build :: Map ResourceId (ManagedResource, ByteString) -> [Map ScopeId ScopeRevision] -> (Resolved -> ByteString -> Bool) -> (Text, Either Text Resolved) -> IO (Either (Text, Text) BackupSchedule)
+    build _ _ _ (label', Left reason) = pure (Left (label', reason))
+    build accepted reviews covered (label', Right found) = case Map.lookup (found ^. #cron . #identity) accepted of
       Nothing -> pure (Left (label', "the accepted CronJob has no native bytes"))
       Just (_, cronBytes) -> do
         historical <- convergedScheduleRevisionsFromReviews store reviews (found ^. #cron)
@@ -98,6 +105,7 @@ loadBackupSchedules store backend = do
               , expectations
               , signing = found ^. #signing
               , source = ResourceRef (found ^. #owner) (Just (found ^. #stateful)) Nothing (Just (found ^. #statefulUid))
+              , graded = not (covered found cronBytes)
               }
     expectationFor found = case found ^. #kind of
       DatabaseSchedule -> scheduledReceiptExpectationFromCronJob backend (found ^. #namespace) (found ^. #name) (found ^. #statefulUid) (found ^. #pvcUid)

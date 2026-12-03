@@ -98,6 +98,10 @@ data BackupSchedule = BackupSchedule
   , expectations :: ![ScheduledReceiptExpectation]
   , signing :: !SigningRef
   , source :: !ResourceRef
+  , graded :: !Bool
+  -- ^ whether freshness is graded; EP-290: a covered app database's
+  -- schedule is suspended, its points come from its server's chain, and its
+  -- on-demand runs are still collected
   }
   deriving stock (Eq, Show, Generic)
 

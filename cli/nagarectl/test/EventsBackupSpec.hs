@@ -192,6 +192,17 @@ eventsBackupTests =
         advance future 7200
         _ <- collect future
         freshnessOf <$> publishedEvents future >>= (@?= [])
+    , testCase "a covered app database's schedule is collected but not graded (EP-290)" $ do
+        base <- newWorld
+        activate base
+        let world = base & #schedules %~ map (#graded .~ False)
+        uploadRun world run1 (minutes 6) validRun {pointAt = "2026-11-17T00:05:00Z"}
+        _ <- collect world
+        advance world 7200
+        _ <- collect world
+        published' <- publishedEvents world
+        assertBool "the on-demand run's completion was not published" (not (null [() | BackupCompletedPayload _ <- published']))
+        freshnessOf published' @?= []
     , testCase "a stored version 1 state keeps its pending runs and is written at version 2 (EP-276)" $ do
         world <- newWorld
         activate world
@@ -809,4 +820,5 @@ scheduleFor v =
     , expectations = v ^. #expectations
     , signing = SigningRef "personal" "nagare-dbbackup-mydb-signing" (ok (mkResourceId "platform:database-mydb/mydb/signing")) secretIncarnation
     , source = ResourceRef ownerScope Nothing (Just "personal") (Just statefulIncarnation)
+    , graded = True
     }

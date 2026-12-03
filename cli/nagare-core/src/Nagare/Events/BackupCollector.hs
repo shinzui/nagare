@@ -565,7 +565,7 @@ gradeSchedules :: UTCTime -> [BackupSchedule] -> Map Text UTCTime -> Map Text Sc
 gradeSchedules now schedules points recorded =
   (Map.fromList [(label, entry) | (label, entry, _) <- graded], [event | (_, _, Just event) <- graded])
   where
-    graded = mapMaybe gradeOne schedules
+    graded = mapMaybe gradeOne (filter (^. #graded) schedules)
     gradeOne schedule' = do
       let label = schedule' ^. #label
           earlier = Map.lookup label recorded

@@ -20,6 +20,9 @@ module Nagare.Inventory.AppDatabase
   , quiesceAppDatabaseScope
   , resumeAppDatabaseScope
   , quiescedRoles
+  , retiredAppDatabase
+  , chainSchedule
+  , appDatabaseServerName
   , ownedAppDatabase
   , closeOwnedLogins
   , AppDatabaseRow (..)
@@ -29,6 +32,7 @@ where
 
 import Control.Monad (forM)
 import Data.Aeson (Value (..))
+import Data.Aeson qualified as Aeson
 import Data.Aeson.KeyMap qualified as KM
 import Data.ByteString (ByteString)
 import Data.ByteString.Lazy qualified as LBS
@@ -46,6 +50,7 @@ import Data.Vector qualified as V
 import Data.Yaml qualified as Yaml
 import Nagare.Database.AppDatabase.Backup (AppDatabaseBackup (..), appDatabaseBackupScheduleName, renderInventoryAppDatabaseBackupCronJob)
 import Nagare.Database.Backup.ClickHouseChain (renderInventoryAppDatabaseClickHouseChainCronJob)
+import Nagare.Database.Backup.PostgresChain (pgChainFormat)
 import Nagare.Dsl.AppDatabase (AppDatabase (..), AppDatabaseAccess (..), AppDatabaseReader (..), AppDatabaseRole (OwnerRole), Ownership (..), ReaderObject (..), UserExtension (..), appDatabaseNameText, appDatabaseRoles, appDatabaseUser, appOwned, logicalDatabaseNameText, noAppDatabaseAccess, resolvedReaderObject, roleNameText)
 import Nagare.Dsl.Config (encodeAppDatabases)
 import Nagare.Dsl.Database (Engine (ClickHouse), engineToken)
@@ -71,6 +76,9 @@ data AppDatabaseServer = AppDatabaseServer
   , engine :: !Engine
   , image :: !Text
   -- ^ the server's engine image, which the backup schedule runs as its client
+  , chained :: !Bool
+  -- ^ EP-290: the server's accepted schedule is the PostgreSQL chain
+  -- producer, whose points hold every app database on it
   }
   deriving stock (Generic, Eq, Show)
 
@@ -131,7 +139,17 @@ acceptedAppDatabaseServer snapshot native cluster db = do
   serverImage <- case Map.lookup (stateful ^. #identity) native of
     Just (member, nativeBytes) | member == stateful -> first (refuse "app-database-server-absent") (containerImage nativeBytes)
     _ -> Left (refuse "app-database-server-absent" ("server " <> serverName <> " StatefulSet has no private native object"))
-  pure (AppDatabaseServer stateful serverEngine serverImage)
+  let chained' =
+        or
+          [ chainSchedule scheduleBytes
+          | member <- resources
+          , Kubernetes _ "batch" kind _ name <- [member ^. #address]
+          , nameText kind == "cronjob"
+          , nameText name == "nagare-dbbackup-" <> serverName
+          , Just (accepted, scheduleBytes) <- [Map.lookup (member ^. #identity) native]
+          , accepted == member
+          ]
+  pure (AppDatabaseServer stateful serverEngine serverImage chained')
   where
     statefulNamespace resource = case resource ^. #address of
       Kubernetes _ _ _ (Just namespace) _ -> Just (nameText namespace)
@@ -149,6 +167,77 @@ acceptedAppDatabaseServer snapshot native cluster db = do
           , Just (String found) <- KM.lookup "image" container ->
               Right found
         _ -> Left "server StatefulSet has no single container image"
+
+-- | A CronJob value with @suspend: true@ when the condition holds.
+suspendWhen :: Bool -> Value -> Value
+suspendWhen covered = \case
+  Object root
+    | covered
+    , Just (Object spec) <- KM.lookup "spec" root ->
+        Object (KM.insert "spec" (Object (KM.insert "suspend" (Bool True) spec)) root)
+  value -> value
+
+-- | Whether the accepted server of an app database's scope has the
+-- PostgreSQL chain producer as its schedule (EP-290), from accepted native
+-- bytes alone.
+scopeServerChained :: Map ResourceId (ManagedResource, ByteString) -> ScopeDeclaration -> Bool
+scopeServerChained native scope =
+  or
+    [ chainSchedule bytes
+    | DatabaseUser stateful _ <- map (^. #address) (scopeMembers scope)
+    , Just (server, _) <- [Map.lookup stateful native]
+    , Kubernetes cluster "apps" _ serverNamespace serverName <- [server ^. #address]
+    , (member, bytes) <- Map.elems native
+    , Kubernetes cluster' "batch" kind namespace' name <- [member ^. #address]
+    , cluster' == cluster
+    , namespace' == serverNamespace
+    , nameText kind == "cronjob"
+    , nameText name == "nagare-dbbackup-" <> nameText serverName
+    ]
+
+-- | The name of the server an accepted app database's users live in.
+appDatabaseServerName :: ScopeSnapshot -> ScopeDeclaration -> Maybe Text
+appDatabaseServerName snapshot scope =
+  listToMaybe
+    [ nameText name
+    | DatabaseUser stateful _ <- map (^. #address) (scopeMembers scope)
+    , (_, other) <- Map.elems (snapshotScopes snapshot)
+    , member <- scopeMembers other
+    , member ^. #identity == stateful
+    , Kubernetes _ "apps" _ _ name <- [member ^. #address]
+    ]
+
+-- | Whether an accepted app database is retired (F132): its databases are
+-- turned off.
+retiredAppDatabase :: ScopeDeclaration -> Bool
+retiredAppDatabase scope =
+  or
+    [ True
+    | member <- scopeMembers scope
+    , case member ^. #spec of
+        LogicalDatabase _ _ _ False _ _ _ -> True
+        AppOwnedDatabase _ _ _ False _ _ -> True
+        _ -> False
+    ]
+
+-- | Whether a server's schedule bytes are the PostgreSQL chain producer
+-- (EP-289): its receipts' metadata names the chain format.
+chainSchedule :: ByteString -> Bool
+chainSchedule bytes = case Yaml.decodeEither' bytes :: Either Yaml.ParseException Value of
+  Right value -> any chainMetadata (envValues value)
+  Left _ -> False
+  where
+    envValues = \case
+      Object o
+        | Just (String "BACKUP_RECEIPT_METADATA") <- KM.lookup "name" o
+        , Just (String metadata) <- KM.lookup "value" o ->
+            [metadata]
+        | otherwise -> concatMap envValues (KM.elems o)
+      Array items -> concatMap envValues (V.toList items)
+      _ -> []
+    chainMetadata metadata = case Aeson.decodeStrict (TE.encodeUtf8 metadata) :: Maybe Value of
+      Just (Object o) -> KM.lookup "format" o == Just (String pgChainFormat)
+      _ -> False
 
 -- | Accepted members that bind a server directly: anything ordered after its
 -- StatefulSet outside the server's own scope, its rebuild-restore scopes
@@ -259,7 +348,13 @@ compileStandaloneAppDatabase snapshot acceptedNative target db cluster namespace
             }
           (target ^. #backend)
           7
-  scheduleValue <- first (invalid (Just owner) . T.pack . show) (Yaml.decodeEither' schedule :: Either Yaml.ParseException Value)
+  -- EP-290: on a server whose schedule is the chain producer, the server's
+  -- points hold this app database, so its own schedule stops firing. It
+  -- stays, suspended, as the template of an on-demand backup; the schedule
+  -- revision does not cover @suspend@, so its earlier runs stay current.
+  scheduleValue <-
+    suspendWhen (serverFound ^. #chained)
+      <$> first (invalid (Just owner) . T.pack . show) (Yaml.decodeEither' schedule :: Either Yaml.ParseException Value)
   (bundle, native) <-
     compileAppDatabase
       digestOf
@@ -561,7 +656,8 @@ resumeAppDatabaseScope native scope stamp = do
   let owner = scopeId scope
       quiesced = quiescedRoles scope
   when (null quiesced) (Left (sessionRefusal owner "invalid-app-database-resume" "the app database is not quiesced"))
-  resumed <- withSchedules native scope "invalid-app-database-resume" (KM.delete "suspend")
+  -- EP-290: a covered app database's schedule stays suspended.
+  resumed <- withSchedules native scope "invalid-app-database-resume" (if scopeServerChained native scope then KM.insert "suspend" (Bool True) else KM.delete "suspend")
   revised <- sessionScope scope resumed (reopenLogins . setLogin (`elem` quiesced) LoginOpen) "resume" ResumeSessions stamp
   pure (revised, resumed)
 

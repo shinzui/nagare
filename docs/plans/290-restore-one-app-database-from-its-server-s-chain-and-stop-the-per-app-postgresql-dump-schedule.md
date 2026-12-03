@@ -77,10 +77,24 @@ ClickHouse app databases are not touched here; plan 291 covers them.
   point its server's escrow verified, into its declared database only" checks the load into
   `alpha` behind the empty-database refusal. The escrowed point is refused into scratch and
   without its full.
-- [ ] M3: a covered app database's schedule is rendered suspended as an on-demand template,
+- [x] M3: a covered app database's schedule is rendered suspended as an on-demand template,
   `server status` grades the app database from its server's chain, and
   `db app-database backup` still produces a signed logical dump. Evidence: unit tests and the
-  status text.
+  status text. (2026-12-02) An app database is covered when its server's accepted schedule is
+  the PostgreSQL chain producer, so re-planning the app database before its server keeps its
+  dumps.
+  - `cli/nagarectl/test/AppDatabaseScheduleSpec.hs`, the schedule test: a covered app
+    database's CronJob has `suspend: true` and otherwise the bytes and revision a firing schedule
+    has, and quiesce then resume leave it suspended. On PostgreSQL 16 and on ClickHouse the
+    schedule is unchanged.
+  - The same module, the status test: the row carries the server's grade with "; from server
+    smoke-pg", fails when the server breaches, and reads as retired only after retirement.
+  - `EventsBackupSpec`: the lifecycle worker still collects a covered schedule's runs but emits
+    no freshness change for it.
+  - The on-demand backup test (IR-31 AC-5) passes with the PostgreSQL 18 server, which is now
+    covered.
+  - The quiesce, retirement (F131) and drain-ordering tests of a firing PostgreSQL schedule now
+    use a PostgreSQL 16 server.
 - [ ] M4: the app-database smoke passes on a local context with the cross-app check, and ADR 30,
   ADR 37 and the user pages are updated. Evidence: the smoke's summary lines.
 
@@ -112,6 +126,20 @@ ClickHouse app databases are not touched here; plan 291 covers them.
   Rationale: See MasterPlan 40's Decision Log. Backups are reachable only by the operator, a
   restore extracts one app's databases, and data ages out with retention as it does today. This
   amends ADR 30 ("Backups belong to the app database", "never roles or password hashes").
+  Date: 2026-12-02
+
+
+- Decision: a covered schedule keeps `pg_dump -Fc` as it is; it gains no `-Z0`.
+  Rationale: `-Z0` changes the CronJob's bytes and so its revision, which would make every run
+  not yet ingested stale. A suspended schedule runs only on demand, so the double compression
+  costs almost nothing.
+  Date: 2026-12-02
+
+- Decision: an app database is covered when its server's accepted CronJob is the PostgreSQL
+  chain producer, not when the server's version would select one.
+  Rationale: the app database's dumps stop at its re-plan. Reading the accepted schedule means
+  that happens only after the server's chain schedule is accepted, whatever order the two are
+  re-planned in.
   Date: 2026-12-02
 
 
