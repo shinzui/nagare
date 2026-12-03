@@ -27,6 +27,7 @@ if [ "${1:-}" = config ]; then
 elif [ "${1:-}" = store ]; then
   printf '%s\n' '{"trusted":true}'
 elif [ "${1:-}" = build ]; then
+  if [ "${NAGARE_TEST_BUILD_FAILS:-0}" = 1 ]; then echo 'error: writing to file: No space left on device' >&2; exit 1; fi
   printf '%s\n' "$NAGARE_TEST_STORE_PATH"
 elif [ "${1:-}" = eval ]; then
   if [ "${NAGARE_TEST_REFUSE_EVAL:-0}" = 1 ]; then
@@ -100,8 +101,17 @@ EOF
 
 sed -e "s|@BASH@|$(command -v bash)|g" >"$work/bin/ssh" <<'EOF'
 #!@BASH@
+# NAGARE_TEST_SSH_EXEC=1 stands in for a reachable builder: the remote command runs here.
+if [ "${NAGARE_TEST_SSH_EXEC:-0}" = 1 ]; then exec bash -c "${@: -1}"; fi
 echo "unexpected ssh fallback: $*" >&2
 exit 97
+EOF
+
+# Validity, not existence, says a build output exists (EP-279): only listed paths are valid.
+sed -e "s|@BASH@|$(command -v bash)|g" >"$work/bin/nix-store" <<'EOF'
+#!@BASH@
+[ "${1:-}" = --check-validity ] || exit 2
+grep -Fqx -- "${2:-}" "$NAGARE_TEST_VALID_PATHS"
 EOF
 
 chmod +x "$work/bin/"*
@@ -117,6 +127,8 @@ export NAGARE_WORKSPACE_ROOT="$repo_root"
 export NAGARE_HOST_FLAKE="$work/host"
 export NAGARE_TEST_LOG="$work/tools.log"
 export NAGARE_TEST_STORE_PATH="$work/store/image"
+export NAGARE_TEST_VALID_PATHS="$work/valid-paths"
+printf '%s\n' "$NAGARE_TEST_STORE_PATH" > "$NAGARE_TEST_VALID_PATHS"
 # A pinned pre-opened tunnel exercises the daemon-facing builder selection
 # without making the unit fixture start a real Compute Engine tunnel.
 export NIX_BUILDER_TUNNEL_PORT=28157
@@ -187,6 +199,29 @@ if NAGARE_TEST_IMAGE_DESCRIBE=denied NAGARE_ARTIFACT_DESTINATION="$unavailable_p
   echo 'a failed image read became an answer' >&2; exit 1
 fi
 grep -q 'failed transport is not absence' "$work/denied.err"
+# A build that failed part-way can leave a directory at its output path on the builder.
+# It is not a valid store path and holds no image: inspection says missing, so the next
+# plan builds again, and a failed build does not fall back to it (EP-279, ep279).
+leftover="$work/leftover-remote-output"; mkdir -p "$leftover"
+leftover_digest="$(printf '%s' "$leftover" | shasum -a 256 | awk '{print $1}')"
+NAGARE_TEST_SSH_EXEC=1 NAGARE_ARTIFACT_DESTINATION="$leftover" NAGARE_ARTIFACT_EXPECTED_DIGEST="$leftover_digest" \
+  bash scripts/upload-images.sh --inspect-build > "$work/leftover.out"
+grep -Fqx "$(printf 'nagare-build\tmissing\t%s\t%s' "$leftover" "$leftover_digest")" "$work/leftover.out"
+printf '%s\n' "$leftover" >> "$NAGARE_TEST_VALID_PATHS"
+NAGARE_TEST_SSH_EXEC=1 NAGARE_ARTIFACT_DESTINATION="$leftover" NAGARE_ARTIFACT_EXPECTED_DIGEST="$leftover_digest" \
+  bash scripts/upload-images.sh --inspect-build > "$work/valid-remote.out"
+grep -Fqx "$(printf 'nagare-build\tpresent\t%s\t%s' "$leftover" "$leftover_digest")" "$work/valid-remote.out"
+printf '%s\n' "$NAGARE_TEST_STORE_PATH" > "$NAGARE_TEST_VALID_PATHS"
+if NAGARE_TEST_SSH_EXEC=1 NAGARE_TEST_BUILD_FAILS=1 NAGARE_TEST_STORE_PATH="$leftover" \
+  NAGARE_INVENTORY_TRANSACTION=tx-test NAGARE_INVENTORY_ADAPTER_CHILD=artifact \
+  NAGARE_ARTIFACT_DESTINATION="$leftover" NAGARE_ARTIFACT_EXPECTED_DIGEST="$leftover_digest" \
+  bash scripts/upload-images.sh --build-only > "$work/leftover-build.out" 2> "$work/leftover-build.err"; then
+  echo 'a failed build was taken from its leftover output directory' >&2; exit 1
+fi
+grep -q 'No space left on device' "$work/leftover-build.err"
+if grep -q 'using builder upload' "$work/leftover-build.err"; then
+  echo 'a failed build fell back to an invalid builder output' >&2; exit 1
+fi
 grep -q -- '--read-only$' "$XDG_STATE_HOME/nagare/labs/nix-builder/ssh_config_read_only"
 grep -q -- '--no-update-lock-file' "$work/tools.log"
 if grep -Eq 'gsutil cp|compute images create' "$work/tools.log"; then

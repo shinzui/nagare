@@ -211,17 +211,25 @@ published_image_present() {
   grep -q '^nagare-content-digest=' <<<"${output}"
 }
 
+# A build output counts only when Nix has registered it as a valid store path. A build
+# that fails part-way (a full builder disk, EP-279's ep279 run) can leave a directory at
+# the output path that no Nix command treats as built, and it holds no image.
+local_output_valid() { nix-store --check-validity "$1" >/dev/null 2>&1; }
+builder_output_probe() {
+  local q; q="$(printf '%q' "$1")"
+  printf '%s' "if ! command -v nix-store >/dev/null 2>&1; then printf unavailable; elif nix-store --check-validity ${q} >/dev/null 2>&1; then printf present; else printf missing; fi"
+}
+
 build_present() {
-  local path="$1" q result published=0
-  [ -d "${path}" ] && return 0
+  local path="$1" result published=0
+  local_output_valid "${path}" && return 0
   published_image_present "${path}" || published=$?
   case "${published}" in
     0) return 0 ;;
     1) ;;
     *) return "${published}" ;;
   esac
-  q="$(printf '%q' "${path}")"
-  result="$(ssh -F "${SSH_CONFIG}" "${BUILDER_ALIAS}" "if test -d ${q}; then printf present; else printf missing; fi")" || {
+  result="$(ssh -F "${SSH_CONFIG}" "${BUILDER_ALIAS}" "$(builder_output_probe "${path}")")" || {
     echo 'host image observation unavailable; failed transport is not absence' >&2
     return 2
   }
@@ -287,12 +295,11 @@ build_image() {
   _nagare_builder_close
   out_path=$(cd "${NAGARE_HOST_FLAKE}" && nix eval --raw ".#${ATTR}" --no-update-lock-file 2>/dev/null) || {
     log "nix build failed and nix eval could not resolve the output path:"; cat "${NIX_BUILD_ERR}" >&2; return 1; }
-  local q; q="$(printf '%q' "${out_path}")"
-  if ssh -F "${SSH_CONFIG}" "${BUILDER_ALIAS}" "test -d ${q}" 2>/dev/null; then
+  if [ "$(ssh -F "${SSH_CONFIG}" "${BUILDER_ALIAS}" "$(builder_output_probe "${out_path}")" 2>/dev/null)" = present ]; then
     log "Local copy-back failed but build is on builder at ${out_path} — using builder upload"
     echo "${out_path}"; return 0
   fi
-  log "Build failed and is not on the builder; surfacing the nix error:"; cat "${NIX_BUILD_ERR}" >&2; return 1
+  log "Build failed and is not a valid store path on the builder; surfacing the nix error:"; cat "${NIX_BUILD_ERR}" >&2; return 1
 }
 
 locate_tarball() {
