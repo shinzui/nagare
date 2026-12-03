@@ -21,7 +21,10 @@
 #   7. one scheduled backup run of alpha-pg and alpha-ch, ingested and restored into scratch,
 #      which no reader reaches and which keeps the runtime-owned queue (EP-208); then
 #      alpha-pg's reader is retired (EP-206);
-#   8. server status grades all four app databases' recovery points (beta-ch retired), and a
+#   7c. EP-290: a chain run of smoke-pg, whose schedule covers alpha-pg and beta-pg, ingested;
+#      alpha-pg restored from it holds its newest row and none of beta-pg's;
+#   8. server status grades all four app databases' recovery points (beta-ch retired, alpha-pg
+#      from smoke-pg's chain), and a
 #      prune review of alpha-pg has no runs past policy (EP-203);
 #   8a. EP-207: a run of a fresh app database taken before a logical database is added
 #      ingests, restores only the databases it holds, and does not block a prune review; its
@@ -37,7 +40,7 @@
 # $XDG_STATE_HOME/nagare/app-database-smoke/NAME), so a rerun reuses the publications. A run
 # that stopped continues on a rerun (scripts/lib/drill.sh): a review it applied is not planned
 # again, and NAGARE_DRILL_FROM names the step to resume at (1, 2, 3, 4, 5, 5a, 5b, 5c, 5d, 6,
-# 7, 7b, 8, 8a or 8b); after a PASS the next invocation is a new run.
+# 7, 7b, 7c, 8, 8a or 8b); after a PASS the next invocation is a new run.
 set -euo pipefail
 
 CTX="${NAGARE_SMOKE_CONTEXT:?name a mode=local context in NAGARE_SMOKE_CONTEXT}"
@@ -51,7 +54,7 @@ fail() { echo "app-database smoke: FAIL: $*" >&2; exit 1; }
 N() { "$NAGARECTL" --context "$CTX" "$@"; }
 # Every command that saves a review runs once per review on this run.
 n() { drill_saved N "$@"; }
-DRILL_STEPS="1 2 3 4 5 5a 5b 5c 5d 6 7 7b 8 8a 8b"
+DRILL_STEPS="1 2 3 4 5 5a 5b 5c 5d 6 7 7b 7c 8 8a 8b"
 # shellcheck source=scripts/lib/drill.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib/drill.sh"
 drill_init "$ROOT/drill"
@@ -735,6 +738,33 @@ expect "alpha-pg runtime after its reader retired" "$(pg_rt alpha-pg "SELECT str
 log "IR-33 AC-7/AC-8: no reader reaches a scratch restore; alpha-pg's reader retired by declaration, refused while bound, its Secret kept"
 fi
 
+# --- 7c. EP-290: alpha-pg restored from its server's chain point ---
+if step_on 7c; then
+expect "EP-290: alpha-pg's own schedule is suspended" "$(kubectl -n "$NS" get cronjob nagare-appdb-alpha-pg -o jsonpath='{.spec.suspend}')" "true"
+pg_as alpha-pg-migration alpha "CREATE TABLE IF NOT EXISTS ep290 (v text); INSERT INTO ep290 SELECT '$RUN' WHERE NOT EXISTS (SELECT 1 FROM ep290 WHERE v = '$RUN')" >/dev/null
+job="nagare-dbbackup-smoke-pg-$RUN-c"
+kubectl -n "$NS" get job "$job" >/dev/null 2>&1 || kubectl -n "$NS" create job "$job" --from=cronjob/nagare-dbbackup-smoke-pg >/dev/null
+kubectl -n "$NS" wait --for=condition=complete "job/$job" --timeout=1800s >/dev/null \
+  || { kubectl -n "$NS" logs "job/$job" --all-containers --tail=20 >&2 || true; fail "server chain run $job did not complete"; }
+point="$(kubectl -n "$NS" get job "$job" -o jsonpath='{.metadata.uid}')"
+# Its chain's earlier runs are ingested with it; a scheduled run still running is waited for.
+for running in $(kubectl -n "$NS" get jobs -o name | grep -E '/nagare-dbbackup-smoke-pg-[0-9]+$'); do kubectl -n "$NS" wait --for=condition=complete "$running" --timeout=1800s >/dev/null || true; done
+if ingest="$(n db backup-receipts smoke-pg -n "$NS" --all --save-plan "$REVIEWS/ingest-smoke-pg" 2>&1)"; then
+  apply "$REVIEWS/ingest-smoke-pg"
+else
+  grep -q "no verified scheduled run awaits ingestion" <<<"$ingest" || { echo "$ingest" >&2; fail "ingest smoke-pg's chain runs"; }
+fi
+n db app-database restore alpha-pg -n "$NS" --backup-id "$point" --restore-id "${RUN}c" --save-plan "$REVIEWS/restore-alpha-pg-c" >/dev/null
+apply "$REVIEWS/restore-alpha-pg-c"
+scratch="alpha_restore_${RUN}c"
+expect "EP-290: scratch holds alpha-pg's newest row" "$(pg_as alpha-pg-migration "$scratch" "SELECT count(*) FROM ep290 WHERE v = '$RUN'")" "1"
+expect "EP-290: scratch rows of ep290 match live" "$(pg_as alpha-pg-migration "$scratch" "SELECT count(*) FROM ep290")" "$(pg_as alpha-pg-migration alpha "SELECT count(*) FROM ep290")"
+# beta-pg's table t has the same name; none of its rows, and no other database, came back.
+expect "EP-290: scratch t holds alpha's rows only" "$(pg_as alpha-pg-migration "$scratch" "SELECT string_agg(v, '|') FROM t")" "alpha"
+expect "EP-290: one database restored" "$(pg_admin "SELECT count(*) FROM pg_database WHERE datname LIKE '%\_restore\_${RUN}c'")" "1"
+log "EP-290: alpha-pg restored from smoke-pg's chain point $point: its newest row and none of beta-pg's"
+fi
+
 # --- 8. status grades every app database; nothing of alpha-pg is past policy (F132) ---
 # The schedule's own runs since the app databases were created are ingested first: a
 # prune refuses while an older run is not ingested, or while one runs (every 15 minutes).
@@ -753,6 +783,7 @@ for app in alpha-pg alpha-ch beta-pg beta-ch; do
   grep -Eq "retention +$NS/$app: " <<<"$status" || { echo "$status" >&2; fail "server status has no retention row for $NS/$app"; }
 done
 grep -Eq "^ +OK +recovery point +$NS/beta-ch: retired; schedule suspended" <<<"$status" || { echo "$status" >&2; fail "retired beta-ch is not graded retired"; }
+grep -Eq "recovery point +$NS/alpha-pg: .*; from server smoke-pg" <<<"$status" || { echo "$status" >&2; fail "EP-290: alpha-pg is not graded from smoke-pg's chain"; }
 ingest_scheduled alpha-pg
 if prune="$(n db app-database prune-scheduled-backups alpha-pg -n "$NS" --save-plan "$REVIEWS/prune-alpha-pg" 2>&1)"; then
   fail "a prune of alpha-pg's fresh runs was reviewed"
