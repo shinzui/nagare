@@ -167,7 +167,7 @@ drill result.
 |---|-------|------|-----------|-----------|--------|
 | 1 | Let a scheduled recovery point depend on an earlier one, and grade and prune the whole chain | docs/plans/288-let-a-scheduled-recovery-point-depend-on-an-earlier-one-and-grade-and-prune-the-whole-chain.md | None | None | Complete |
 | 2 | Back up and restore a PostgreSQL server as a daily full plus incremental base backups | docs/plans/289-back-up-and-restore-a-postgresql-server-as-a-daily-full-plus-incremental-base-backups.md | EP-1 | None | Complete |
-| 3 | Restore one app database from its server's chain and stop the per-app PostgreSQL dump schedule | docs/plans/290-restore-one-app-database-from-its-server-s-chain-and-stop-the-per-app-postgresql-dump-schedule.md | EP-2 | None | In Progress |
+| 3 | Restore one app database from its server's chain and stop the per-app PostgreSQL dump schedule | docs/plans/290-restore-one-app-database-from-its-server-s-chain-and-stop-the-per-app-postgresql-dump-schedule.md | EP-2 | None | Complete |
 | 4 | Make ClickHouse scheduled backups incremental with native base backups | docs/plans/291-make-clickhouse-scheduled-backups-incremental-with-native-base-backups.md | EP-1 | EP-2 | Complete |
 | 5 | Prove incremental recovery points with a VM-loss drill and roll them out to the intranet | docs/plans/292-prove-incremental-recovery-points-with-a-vm-loss-drill-and-roll-them-out-to-the-intranet.md | EP-2, EP-3, EP-4 | None | Not Started |
 
@@ -274,7 +274,10 @@ signed chains, every restore form accepts a chain point, and both passed their d
 disposable local context: PostgreSQL increments about 3% of a 1 GB database's full, ClickHouse's
 7.2%, each restore holding the rows recorded before its point, and a deleted link graded as a
 breach that names it. ClickHouse app databases take a full every run (plan 291's Decision Log).
-EP-3 is In Progress: an app database restores from its server's chain points (M1).
+EP-3 is Complete (2026-12-02): a PostgreSQL app database relies on its server's chain points.
+Its own schedule is suspended as the on-demand template, its status takes the server's grade,
+and a restore from a server point loads only its database. The app-database smoke passed with
+the cross-app check. EP-5 is next and needs the operator's go-ahead for the intranet steps.
 
 Cross-plan gate, owned by EP-5: the VM-loss drill from chain points inside four hours, and one
 day of `kotei-pg` on the Labs intranet with at least ten times less backup storage written and

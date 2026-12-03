@@ -423,9 +423,11 @@ the server, in three steps. Note each app database's newest backup ID first
 is back, it also writes backups of the empty database.
 
 1. Rebuild the server as above. `inventory rebuild-decisions` says which app
-   databases are waiting for it. The server's own backup holds only its initial
+   databases are waiting for it. A logical server backup holds only its initial
    database, never the app databases or their users, so its volume may start
-   fresh.
+   fresh. A PostgreSQL server whose schedule takes chain points (`pgchain.tar`)
+   holds every app database: restoring the server from its point brings them all
+   back, and steps 2 and 3 are needed only for an app database you load alone.
 2. Run `inventory rebuild-decisions` again. Their logical databases are now confirmed
    absent; start each one empty with
    `--fresh standalone:appdb-<name>/<name>/database-<db>` and review the rebuild. It
@@ -450,6 +452,12 @@ created, with their passwords, memberships and settings and the database's grant
 file in the backup, then loads the data. It refuses before any change if a role in the file already
 exists on the server and is not the app's, so restore each app-owned database onto a server where
 no other app has taken its role names.
+
+To load one app database from its server's chain point instead, verify the point with
+`db verify-escrowed-backup SERVER --backup-id JOB_UID` and pass the same ID to
+`db app-database restore-rebuilt`. It reads the server's escrow (`db escrow-signing-key
+SERVER`) when the app database's own escrow does not verify the run, or the one `--escrow`
+names, and the Job loads only that app's database into its empty declared database.
 
 `db app-database restore NAME --rebuilt` loads a run ingested before the loss
 instead. Without `--rebuilt`, it restores into scratch names `<db>_restore_<RID>` beside

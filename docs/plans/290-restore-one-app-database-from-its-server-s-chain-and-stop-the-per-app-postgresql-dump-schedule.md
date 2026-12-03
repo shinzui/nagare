@@ -95,8 +95,22 @@ ClickHouse app databases are not touched here; plan 291 covers them.
     covered.
   - The quiesce, retirement (F131) and drain-ordering tests of a firing PostgreSQL schedule now
     use a PostgreSQL 16 server.
-- [ ] M4: the app-database smoke passes on a local context with the cross-app check, and ADR 30,
-  ADR 37 and the user pages are updated. Evidence: the smoke's summary lines.
+- [x] M4: the app-database smoke passes on a local context with the cross-app check, and ADR 30,
+  ADR 37 and the user pages are updated. Evidence: the smoke's summary lines. (2026-12-02) On
+  the disposable `ep40` context with nagarectl at 400037aa, run s1203070536 passed. It
+  resumed once at step 5b after a ClickHouse memory-limit failure in IR-32's probe, which this
+  plan does not touch:
+
+  ```text
+  07:22:03 app-database smoke: EP-290: alpha-pg restored from smoke-pg's chain point bb634d61-2e18-4904-97cf-59e46011b7df: its newest row and none of beta-pg's
+  07:26:52 app-database smoke: F132: status grades all four app databases' recovery points, beta-ch retired; alpha-pg has no runs past policy
+  app-database smoke: PASS
+  ```
+
+  Step 7c also asserts that `alpha-pg`'s own schedule is suspended. Step 8 asserts that its
+  status row ends `; from server smoke-pg`. ADR 30 and ADR 37 have amendments, and the
+  capability page, `docs/user/managed-databases.md`, the runbook's "App databases on a rebuilt
+  server" and the user log are updated.
 
 
 ## Surprises & Discoveries
@@ -128,7 +142,6 @@ ClickHouse app databases are not touched here; plan 291 covers them.
   amends ADR 30 ("Backups belong to the app database", "never roles or password hashes").
   Date: 2026-12-02
 
-
 - Decision: a covered schedule keeps `pg_dump -Fc` as it is; it gains no `-Z0`.
   Rationale: `-Z0` changes the CronJob's bytes and so its revision, which would make every run
   not yet ingested stale. A suspended schedule runs only on demand, so the double compression
@@ -145,7 +158,13 @@ ClickHouse app databases are not touched here; plan 291 covers them.
 
 ## Outcomes & Retrospective
 
-(To be filled during and after implementation.)
+A PostgreSQL app database on a server that takes chain backups now relies on the server's points.
+Its own schedule stays suspended as the on-demand template, its status takes the server's grade,
+and `restore` and `restore-rebuilt` load one app's database from a server point. A point taken
+before the app database existed is refused. The local smoke proves this end to end. A
+re-planned app database picks the coverage up only after its server's chain schedule is
+accepted, so no dump stops early. The intranet rollout and the VM-loss drill remain with EP-5.
+The ownership and erasure change is now in ADR 30 and ADR 37's amendments.
 
 
 ## Context and Orientation

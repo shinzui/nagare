@@ -1,6 +1,7 @@
 # Bundle Update Log
 
 ## 2026-12-02
+* **Update**: EP-290: a PostgreSQL chain server's points are its app databases' recovery points; each app database's own schedule stays suspended as the on-demand template, its status takes the server's grade, and `restore` and `restore-rebuilt` load one app database from a server point.
 * **Update**: EP-289, EP-291: PostgreSQL 17+ and ClickHouse servers back up as a daily full and signed increments (`pgchain.tar`, `chchain.tar.gz`); a ClickHouse app database takes a full every run; restoring a chain point, and recovering one by hand after a total loss.
 
 ## 2026-11-25

@@ -848,7 +848,22 @@ credential the dump uses, is quiesced.
 migration credential (`pg_dump -Fc` keeping owners and grants, or one ClickHouse
 `BACKUP` of all its databases, a full every run because the migration user
 may only write backup files, as `<Job UID>.chchain.tar.gz`) into `app-databases/<namespace>/<name>/` in the
-backup store. To restore:
+backup store.
+
+On a PostgreSQL server whose own schedule takes full and incremental base backups
+(PostgreSQL 17 and later, `pgchain.tar`), the server's points hold every app database
+on it and are their scheduled recovery points. Once the server's chain schedule is
+accepted, the next `db app-database plan` renders each app database's schedule
+suspended; it stays the template of `db app-database backup`. Its runs already taken
+still ingest and restore. A server point restores one app database the same way, with
+the server's run ID: ingest it with `db backup-receipts SERVER --backup-id JOB_UID`,
+then `db app-database restore NAME --backup-id JOB_UID`. The Job restores the chain
+into a scratch server, dumps only that app's database (with the roles of an app-owned
+one) and loads it as a run of its own. A point taken before the app database existed
+is refused, naming the database. The server's points also hold the other apps' data,
+roles and password verifiers; they leave the backups with the server's retention.
+
+To restore:
 
 ```bash
 # Ingest a verified run (the Job UID), the authority a restore consumes.
@@ -862,7 +877,8 @@ nagarectl inventory apply ./restore --yes
 
 `server status` and `doctor` show a `recovery point` and a `retention` row for
 every app database, labelled `<namespace>/<name>`; a retired one's recovery
-point reads `retired; schedule suspended`. Runs past the
+point reads `retired; schedule suspended`, and one covered by its server's chain
+carries the server's grade and ends `; from server SERVER`. Runs past the
 [retention policy](#backups-and-restore) are removed only by a reviewed prune,
 exactly as a server's:
 

@@ -22,6 +22,10 @@ which answers [IR-43](../improvement-requests/let-an-app-own-its-database.md). I
 [ADR 31](0031-own-database-privileges-are-declarable-server-wide-access-is-not.md) for app-owned
 databases only.
 
+Amended on 2026-12-02 by [EP-290](../plans/290-restore-one-app-database-from-its-server-s-chain-and-stop-the-per-app-postgresql-dump-schedule.md):
+an app-owned database on a PostgreSQL chain server is backed up by its server's points (see the
+amendment below).
+
 ## Context
 
 ADR 30 makes the declaration the authority for an app database's users and grants and treats
@@ -84,3 +88,14 @@ proved each of these on PostgreSQL 18 (`cli/nagarectl/test/fixtures/app-database
 - A drain or resume acts on the sessions of a server that may since be gone, so a fresh rebuild of
   an app database's scope does not run them again, while its migrations and hooks do (2048214e,
   found by EP-260's native run).
+
+## Amendment — 2026-12-02: the server's chain points back up an app-owned database
+
+An app-owned database requires PostgreSQL 18, so on a server whose accepted schedule is the chain
+producer ([ADR 30's amendment](0030-app-databases-are-reviewed-tenants-of-a-shared-server.md))
+its own administrator-run schedule is suspended and the server's physical points are its
+scheduled recovery points. Those points still run as the server, so no grant the app manages can
+make them incomplete. A restore from one dumps the database from a scratch server as the
+administrator and writes the roles the app created, with their SCRAM-SHA-256 verifiers, into the
+same role file this ADR's own runs carry; the load step is unchanged. The data and roles leave the
+backups when the server's points age out of retention and the bucket's noncurrent window.

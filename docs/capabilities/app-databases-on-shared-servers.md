@@ -79,7 +79,11 @@ its migration credential.
 
 Each app database has its own signed backup schedule, graded against the recovery-point objective
 and pruned under the retention policy through review, and restores into scratch databases or the
-empty databases of a rebuilt server. `db app-database quiesce` closes chosen logins, pauses the
+empty databases of a rebuilt server. Since EP-290, on a PostgreSQL server whose schedule takes
+full and incremental base backups, the server's points are the app databases' scheduled recovery
+points: each app database's own schedule stays suspended as the template of an on-demand backup,
+its status takes the server's grade, and a restore from a server point loads only that app's
+database. `db app-database quiesce` closes chosen logins, pauses the
 schedule and drains the app's sessions and mutations without restarting the shared server;
 `backup` takes an on-demand run, `resume` reopens exactly the quiesced users, and `evidence` prints
 the window. Changes execute through the [reviewed operation ledger](reviewed-operation-ledger.md)

@@ -21,6 +21,11 @@ which answers [IR-29](../improvement-requests/shared-database-servers-with-per-a
 
 Amended on 2026-11-11 by [ADR 37](0037-an-app-may-own-its-database-and-nagare-keeps-apps-apart.md) for app-owned databases.
 
+Amended on 2026-12-02 by [EP-290](../plans/290-restore-one-app-database-from-its-server-s-chain-and-stop-the-per-app-postgresql-dump-schedule.md)
+under [MasterPlan 40](../masterplans/40-make-scheduled-database-backups-incremental.md): the
+scheduled recovery points of an app database on a PostgreSQL chain server belong to the server
+(see the amendment below).
+
 ## Context
 
 Until v0.6.6 each managed database was its own server: one StatefulSet, volume, Service and one
@@ -76,3 +81,28 @@ backups restorable on their own.
 - Backup and restore Job pods label themselves `nagare.dev/database-job`, never the
   `nagare.dev/database` label a server's Service selects, so no Job pod becomes a database
   endpoint while it runs.
+
+## Amendment — 2026-12-02: a PostgreSQL chain server's points cover its app databases
+
+On a PostgreSQL server whose accepted schedule is the chain producer (PostgreSQL 17 or later,
+EP-289), the server's physical points hold every app database on it, so they are the app
+databases' scheduled recovery points:
+
+- An app database is covered once its server's accepted CronJob is the chain producer. Its own
+  schedule `nagare-appdb-<name>` is rendered with `suspend: true`, outside the schedule revision,
+  so runs not yet ingested stay current, and it stays the template of `db app-database backup`.
+  Its dumps and on-demand runs keep this ADR's form and bucket prefix.
+- `db app-database restore` and `restore-rebuilt` also take a chain point of the server: the Job
+  restores the chain into a scratch server, dumps only the app's database (with its role file
+  for an app-owned database) and loads it exactly as the app database's own run. A point taken
+  before the app database existed refuses, naming the database.
+- The status row of a covered app database carries its server's grade and names the server;
+  the lifecycle worker does not grade it separately.
+- The points contain every app's data, roles and password verifiers, which amends "never roles or
+  password hashes" for these points. They are reachable only by the operator, and a restore
+  extracts one app's database. An app database's data leaves the backups when the server's
+  points age out of retention and the bucket's noncurrent window, the same horizon its own dumps
+  had.
+- Recovering a shared chain server is the server's own restore; one app database alone restores
+  with `restore-rebuilt` from a point the server's escrow verified.
+- ClickHouse app databases are unchanged: each keeps its own schedule, of fulls only.
