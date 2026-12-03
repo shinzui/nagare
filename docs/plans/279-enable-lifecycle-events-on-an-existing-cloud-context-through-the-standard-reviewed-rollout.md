@@ -135,8 +135,10 @@ Four defects stand between today and that outcome. Each one is a deliverable bel
 - A full `/nix/store` on the shared builder failed the host image build. `scripts/upload-images.sh`
   took the failed build's leftover directory (`test -d`) as a finished build, and resuming the
   ambiguous stage recorded it as converged, so the next plan refused on a missing tarball. After the
-  builder was collected, the planner saw the image missing and rebuilt it. The script now counts an
-  output only when it is a valid store path (`fix(host-image)`, 2026-12-02); the resume converging is not fixed.
+  builder was collected, the planner saw the image missing and rebuilt it. Resume re-observes the
+  build through the same `--inspect-build` probe, so both had one cause. The script now counts an
+  output only when it is a valid store path (`97a9f194`); a leftover reads as missing, which resume
+  retries.
 
 
 ## Decision Log
