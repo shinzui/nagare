@@ -11,6 +11,12 @@ provenance:
     model: "claude-fable-5-2"
     harness: "claude-code"
     at: 2026-12-02T08:10:09Z
+  revisions:
+    - model: "claude-opus-5-5"
+      harness: "claude-code"
+      at: 2026-12-03T06:44:19Z
+      mode: "implement"
+      note: "M1: app-database restore from the server's chain"
 ---
 
 # Restore one app database from its server's chain and stop the per-app PostgreSQL dump schedule
@@ -63,8 +69,14 @@ ClickHouse app databases are not touched here; plan 291 covers them.
     previous incarnation into `--rebuilt` compiles.
   - The dump test, run against fake tools: it leaves the custom dump, or the tar of the dump and
     `roles.json`, and a point without the database exits 5, naming the point and the database.
-- [ ] M2: `db app-database restore-rebuilt` accepts a server chain point verified with the
-  server's escrowed key. Evidence: rebuild tests.
+- [x] M2: `db app-database restore-rebuilt` accepts a server chain point verified with the
+  server's escrowed key. Evidence: rebuild tests. (2026-12-02) With no `--escrow`, the command
+  tries the app database's escrow and then the server's
+  (`backup-signing/<ns>-<server>.sops.yaml`). A server escrow verifies the point and its bases
+  at `databases/<server>/`. The test "EP-290: a rebuilt server's app database loads a server
+  point its server's escrow verified, into its declared database only" checks the load into
+  `alpha` behind the empty-database refusal. The escrowed point is refused into scratch and
+  without its full.
 - [ ] M3: a covered app database's schedule is rendered suspended as an on-demand template,
   `server status` grades the app database from its server's chain, and
   `db app-database backup` still produces a signed logical dump. Evidence: unit tests and the

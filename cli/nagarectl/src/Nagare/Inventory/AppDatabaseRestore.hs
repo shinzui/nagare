@@ -368,7 +368,9 @@ compileAppDatabaseRestoreScope request native = do
                 , factReceiptDigest = scheduledReceiptDigest checked
                 , factObjectVersion = scheduledObjectVersion checked
                 , factReceiptVersion = scheduledReceiptVersion checked
-                , heldDatabases = Just (escrowed ^. #databases)
+                , -- A server point's receipt names no databases; it holds
+                  -- every database the server had.
+                  heldDatabases = if request ^. #fromServer then Nothing else Just (escrowed ^. #databases)
                 , factScope = Nothing
                 , factJobs = []
                 }

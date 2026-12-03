@@ -30,12 +30,14 @@ import Nagare.Dsl.Database (Engine (Postgres), mkDatabaseName)
 import Nagare.Dsl.Prelude hiding (at, (<.>))
 import Nagare.Dsl.Types qualified as Dsl
 import Nagare.Inventory.AppDatabase (compileStandaloneAppDatabase)
-import Nagare.Inventory.AppDatabaseRestore (AppDatabaseRestoreRequest (..), RestoreRun (IngestedRun), RestoreTarget (..), compileAppDatabaseRestoreScope)
+import Nagare.Inventory.AppDatabaseRestore (AppDatabaseRestoreRequest (..), EscrowedRun (EscrowedRun), RestoreRun (..), RestoreTarget (..), compileAppDatabaseRestoreScope)
 import Nagare.Inventory.Backup (ScheduledBackupReceipt (..), ScheduledReceiptExpectation (..), scheduledReceiptExpectationFromCronJob)
 import Nagare.Inventory.BackupChain (ChainLink (..))
 import Nagare.Inventory.BackupFreshness (RecoveryPointObjective (HourlyRecoveryPoint))
 import Nagare.Inventory.Database (DatabaseBackupTarget (DatabaseBackupTarget))
 import Nagare.Inventory.Digest (contentDigest)
+import Nagare.Inventory.Lineage (RebuildProof (RebuildProof), RebuildSource (Fresh))
+import Nagare.Inventory.LineageHistory (RebuildLineage (RebuildLineage))
 import Nagare.Inventory.Restore (ManualRestoreRequest (..), compileManualRestoreScope)
 import Nagare.Inventory.ScheduledIngest
 import Nagare.Inventory.ScheduledReceipt (ScheduledReceiptEvidence (..))
@@ -67,6 +69,7 @@ chainRestoreTests =
       assertBool "a fractional size was tripled" (isLeft (chainScratchSize "1.5Gi"))
   , testCase "EP-290: an app database restores from its server's chain point, dumping only its own database" appDatabaseChain
   , testCase "EP-290: a server chain restore refuses a missing link, a run of another server or incarnation, and a logical run" refuseAppDatabaseChain
+  , testCase "EP-290: a rebuilt server's app database loads a server point its server's escrow verified, into its declared database only" appDatabaseRebuiltChain
   , testCase "EP-290: the dump step leaves what the app database's own run holds and refuses a point without its database" appDatabaseDump
   ]
 
@@ -84,11 +87,6 @@ chainScopes = do
       pvc = ok (mkPhysicalIdentity "pvc-uid")
       cron = ok (mkPhysicalIdentity "cron-uid")
       signing = ok (mkPhysicalIdentity "signing-uid")
-      expectation = ok (scheduledReceiptExpectationFromCronJob databaseBackend "personal" "pg" stateful pvc (snd (databaseNative Map.! cronId)))
-      digestOf run = contentDigest (TE.encodeUtf8 run)
-      link run = case reverse (fst (break (== run) runIds)) of
-        [] -> ChainLink run Nothing Nothing Nothing
-        previous : _ -> ChainLink fullRun (Just previous) (Just (digestOf previous)) Nothing
       request run =
         ScheduledIngestRequest
           { ingestSourceKind = IngestDatabase "pg" stateful
@@ -98,22 +96,7 @@ chainScopes = do
           , ingestPvcUid = pvc
           , ingestScheduleUid = cron
           , ingestSigningUid = signing
-          , ingestEvidence =
-              ScheduledReceiptEvidence
-                { scheduledReceipt =
-                    ScheduledBackupReceipt
-                      (ok (mkPhysicalIdentity run))
-                      (scheduledObjectPrefix expectation <> run <> "." <> scheduledFormat expectation)
-                      (T.replicate 64 "0")
-                      (scheduledPolicyRevision expectation)
-                      Nothing
-                      (Just (link run))
-                , scheduledObjectVersion = "1"
-                , scheduledReceiptVersion = "2"
-                , scheduledObjectLength = 1
-                , scheduledReceiptLength = 1
-                , scheduledReceiptDigest = digestOf run
-                }
+          , ingestEvidence = chainEvidence run
           , ingestBackend = databaseBackend
           , ingestSource = SourceLocation "chain" run
           , ingestAcceptedIncarnations = Map.fromList [(statefulId, stateful), (pvcId, pvc), (cronId, cron), (signingId, signing)]
@@ -128,6 +111,31 @@ chainScopes = do
   case [asChain (byRun Map.! run) | run <- runIds] of
     [full, middle, latest] -> pure (full, middle, latest, Map.unions (map snd (Map.elems byRun)))
     _ -> assertFailure "the chain has three runs"
+
+-- | The verified receipt of one of the model database's chain runs.
+chainEvidence :: Text -> ScheduledReceiptEvidence
+chainEvidence run =
+  ScheduledReceiptEvidence
+    { scheduledReceipt =
+        ScheduledBackupReceipt
+          (ok (mkPhysicalIdentity run))
+          (scheduledObjectPrefix expectation <> run <> "." <> scheduledFormat expectation)
+          (T.replicate 64 "0")
+          (scheduledPolicyRevision expectation)
+          Nothing
+          (Just link)
+    , scheduledObjectVersion = "1"
+    , scheduledReceiptVersion = "2"
+    , scheduledObjectLength = 1
+    , scheduledReceiptLength = 1
+    , scheduledReceiptDigest = digestOf run
+    }
+  where
+    expectation = ok (scheduledReceiptExpectationFromCronJob databaseBackend "personal" "pg" (ok (mkPhysicalIdentity "stateful-uid")) (ok (mkPhysicalIdentity "pvc-uid")) (snd (databaseNative Map.! cronId)))
+    digestOf = contentDigest . TE.encodeUtf8
+    link = case reverse (fst (break (== run) runIds)) of
+      [] -> ChainLink run Nothing Nothing Nothing
+      previous : _ -> ChainLink fullRun (Just previous) (Just (digestOf previous)) Nothing
 
 restoreOf :: [ScopeDeclaration] -> ScopeDeclaration -> ManualRestoreRequest
 restoreOf bases selected =
@@ -253,6 +261,31 @@ refuseAppDatabaseChain = do
   assertBool "a point of another incarnation compiled into scratch" (isLeft (compiled [full, middle] latest ScratchTarget "replaced-uid" True))
   assertBool "a point of the previous incarnation did not compile into the rebuilt databases" (not (isLeft (compiled [full, middle] latest RebuiltTarget "replaced-uid" True)))
   assertBool "a logical server run compiled" (isLeft (compiled [] logical ScratchTarget "stateful-uid" True))
+
+appDatabaseRebuiltChain :: Assertion
+appDatabaseRebuiltChain = do
+  (appScope, appNative) <- appDatabaseOn NagareManaged
+  let native = Map.union appNative databaseNative
+      oldVolume = ok (mkPhysicalIdentity "pvc-uid")
+      newVolume = ok (mkPhysicalIdentity "pvc2")
+      lineage' = RebuildLineage pvcId newVolume (RebuildProof (Just oldVolume) Fresh) (contentDigest "review")
+      escrowed run = FromEscrow (EscrowedRun run [] lineage' oldVolume (chainEvidence run))
+      compiled bases target =
+        compileAppDatabaseRestoreScope
+          (AppDatabaseRestoreRequest "alpha-pg" "personal" "r1" appScope databaseScope (escrowed (runIds !! 2)) (ok (mkPhysicalIdentity "stateful2")) newVolume databaseBackend (SourceLocation "test" "rebuilt") target (ScopeRevision (ok (mkScopeGeneration 2)) (contentDigest "server")) (map escrowed bases) True)
+          native
+  (restored, restoredNative) <- either (assertFailure . show) pure (compiled (take 2 runIds) RebuiltTarget)
+  Map.lookup "restore.backup.chain" (scopeOverrides restored) @?= Just (T.intercalate "," runIds)
+  Map.lookup "restore.target.databases" (scopeOverrides restored) @?= Just "alpha"
+  Map.lookup "restore.rebuild.predecessor" (scopeOverrides restored) @?= Just "pvc-uid"
+  bytes <- case Map.elems restoredNative of
+    [(_, one)] -> pure (TE.decodeUtf8 one)
+    _ -> assertFailure "a restore binds one Job"
+  assertBool "the rebuilt load does not refuse a database that holds data" ("refusing to restore over data" `T.isInfixOf` bytes)
+  assertBool "the rebuilt load does not load the declared database" ("-d alpha /dump/backup.sql" `T.isInfixOf` bytes)
+  assertBool "the dump is not this app's database" ("-d alpha > /dump/backup.sql" `T.isInfixOf` bytes)
+  assertBool "an escrowed server point restored beside a live server" (isLeft (compiled (take 2 runIds) ScratchTarget))
+  assertBool "an escrowed server point compiled without its full" (isLeft (compiled (drop 1 (take 2 runIds)) RebuiltTarget))
 
 appDatabaseDump :: Assertion
 appDatabaseDump = forM_ [(Nothing, "1"), (Nothing, "0"), (Just "alpha_pg_owner", "1")] $ \(owner, held) -> withWorld $ \root -> do

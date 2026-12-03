@@ -6,20 +6,21 @@ module Nagare.Cli.Data.AppDatabase
   )
 where
 
-import Control.Monad (forM, forM_)
+import Control.Monad (filterM, forM, forM_)
 import Data.Aeson (encode)
 import Data.ByteString (ByteString)
 import Data.ByteString.Lazy qualified as LBS
 import Data.Generics.Labels ()
 import Data.List.NonEmpty qualified as NE
 import Data.Map qualified as Map
+import Data.Maybe (listToMaybe)
 import Data.Set qualified as Set
 import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
 import Data.Time (defaultTimeLocale, formatTime, getCurrentTime)
 import Nagare.Cli.Data.ScheduledPrune (runReviewedScheduledPrunePlan, runReviewedScheduledPruneRecoveryPlan)
 import Nagare.Cli.Data.ScheduledReceipts (IngestSelection (..), runReviewedAppDatabaseReceiptPlan)
-import Nagare.Cli.Data.SigningKeyEscrow (decryptEscrow, defaultAppDatabaseEscrowPath, escrowedAppDatabaseRun, escrowedChainEvidence, runEscrowAppDatabaseSigningKey, runVerifyEscrowedBackup)
+import Nagare.Cli.Data.SigningKeyEscrow (decryptEscrow, defaultAppDatabaseEscrowPath, defaultEscrowPath, escrowedAppDatabaseRun, escrowedChainEvidence, runEscrowAppDatabaseSigningKey, runVerifyEscrowedBackup)
 import Nagare.Cli.Inventory.Adapters (inventoryKubernetesAdapter)
 import Nagare.Cli.Inventory.Planning (inventoryPlanRegistryWithNative)
 import Nagare.Cli.Options.AppDatabase
@@ -51,13 +52,14 @@ import Nagare.Inventory.Plan qualified as InventoryPlan
 import Nagare.Inventory.Restore (restoreTargetPins)
 import Nagare.Inventory.ScheduledPrune (PruneSource (AppDatabasePruneSource))
 import Nagare.Inventory.ScheduledReceipt (ScheduledReceiptEvidence (..), acceptedChainRun)
-import Nagare.Inventory.SigningKeyEscrow (EscrowSourceKind (AppDatabaseEscrow))
+import Nagare.Inventory.SigningKeyEscrow (EscrowSourceKind (AppDatabaseEscrow, DatabaseEscrow))
 import Nagare.Inventory.Status qualified as InventoryStatus
 import Nagare.Inventory.Store qualified as InventoryStore
 import Nagare.Resource.Inventory qualified as ResourceInventory
 import Nagare.Resource.Policy (RecoveryIntent (..), mkSecretRef)
 import Nagare.Resource.Types qualified as Resource
 import Nagare.Target (ActiveTarget, contextNameText, storeBackendFor)
+import System.Directory (doesFileExist)
 import System.IO.Temp (withSystemTempDirectory)
 
 runAppDatabase :: Maybe String -> AppDatabaseCommand -> IO ()
@@ -192,26 +194,53 @@ runAppDatabase mctx = \case
         context = contextNameText (active ^. #contextName)
         backupId = T.pack (o ^. #backupId)
     appScope <- either dieT pure (namedAppDatabaseScope snapshot appDatabase Nothing)
-    (serverScope, _, pvc, statefulUid, pvcUid, history, accepted) <- serverPins active snapshot appScope
+    (serverScope, stateful, pvc, statefulUid, pvcUid, history, accepted) <- serverPins active snapshot appScope
     serverRevision <-
       maybe (dieT "the app database's server scope is not accepted") (pure . fst) (Map.lookup (ResourceInventory.scopeId serverScope) (InventoryPlan.historyAccepted history))
+    serverName <- case stateful ^. #address of
+      Resource.Kubernetes _ "apps" _ (Just _) name -> pure (Resource.nameText name)
+      _ -> dieT "the app database's server has no StatefulSet address"
     store <- Inventory.openTargetStoreReadOnly active >>= either (dieT . T.pack . show) pure
     lineage <-
       memberLineage store (InventoryPlan.historyHead history) (pvc ^. #identity)
         >>= either dieT pure
         >>= maybe (dieT "the server's volume was not created by a converged rebuild; ingest the run with db app-database backup-receipts and restore it") pure
-    path <- maybe (defaultAppDatabaseEscrowPath context namespaceName appDatabase) pure (o ^. #escrow)
-    escrow <- decryptEscrow path
-    unless
-      (escrow ^. #context == context && escrow ^. #database == appDatabase && escrow ^. #namespace == namespaceName && escrow ^. #sourceKind == AppDatabaseEscrow)
-      (dieT "the escrow belongs to another context, namespace or app database")
     backend <- resolveStoreBackend mctx (o ^. #bucket)
-    (evidence, held) <- escrowedAppDatabaseRun escrow backend backupId >>= either dieT pure
-    -- EP-291: a chain point restores with the full it depends on, verified
-    -- with the same escrowed key.
-    chain <- escrowedChainEvidence escrow backend backupId Nothing >>= either dieT pure
+    -- The run is the app database's own, verified with its escrowed key, or
+    -- (EP-290) a chain point of its server, verified with the server's. With
+    -- no --escrow, each default escrow that exists is tried in that order.
+    -- EP-291: a chain point restores with the runs it depends on, verified
+    -- with the same key.
+    paths <- case o ^. #escrow of
+      Just path -> pure [path]
+      Nothing -> do
+        defaults <- sequence [defaultAppDatabaseEscrowPath context namespaceName appDatabase, defaultEscrowPath context namespaceName serverName]
+        present <- filterM doesFileExist defaults
+        pure (if null present then take 1 defaults else present)
+    let verifyWith path = do
+          escrow <- decryptEscrow path
+          let ours = escrow ^. #context == context && escrow ^. #namespace == namespaceName
+          case escrow ^. #sourceKind of
+            AppDatabaseEscrow | ours && escrow ^. #database == appDatabase -> do
+              own <- escrowedAppDatabaseRun escrow backend backupId
+              chain <- either (pure . Left) (const (escrowedChainEvidence escrow backend backupId Nothing)) own
+              pure ((\(evidence, held) links -> (False, evidence, held, links, escrow ^. #pvcUid)) <$> own <*> chain)
+            DatabaseEscrow | ours && escrow ^. #database == serverName -> do
+              chain <- escrowedChainEvidence escrow backend backupId Nothing
+              pure $ do
+                links <- chain
+                selected <- maybe (Left "the server's escrow verified no run") Right (listToMaybe (reverse links))
+                Right (True, selected, [], links, escrow ^. #pvcUid)
+            _ -> pure (Left "the escrow belongs to another context, namespace, app database or server")
+        firstVerified failures = \case
+          [] -> dieT (T.intercalate "; " (reverse failures))
+          path : rest ->
+            verifyWith path >>= \case
+              Right verified -> pure verified
+              Left reason -> firstVerified ((T.pack path <> ": " <> reason) : failures) rest
+    (fromServer, evidence, held, chain, escrowPvc) <- firstVerified [] paths
     let bases =
-          [ FromEscrow (EscrowedRun (Resource.physicalIdentityText (scheduledJobUid (scheduledReceipt base))) held lineage (escrow ^. #pvcUid) base)
+          [ FromEscrow (EscrowedRun (Resource.physicalIdentityText (scheduledJobUid (scheduledReceipt base))) held lineage escrowPvc base)
           | base <- take (length chain - 1) chain
           ]
     (restoreScope, native) <-
@@ -225,9 +254,9 @@ runAppDatabase mctx = \case
               , restoreId = T.pack (o ^. #restoreId)
               , appScope = appScope
               , serverScope = serverScope
-              , run = FromEscrow (EscrowedRun backupId held lineage (escrow ^. #pvcUid) evidence)
+              , run = FromEscrow (EscrowedRun backupId held lineage escrowPvc evidence)
               , chainBases = bases
-              , fromServer = False
+              , fromServer = fromServer
               , targetStatefulUid = statefulUid
               , targetPvcUid = pvcUid
               , backend = backend
