@@ -1,5 +1,8 @@
 # Bundle Update Log
 
+## 2026-12-03
+* **Update**: Audit: BUG-11 stays fixed at 0.28.1. Added its resolution, linking ExecPlan 278 (commits 80940f35 and eb331c80, first in 0.28.0; opting in failed there, so 0.28.1 is the first fixing release) and the Labs rollout evidence. BUG-8 stays in-progress as recorded on 2026-11-22.
+
 ## 2026-11-23
 * **Addition**: Record BUG-11 from mori://tan/tan-ng-labs/plans/23-enable-the-shared-attic-cache-on-labs. Nagare forces chunked Attic uploads on GCS. A disposable unchunked cache restored direct GCS downloads and passed cold signed substitution.
 

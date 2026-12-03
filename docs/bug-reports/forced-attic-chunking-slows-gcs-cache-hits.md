@@ -12,6 +12,18 @@ origin: mori://tan/tan-ng-labs/plans/23-enable-the-shared-attic-cache-on-labs
 affects: mori://shinzui/nagare/packages/nagarectl
 affectedVersion: "0.27.0"
 fixedVersion: 0.28.1
+resolution: >-
+  Fixed by ExecPlan 278
+  (docs/plans/278-let-a-context-choose-the-attic-nar-size-threshold-so-gcs-cache-hits-redirect.md).
+  Commit 80940f35 lets a context set NAGARE_NIX_CACHE_NAR_SIZE_THRESHOLD
+  (0 disables chunking), and eb331c80 documents a signing-key-preserving
+  reseed. Both first shipped in 0.28.0, but opting an admitted context in
+  failed there, so 0.28.1 (tag on 88e56402) is the first release that fixes
+  it. On Labs, running 0.28.1 with the threshold at 0 and after the reseed,
+  Bun and Caddy NARs returned 307 and downloaded in 0.15–0.45 s (23.75 s and
+  14.30 s before). Signed pulls from Attic alone passed. A fresh Kotei UI
+  console build took 68 s with Attic preferred and 69 s with the public cache
+  alone, against the reported 102 s and 67 s.
 environment: >-
   Nagare v0.27.0 on the amd64 Labs Kubernetes node. The managed Attic instance
   uses PostgreSQL and a private GCS bucket in us-west1 through the S3 API.

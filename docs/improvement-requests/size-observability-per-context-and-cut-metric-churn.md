@@ -7,7 +7,7 @@ generated:
   by: process:claude-code
   at: "2026-10-31T23:05:36Z"
 requestId: IR-40
-status: accepted
+status: in-progress
 targetPlan: mori://shinzui/nagare/plans/238-size-observability-per-context-drop-duplicate-kubelet-metrics-and-stagger-scheduled-backups
 origin: mori://tan/tan-ng-labs
 acceptanceCriteria:

@@ -1,5 +1,8 @@
 # Bundle Update Log
 
+## 2026-12-03
+* **Update**: Audit: IR-56 moved from proposed to in-progress and its targetPlan set to mori://shinzui/nagare/masterplans/40-make-scheduled-database-backups-incremental. MasterPlan 40 takes IR-56's criteria as its own; EP-288 to EP-291 are complete and EP-292 (VM-loss drill, intranet rollout) is not started. IR-40 moved from accepted to in-progress: ExecPlan 238 M3 (staggered hourly backup schedules, commit f250fb94) is implemented; M1, M2 and M4 remain.
+
 ## 2026-12-02
 * **Addition**: Filed five requests from mori://tan/tan-ng-labs after fixing `server status` there on v0.32.0. [IR-57](probe-only-the-backup-prefixes-a-context-uses.md): stop probing the hard-coded `litestream` prefix. [IR-58](prune-scheduled-backups-past-policy-without-ingesting-every-run.md): prune runs past policy without ingesting every run first, split out of IR-56. [IR-59](grade-recovery-points-across-a-schedule-change-without-walking-the-history.md): accept receipts signed under an earlier converged schedule revision in status, and bound the walk. [IR-60](make-server-status-finish-in-seconds.md): bring status from about five minutes to under one. [IR-61](keep-a-reviewed-restart-when-re-planning-a-database.md): keep a reviewed restart stamp when re-planning a database.
 * **Update**: Point [IR-56](make-scheduled-database-backups-incremental.md)'s section "Pruning must work at this scale" to IR-58.

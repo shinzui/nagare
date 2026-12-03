@@ -6,7 +6,8 @@ generated:
   by: process:claude-code/claude-opus-5-5
   at: "2026-12-02T07:40:00Z"
 requestId: IR-56
-status: proposed
+status: in-progress
+targetPlan: mori://shinzui/nagare/masterplans/40-make-scheduled-database-backups-incremental
 origin: mori://tan/tan-ng-labs
 reviews:
   - kind: model
@@ -132,6 +133,14 @@ full dumps, a reviewed prune must be able to remove runs past policy without ing
 downloading every one first. That applies to the existing full-dump runs too, so it is tracked
 separately as
 [IR-58](prune-scheduled-backups-past-policy-without-ingesting-every-run.md).
+
+## Planning
+
+[MasterPlan 40](../masterplans/40-make-scheduled-database-backups-incremental.md) takes this
+request's acceptance criteria as its own. As of 2026-12-03, EP-288 (chained recovery points),
+EP-289 (PostgreSQL daily full plus incremental base backups), EP-290 (app-database restore from the
+server's chain) and EP-291 (ClickHouse native incremental backups) are complete. EP-292, the VM-loss
+drill and the intranet rollout, has not started, so no criterion is yet shown on the intranet.
 
 ## Related
 
