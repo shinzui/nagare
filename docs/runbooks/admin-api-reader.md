@@ -6,15 +6,18 @@ Pulumi declares the account and its two read-only grants when the stack sets
 `enableAdminApiReader: true`; it never creates a key, because a key in Pulumi state would put
 operator secret material in this repository's state ([ADR 13](../adr/0013-operator-deployment-material-lives-in-a-private-repository-with-remote-state.md)).
 
-What the account can do, and nothing else:
+What the account can do, and nothing else, with predefined roles bound on the state bucket:
 
-- read the objects `nagare/<context>/inventory/format.json`, `…/head.json` and `…/scopes/*` in
-  `<project>-nagare-pulumi-state` (custom role `nagareInventoryObjectReader`, with an object-name
-  IAM condition);
-- read that bucket's metadata, for the owning-project check (custom role
-  `nagareInventoryBucketReader`).
+- read the objects `nagare/<context>/inventory/format.json`, `…/head.json`,
+  `…/versions/latest.json` and `…/scopes/*` in `<project>-nagare-pulumi-state`
+  (`storage.objectViewer`, with an object-name IAM condition);
+- read that bucket's metadata, for the owning-project check (`storage.bucketViewer`).
 
-It cannot list, write, or read reviews, native payloads, journals or Pulumi state. The server
+It cannot list, write, or read reviews, native payloads, journals or Pulumi state: listing is checked
+against the bucket, which the object-name condition never matches. Before v0.32.1 the two grants used
+the custom roles `nagareInventoryObjectReader` and `nagareInventoryBucketReader`. Their IDs were per
+project and GCP keeps a deleted role's ID for 37 days, so a context recreated in the same project could
+not create them; the upgrade's cloud stage swaps the two members and deletes both roles. The server
 also asks only for the read-only storage scope and refuses writes before any request.
 
 ## Create the key
