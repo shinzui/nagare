@@ -423,11 +423,10 @@ the server, in three steps. Note each app database's newest backup ID first
 is back, it also writes backups of the empty database.
 
 1. Rebuild the server as above. `inventory rebuild-decisions` says which app
-   databases are waiting for it. A logical server backup holds only its initial
+   databases are waiting for it. The server's own restore loads only its initial
    database, never the app databases or their users, so its volume may start
-   fresh. A PostgreSQL server whose schedule takes chain points (`pgchain.tar`)
-   holds every app database: restoring the server from its point brings them all
-   back, and steps 2 and 3 are needed only for an app database you load alone.
+   fresh. This holds for a chain point (`pgchain.tar`) too, although the point
+   contains the app databases: step 3 loads each of them from it.
 2. Run `inventory rebuild-decisions` again. Their logical databases are now confirmed
    absent; start each one empty with
    `--fresh standalone:appdb-<name>/<name>/database-<db>` and review the rebuild. It

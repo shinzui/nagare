@@ -103,6 +103,7 @@ databases' scheduled recovery points:
   extracts one app's database. An app database's data leaves the backups when the server's
   points age out of retention and the bucket's noncurrent window, the same horizon its own dumps
   had.
-- Recovering a shared chain server is the server's own restore; one app database alone restores
-  with `restore-rebuilt` from a point the server's escrow verified.
+- Recovering a shared chain server keeps the three steps above. The server's own restore loads
+  only its initial database, and each app database's `restore-rebuilt` loads its database from
+  the server's point, verified with the server's escrow.
 - ClickHouse app databases are unchanged: each keeps its own schedule, of fulls only.
