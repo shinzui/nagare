@@ -116,11 +116,26 @@ Four defects stand between today and that outcome. Each one is a deliverable bel
   cold and after a restart. An `app.deployed` event read through the protected list and
   detail endpoints matches by ID, transaction, resource and release. F154 is closed in
   `docs/audits/mp23-findings.md`.
+  Handoff (2026-12-02): a first run on `ep279` in `tan-nb-exp` with v0.32.0 bootstrapped to
+  convergence (11 stages) and applied the admin API opt-in. Its cloud stage was refused on the
+  reader's custom roles (see Surprises), so the context was torn down with nothing left in the
+  project. The fix is on master (`55a9b4ac`); M4 runs again on the first release from master that
+  carries it. The harness is `~/.local/state/nagare/drills/ep279-cloud/` (`run.sh STEP`, modelled on
+  ep285; the event read through the intranet is `intranet-events.sh`), with this run's logs in
+  `evidence-keep/`.
 
 
 ## Surprises & Discoveries
 
-(None yet.)
+- The admin API reader's custom roles `nagareInventoryObjectReader` and `nagareInventoryBucketReader`
+  had fixed per-project IDs. GCP keeps a deleted custom role's ID reserved for 37 days and lists it as
+  deleted only for the first 7, so `ep279`'s admin API cloud stage failed with "You can't create a
+  role_id … which has been marked for deletion" although no role was listed. The reader now uses
+  `storage.objectViewer` under its object-name condition and `storage.bucketViewer` (`55a9b4ac`).
+- A full `/nix/store` on the shared builder failed the host image build. `scripts/upload-images.sh`
+  took the failed build's leftover directory (`test -d`) as a finished build, and resuming the
+  ambiguous stage recorded it as converged, so the next plan refused on a missing tarball. After the
+  builder was collected, the planner saw the image missing and rebuilt it. Neither defect is fixed.
 
 
 ## Decision Log
@@ -190,6 +205,14 @@ Four defects stand between today and that outcome. Each one is a deliverable bel
   The parity test runs a `foundation-managed-admin-api-lifecycle-worker` variant and requires the
   program to equal the base, reader, worker and new sections together.
   Date: 2026-12-01
+
+- Decision: M4 waits for the next release from master; there is no v0.32.1. A patch cut from v0.32.0
+  plus `55a9b4ac` was refused by `release-candidate` ("not on origin/master"), and master carries
+  MasterPlan 40's backup-chain work, which EP-292 drills before it reaches the intranet. The event
+  read is checked twice when M4 runs: through a port-forward on `ep279`, since the admin API trusts
+  `nagare-access` for identity, and once through the protected route on the intranet as the portal's
+  `portal-inventory-reader` service account (operator decision).
+  Date: 2026-12-02
 
 ## Outcomes & Retrospective
 
