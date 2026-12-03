@@ -16,6 +16,8 @@ module Nagare.Database.ChainRestore
   , renderClickHouseChainRestoreJob
   , renderRebuildClickHouseChainRestoreJob
   , renderAppDatabaseClickHouseChainRestoreJob
+  , renderAppDatabaseChainRestoreJob
+  , appDatabaseChainDump
   , chainDownloadShell
   , chainDownloadShellFor
   , chainCombineShell
@@ -36,6 +38,7 @@ import Nagare.Cluster.GcsJob
   , storeImage
   , storeShellPreamble
   )
+import Nagare.Database.AppDatabase.Sql (renderRoleFile)
 import Nagare.Database.Backup.ClickHouseChain (chChainFormat)
 import Nagare.Database.Backup.PostgresChain (pgChainFormat)
 import Nagare.Database.Restore
@@ -68,12 +71,51 @@ data ChainRestoreLink = ChainRestoreLink
 -- | The restore Job of a chain point: download, combine, then the verified
 -- load into the scratch database. @links@ run oldest first.
 renderChainRestoreJob :: RestoreJobInputs -> Text -> [ChainRestoreLink] -> ByteString
-renderChainRestoreJob i = chainJobWith (restoreContainer i) i
+renderChainRestoreJob i = chainJobWith serverDump (restoreContainer i) i
 
 -- | The rebuild restore Job of a chain point (EP-183 M4's load, into the
 -- empty rebuilt database), with the same download and combine stages.
 renderRebuildChainRestoreJob :: RestoreJobInputs -> Text -> [ChainRestoreLink] -> ByteString
-renderRebuildChainRestoreJob i = chainJobWith (rebuildRestoreContainer i) i
+renderRebuildChainRestoreJob i = chainJobWith serverDump (rebuildRestoreContainer i) i
+
+-- | An app database's restore Job from its server's PostgreSQL chain point
+-- (EP-290): the server's download and combine stages with @dump@ (from
+-- 'appDatabaseChainDump') in place of the server's own, then the app
+-- database's unchanged loader @shell@.
+renderAppDatabaseChainRestoreJob :: RestoreJobInputs -> Text -> Text -> Text -> [ChainRestoreLink] -> ByteString
+renderAppDatabaseChainRestoreJob i shell dump = chainJobWith dump (appDatabaseRestoreContainer i shell) i
+
+-- | What an app database's chain restore dumps from the private copy of its
+-- server: what the app database's own run holds, in @/dump/backup.sql@ where
+-- its loader reads it. That is the database's custom-format dump, keeping
+-- owners and grants, or for an app-owned database (@owner@) the tar of that
+-- dump and its role file, read here as the administrator, where the app's
+-- roles and their verifiers are. A point taken before the database existed
+-- refuses with both names.
+appDatabaseChainDump :: Text -> Text -> Maybe Text -> Text
+appDatabaseChainDump point database owner =
+  "test \"$(gosu postgres psql -X -tA -h /scratch/run -U \"$POSTGRES_USER\" -d postgres -c \"SELECT count(*) FROM pg_database WHERE datname = '"
+    <> database
+    <> "'\")\" = 1 || { echo \"the recovery point "
+    <> point
+    <> " does not hold database "
+    <> database
+    <> "; it was taken before the app database was created\" >&2; exit 5; }; "
+    <> case owner of
+      Nothing -> dumpTo "/dump/backup.sql"
+      Just owner' ->
+        "rm -rf /scratch/app; mkdir -p /scratch/app; "
+          <> dumpTo "/scratch/app/backup.dump"
+          <> "gosu postgres psql -X -q -A -t -v ON_ERROR_STOP=1 -h /scratch/run -U \"$POSTGRES_USER\" -d postgres > /scratch/app/roles.json <<'SQL'\n"
+          <> renderRoleFile owner' database
+          <> "SQL\ntest -s /scratch/app/roles.json; tar -C /scratch/app -cf /dump/backup.sql backup.dump roles.json; rm -rf /scratch/app; "
+  where
+    dumpTo target = "gosu postgres pg_dump -Fc -h /scratch/run -U \"$POSTGRES_USER\" -d " <> database <> " > " <> target <> "; "
+
+-- | The server's own dump of its initial database, which a logical point's
+-- load restores.
+serverDump :: Text
+serverDump = "gosu postgres pg_dump --no-owner --no-privileges -h /scratch/run -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\" > /dump/backup.sql; "
 
 -- | The restore Job of a ClickHouse chain point (EP-291): download the full
 -- and the point, then the scratch load extracts both beside the server and
@@ -116,8 +158,8 @@ downloadStage format i links =
   where
     backend = i ^. #backend
 
-chainJobWith :: Value -> RestoreJobInputs -> Text -> [ChainRestoreLink] -> ByteString
-chainJobWith loader i scratchSize links =
+chainJobWith :: Text -> Value -> RestoreJobInputs -> Text -> [ChainRestoreLink] -> ByteString
+chainJobWith dump loader i scratchSize links =
   renderJobWithStages
     False
     [downloadContainer, combineContainer]
@@ -146,7 +188,7 @@ chainJobWith loader i scratchSize links =
         [ "name" .= ("combine" :: Text)
         , "image" .= (i ^. #clientImage)
         , "command" .= toJSON ["/bin/sh" :: Text, "-c"]
-        , "args" .= toJSON [chainCombineShell (length links)]
+        , "args" .= toJSON [chainCombineShellWith dump (length links)]
         , "env" .= toJSON (restoreEnv (i ^. #engine) (i ^. #secretName))
         , "volumeMounts"
             .= toJSON
@@ -254,7 +296,12 @@ chainDownloadShellFor format backend count =
 -- itself. The server starts with no WAL archive: recovery replays the WAL
 -- the last backup streamed, then the server accepts socket connections.
 chainCombineShell :: Int -> Text
-chainCombineShell count =
+chainCombineShell = chainCombineShellWith serverDump
+
+-- | 'chainCombineShell' with another dump step, run while the private server
+-- is up.
+chainCombineShellWith :: Text -> Int -> Text
+chainCombineShellWith dump count =
   "set -e; rm -rf /scratch/links /scratch/combined /scratch/run; mkdir -p /scratch/links /scratch/run; "
     <> T.concat (map unpack [0 .. count - 1])
     <> ( if count == 1
@@ -267,7 +314,7 @@ chainCombineShell count =
     <> "gosu postgres pg_ctl -D /scratch/combined -w -t 86400 -l /scratch/run/server.log "
     <> "-o \"-c listen_addresses='' -c unix_socket_directories=/scratch/run -c hba_file=/scratch/hba.conf -c archive_mode=off -c summarize_wal=off\" start "
     <> "|| { cat /scratch/run/server.log >&2; exit 1; }; "
-    <> "gosu postgres pg_dump --no-owner --no-privileges -h /scratch/run -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\" > /dump/backup.sql; "
+    <> dump
     <> "gosu postgres pg_ctl -D /scratch/combined -m fast -w stop; "
     <> "rm -rf /scratch/combined /scratch/run /scratch/hba.conf; echo \"combined "
     <> T.pack (show count)

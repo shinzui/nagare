@@ -11,6 +11,7 @@ module Nagare.Inventory.Restore
   , volumeRestoreJobSourcePins
   , compileVolumeRestoreScope
   , scratchDatabaseName
+  , metadataText
   )
 where
 

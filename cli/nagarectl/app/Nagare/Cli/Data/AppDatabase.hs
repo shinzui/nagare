@@ -132,32 +132,32 @@ runAppDatabase mctx = \case
     (active, snapshot) <- loadSnapshot mctx
     let namespaceName = maybe "personal" T.pack (o ^. #namespace)
         scopes = map snd (Map.elems (ResourceInventory.snapshotScopes snapshot))
+        backupId = T.pack (o ^. #backupId)
+        runsOf owner =
+          [ scope
+          | scope <- scopes
+          , Map.lookup "scheduled.backup.source.scope" (ResourceInventory.scopeOverrides scope) == Just (Resource.scopeIdText (ResourceInventory.scopeId owner))
+          ]
+        withId = filter ((== Just backupId) . Map.lookup "scheduled.backup.id" . ResourceInventory.scopeOverrides)
     appScope <- either dieT pure (namedAppDatabaseScope snapshot (T.pack (o ^. #name)) Nothing)
-    receiptScope <- case [ scope
-                         | scope <- scopes
-                         , Map.lookup "scheduled.backup.id" (ResourceInventory.scopeOverrides scope) == Just (T.pack (o ^. #backupId))
-                         , Map.lookup "scheduled.backup.source.scope" (ResourceInventory.scopeOverrides scope) == Just (Resource.scopeIdText (ResourceInventory.scopeId appScope))
-                         ] of
-      [found] -> pure found
-      _ -> dieT "the backup is not an accepted, ingested run of this app database; ingest it with db app-database backup-receipts"
-    -- EP-291: a chain point restores with the accepted full it depends on.
+    (serverScope, _, _, statefulUid, pvcUid, history, accepted) <- serverPins active snapshot appScope
+    -- EP-290: a run of the app database's own schedule, or else a chain
+    -- point of its server, which holds every app database on it.
+    (fromServer, owner, receiptScope) <- case (withId (runsOf appScope), [scope | scope <- withId (runsOf serverScope), isJust (acceptedChainRun scope)]) of
+      ([found], _) -> pure (False, appScope, found)
+      ([], [found]) -> pure (True, serverScope, found)
+      _ -> dieT "the backup is neither an accepted run of this app database nor an accepted chain point of its server; ingest it with db app-database backup-receipts or db backup-receipts"
+    -- EP-291: a chain point restores with the accepted runs it depends on.
     bases <- case acceptedChainRun receiptScope of
       Nothing -> pure []
       Just _ -> do
-        let runs =
-              Map.fromList
-                [ (run ^. #run, (run, scope))
-                | scope <- scopes
-                , Map.lookup "scheduled.backup.source.scope" (ResourceInventory.scopeOverrides scope) == Just (Resource.scopeIdText (ResourceInventory.scopeId appScope))
-                , Just run <- [acceptedChainRun scope]
-                ]
-        links <- either (dieT . chainBreakText (T.pack (o ^. #backupId))) pure (resolveChain (fmap fst runs) (T.pack (o ^. #backupId)))
+        let runs = Map.fromList [(run ^. #run, (run, scope)) | scope <- runsOf owner, Just run <- [acceptedChainRun scope]]
+        links <- either (dieT . chainBreakText backupId) pure (resolveChain (fmap fst runs) backupId)
         pure [IngestedRun scope | link <- take (length links - 1) links, Just (_, scope) <- [Map.lookup (link ^. #run) runs]]
     let selected = [Resource.scopeIdText (ResourceInventory.scopeId scope) | scope <- receiptScope : [scope | IngestedRun scope <- bases]]
     when
       (or [maybe False (`elem` selected) (Map.lookup "scheduled.prune.backup.scope" (ResourceInventory.scopeOverrides scope)) | scope <- scopes])
       (dieT "the selected backup or a run it depends on has an accepted prune operation")
-    (serverScope, _, _, statefulUid, pvcUid, history, accepted) <- serverPins active snapshot appScope
     serverRevision <-
       maybe (dieT "the app database's server scope is not accepted") (pure . fst) (Map.lookup (ResourceInventory.scopeId serverScope) (InventoryPlan.historyAccepted history))
     backend <- resolveStoreBackend mctx (o ^. #bucket)
@@ -174,6 +174,7 @@ runAppDatabase mctx = \case
               , serverScope = serverScope
               , run = IngestedRun receiptScope
               , chainBases = bases
+              , fromServer = fromServer
               , targetStatefulUid = statefulUid
               , targetPvcUid = pvcUid
               , backend = backend
@@ -226,6 +227,7 @@ runAppDatabase mctx = \case
               , serverScope = serverScope
               , run = FromEscrow (EscrowedRun backupId held lineage (escrow ^. #pvcUid) evidence)
               , chainBases = bases
+              , fromServer = False
               , targetStatefulUid = statefulUid
               , targetPvcUid = pvcUid
               , backend = backend

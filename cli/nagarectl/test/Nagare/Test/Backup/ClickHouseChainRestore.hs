@@ -254,7 +254,7 @@ appDatabaseChain = do
          in withScopeOverrides (Map.insert "scheduled.backup.object" object (Map.insert "scheduled.backup.receipt" (object <> ".receipt.json") fields)) scope
       byRun = Map.fromList [(scopeOverrides scope Map.! "scheduled.backup.id", asChain scope) | (scope, _) <- toList compiled]
   (full, point) <- maybe (assertFailure "the chain has two runs") pure ((,) <$> Map.lookup fullRun byRun <*> Map.lookup pointRun byRun)
-  let restoreRequest target bases = AppDatabaseRestoreRequest "alpha-ch" "personal" "r1" appScope clickHouseScope (IngestedRun point) (uid "stateful-uid") (uid "pvc-uid") databaseBackend (SourceLocation "test" "restore") target (ScopeRevision (ok (mkScopeGeneration 2)) (contentDigest "server")) bases
+  let restoreRequest target bases = AppDatabaseRestoreRequest "alpha-ch" "personal" "r1" appScope clickHouseScope (IngestedRun point) (uid "stateful-uid") (uid "pvc-uid") databaseBackend (SourceLocation "test" "restore") target (ScopeRevision (ok (mkScopeGeneration 2)) (contentDigest "server")) bases False
   (restored, restoredNative) <- either (assertFailure . show) pure (compileAppDatabaseRestoreScope (restoreRequest ScratchTarget [IngestedRun full]) native)
   Map.lookup "restore.backup.chain" (scopeOverrides restored) @?= Just (fullRun <> "," <> pointRun)
   (job, bytes) <- maybe (assertFailure "a Job") pure (listToMaybe (Map.elems restoredNative))

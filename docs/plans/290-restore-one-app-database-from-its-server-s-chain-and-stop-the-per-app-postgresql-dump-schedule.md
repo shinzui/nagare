@@ -48,10 +48,21 @@ ClickHouse app databases are not touched here; plan 291 covers them.
 
 ## Progress
 
-- [ ] M1: `db app-database restore` accepts a run of the server's chain and renders a restore
+- [x] M1: `db app-database restore` accepts a run of the server's chain and renders a restore
   Job that materializes the chain, dumps only this app's databases (and, for an app-owned
   database, its role file) and loads them through the unchanged load step, into scratch names or
   with `--rebuilt` into the re-applied empty databases. Evidence: render and refusal tests.
+  (2026-12-02) The command looks for the run among the app database's own accepted runs, then
+  among its server's accepted chain points. Three tests in
+  `cli/nagarectl/test/Nagare/Test/Backup/ChainRestore.hs` pass:
+  - The compile test, for both ownerships: the Job pins the server's three links, is ordered
+    after each link's ingestion, and dumps only `alpha` with `pg_dump -Fc`, plus the role-file
+    tar for an app-owned database; the scratch volume is 3Gi.
+  - The refusal test: a missing full, a server point passed as the app's own run, another
+    server's point, another incarnation into scratch, and a logical run are refused; the
+    previous incarnation into `--rebuilt` compiles.
+  - The dump test, run against fake tools: it leaves the custom dump, or the tar of the dump and
+    `roles.json`, and a point without the database exits 5, naming the point and the database.
 - [ ] M2: `db app-database restore-rebuilt` accepts a server chain point verified with the
   server's escrowed key. Evidence: rebuild tests.
 - [ ] M3: a covered app database's schedule is rendered suspended as an on-demand template,

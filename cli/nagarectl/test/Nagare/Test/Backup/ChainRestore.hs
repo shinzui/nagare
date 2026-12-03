@@ -1,7 +1,9 @@
 -- | EP-289 M4: a restore from a PostgreSQL chain point. The compiler takes
 -- the selected run and every base, each an accepted ingestion of the model
 -- database, and pins every link; the Job's download and combine scripts run
--- here against a directory store and fake server tools.
+-- here against a directory store and fake server tools. EP-290: an app
+-- database on that server restores from the same points, dumping only its
+-- own database.
 module Nagare.Test.Backup.ChainRestore
   ( chainRestoreTests
   )
@@ -22,19 +24,27 @@ import Data.Text.Encoding qualified as TE
 import Data.Vector qualified as V
 import Data.Yaml qualified as Yaml
 import Nagare.Cluster.GcsJob (StoreBackend (GcsBackend))
-import Nagare.Database.ChainRestore (ChainRestoreLink (..), chainCombineShell, chainDownloadShell, chainScratchSize)
+import Nagare.Database.ChainRestore (ChainRestoreLink (..), appDatabaseChainDump, chainCombineShell, chainDownloadShell, chainScratchSize)
+import Nagare.Dsl.AppDatabase (AppDatabase (..), Ownership (..), mkAppDatabaseName, mkLogicalDatabaseName, noAppDatabaseAccess)
+import Nagare.Dsl.Database (Engine (Postgres), mkDatabaseName)
 import Nagare.Dsl.Prelude hiding (at, (<.>))
+import Nagare.Dsl.Types qualified as Dsl
+import Nagare.Inventory.AppDatabase (compileStandaloneAppDatabase)
+import Nagare.Inventory.AppDatabaseRestore (AppDatabaseRestoreRequest (..), RestoreRun (IngestedRun), RestoreTarget (..), compileAppDatabaseRestoreScope)
 import Nagare.Inventory.Backup (ScheduledBackupReceipt (..), ScheduledReceiptExpectation (..), scheduledReceiptExpectationFromCronJob)
 import Nagare.Inventory.BackupChain (ChainLink (..))
+import Nagare.Inventory.BackupFreshness (RecoveryPointObjective (HourlyRecoveryPoint))
+import Nagare.Inventory.Database (DatabaseBackupTarget (DatabaseBackupTarget))
 import Nagare.Inventory.Digest (contentDigest)
 import Nagare.Inventory.Restore (ManualRestoreRequest (..), compileManualRestoreScope)
 import Nagare.Inventory.ScheduledIngest
 import Nagare.Inventory.ScheduledReceipt (ScheduledReceiptEvidence (..))
 import Nagare.Inventory.Store (ScopeRevision (..))
 import Nagare.Resource.Inventory
+import Nagare.Resource.Policy (RecoveryIntent (..), mkSecretRef)
 import Nagare.Resource.Reference (Dependency (OrderedAfter))
 import Nagare.Resource.Types
-import Nagare.Test.Model.Fixtures (cronId, databaseBackend, databaseNative, databaseScope, ok, pvcId, signingId, statefulId)
+import Nagare.Test.Model.Fixtures (appCluster, cronId, databaseBackend, databaseNative, databaseScope, ok, pvcId, signingId, statefulId)
 import System.Directory (createDirectoryIfMissing, doesFileExist)
 import System.Environment (getEnvironment)
 import System.Exit (ExitCode (..))
@@ -55,6 +65,9 @@ chainRestoreTests =
       chainScratchSize "10Gi" @?= Right "30Gi"
       chainScratchSize "512Mi" @?= Right "1536Mi"
       assertBool "a fractional size was tripled" (isLeft (chainScratchSize "1.5Gi"))
+  , testCase "EP-290: an app database restores from its server's chain point, dumping only its own database" appDatabaseChain
+  , testCase "EP-290: a server chain restore refuses a missing link, a run of another server or incarnation, and a logical run" refuseAppDatabaseChain
+  , testCase "EP-290: the dump step leaves what the app database's own run holds and refuses a point without its database" appDatabaseDump
   ]
 
 fullRun :: Text
@@ -177,6 +190,90 @@ refuseChain = do
   assertBool "reordered bases were compiled" (refused [middle, full] (latest))
   assertBool "a base from another incarnation was compiled" (refused [otherIncarnation, middle] (latest))
   assertBool "a run that is not a chain point restored with bases" (refused [full] logical)
+
+-- | alpha-pg on the model server, Nagare-managed or app-owned.
+appDatabaseOn :: Ownership -> IO (ScopeDeclaration, Map.Map ResourceId (ManagedResource, BS.ByteString))
+appDatabaseOn ownership =
+  either (assertFailure . show) pure (compileStandaloneAppDatabase accepted databaseNative (DatabaseBackupTarget databaseBackend HourlyRecoveryPoint) db appCluster Nothing recovery (SourceLocation "test" "app-database"))
+  where
+    db = AppDatabase (ok (mkAppDatabaseName "alpha-pg")) Nothing (ok (mkDatabaseName "pg")) Postgres (ok (Dsl.mkNamespace "personal")) (ok (mkLogicalDatabaseName "alpha") :| []) noAppDatabaseAccess ownership
+    accepted = ok (mkScopeSnapshot (ContextBinding (ok (mkContextId "test")) (ok (mkName "project"))) (Map.singleton (scopeId databaseScope) (ok (mkScopeGeneration 1), databaseScope)) Map.empty)
+    recovery = RecoveryIntent (ok (mkName "backup")) (mkSecretRef (ok (mkName "db-password")) (ok (mkName "v1")) :| [])
+
+serverPointRestore :: ScopeDeclaration -> [ScopeDeclaration] -> ScopeDeclaration -> RestoreTarget -> Text -> Bool -> AppDatabaseRestoreRequest
+serverPointRestore appScope bases selected target statefulUid fromServer =
+  AppDatabaseRestoreRequest "alpha-pg" "personal" "r1" appScope databaseScope (IngestedRun selected) (ok (mkPhysicalIdentity statefulUid)) (ok (mkPhysicalIdentity "pvc-uid")) databaseBackend (SourceLocation "test" "restore") target (ScopeRevision (ok (mkScopeGeneration 2)) (contentDigest "server")) (map IngestedRun bases) fromServer
+
+appDatabaseChain :: Assertion
+appDatabaseChain = do
+  (full, middle, latest, natives) <- chainScopes
+  forM_ [NagareManaged, AppOwned Nothing] $ \ownership -> do
+    (appScope, appNative) <- appDatabaseOn ownership
+    let native = Map.unions [natives, appNative, databaseNative]
+    (restored, restoredNative) <- either (assertFailure . show) pure (compileAppDatabaseRestoreScope (serverPointRestore appScope [full, middle] latest ScratchTarget "stateful-uid" True) native)
+    Map.lookup "restore.backup.chain" (scopeOverrides restored) @?= Just (T.intercalate "," runIds)
+    Map.lookup "restore.target.databases" (scopeOverrides restored) @?= Just "alpha_restore_r1"
+    (job, bytes) <- case Map.elems restoredNative of
+      [entry] -> pure entry
+      _ -> assertFailure "a restore binds one Job"
+    forM_ [full, middle, latest] $ \scope ->
+      assertBool "the restore is not ordered after a server run's ingestion" (OrderedAfter (jobOf scope ^. #identity) `elem` (job ^. #dependencies))
+    value <- either (assertFailure . show) pure (Yaml.decodeEither' bytes :: Either Yaml.ParseException Aeson.Value)
+    let pod = at ["spec", "template", "spec"] value
+        named key name = [c | c <- list (pod >>= at [key]), at ["name"] c == Just (Aeson.String name)]
+        script key name = T.concat [a | c <- named key name, Aeson.String a <- list (at ["args"] c)]
+        combine = script "initContainers" "combine"
+        loader = script "containers" "restore"
+    [at ["name"] c | c <- list (pod >>= at ["initContainers"])] @?= map (Just . Aeson.String) ["download", "combine"]
+    [v | c <- named "initContainers" "download", e <- list (at ["env"] c), at ["name"] e == Just (Aeson.String "LINK_0_OBJECT"), Just (Aeson.String v) <- [at ["value"] e]]
+      @?= ["gs://bucket/databases/pg/" <> fullRun <> ".pgchain.tar"]
+    assertBool "the dump is not this app's database" ("pg_dump -Fc -h /scratch/run -U \"$POSTGRES_USER\" -d alpha > " `T.isInfixOf` combine)
+    assertBool "the dump drops owners or grants" (not ("--no-owner" `T.isInfixOf` combine))
+    assertBool "a point without the database is not refused" ("does not hold database alpha" `T.isInfixOf` combine)
+    assertBool "the loader does not load the scratch database" ("-d alpha_restore_r1 " `T.isInfixOf` loader)
+    case ownership of
+      NagareManaged -> assertBool "a declared-access dump carries a role file" (not ("roles.json" `T.isInfixOf` combine))
+      AppOwned _ -> do
+        assertBool "the app-owned dump lacks its role file" ("tar -C /scratch/app -cf /dump/backup.sql backup.dump roles.json" `T.isInfixOf` combine)
+        assertBool "the app-owned loader does not read the role file" ("tar -C /dump/app -xf /dump/backup.sql" `T.isInfixOf` loader)
+    [at ["ephemeral", "volumeClaimTemplate", "spec", "resources", "requests", "storage"] c | c <- list (pod >>= at ["volumes"]), at ["name"] c == Just (Aeson.String "scratch")]
+      @?= [Just (Aeson.String "3Gi")]
+
+refuseAppDatabaseChain :: Assertion
+refuseAppDatabaseChain = do
+  (full, middle, latest, natives) <- chainScopes
+  (appScope, appNative) <- appDatabaseOn NagareManaged
+  let native = Map.unions [natives, appNative, databaseNative]
+      compiled bases selected target statefulUid fromServer = compileAppDatabaseRestoreScope (serverPointRestore appScope bases selected target statefulUid fromServer) native
+      otherServer = withScopeOverrides (Map.insert "scheduled.backup.source.scope" "standalone:database-other" (scopeOverrides latest)) latest
+      logical = withScopeOverrides (Map.delete "scheduled.backup.chain.full" (scopeOverrides full)) full
+  assertBool "a point without its full compiled" (isLeft (compiled [middle] latest ScratchTarget "stateful-uid" True))
+  assertBool "a server point compiled as the app database's own run" (isLeft (compiled [full, middle] latest ScratchTarget "stateful-uid" False))
+  assertBool "another server's point compiled" (isLeft (compiled [full, middle] otherServer ScratchTarget "stateful-uid" True))
+  assertBool "a point of another incarnation compiled into scratch" (isLeft (compiled [full, middle] latest ScratchTarget "replaced-uid" True))
+  assertBool "a point of the previous incarnation did not compile into the rebuilt databases" (not (isLeft (compiled [full, middle] latest RebuiltTarget "replaced-uid" True)))
+  assertBool "a logical server run compiled" (isLeft (compiled [] logical ScratchTarget "stateful-uid" True))
+
+appDatabaseDump :: Assertion
+appDatabaseDump = forM_ [(Nothing, "1"), (Nothing, "0"), (Just "alpha_pg_owner", "1")] $ \(owner, held) -> withWorld $ \root -> do
+  tool root "gosu" ["shift", "exec \"$@\""]
+  tool root "psql" ["case \"$*\" in *' -c '*) echo \"$NAGARE_TEST_HELD\";; *) cat > /dev/null; echo '{\"roles\": []}';; esac"]
+  tool root "pg_dump" ["echo \"pg_dump $*\" >> \"$NAGARE_TEST_ROOT/server.log\"; echo 'custom dump'"]
+  (code, err) <- runShell root (appDatabaseChainDump fullRun "alpha" owner) [("POSTGRES_USER", "postgres"), ("NAGARE_TEST_HELD", held)]
+  if held == "0"
+    then do
+      code @?= ExitFailure 5
+      assertBool err (T.isInfixOf ("the recovery point " <> fullRun <> " does not hold database alpha") (T.pack err))
+    else do
+      assertEqual err ExitSuccess code
+      readFile (root </> "server.log") >>= (@?= "pg_dump -Fc -h " <> root </> "scratch/run -U postgres -d alpha\n")
+      case owner of
+        Nothing -> readFile (root </> "dump/backup.sql") >>= (@?= "custom dump\n")
+        Just _ -> do
+          (listed, members, _) <- readCreateProcessWithExitCode (proc "tar" ["-tf", root </> "dump/backup.sql"]) ""
+          (listed, lines members) @?= (ExitSuccess, ["backup.dump", "roles.json"])
+          leftover <- doesFileExist (root </> "scratch/app/roles.json")
+          assertBool "the role file was left on the scratch volume" (not leftover)
 
 -- | One world: a directory standing in for the bucket, a fake bin, and the
 -- Job's @/dump@ and @/scratch@.

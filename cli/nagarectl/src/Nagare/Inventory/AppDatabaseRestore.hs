@@ -5,7 +5,10 @@
 -- No other app database's names are touched, and the target server is pinned
 -- to its recorded incarnations. After losing the server, the run is verified
 -- with its escrowed key instead (F145), because ingestion needs the cluster's
--- signing Secret and the server's old incarnation.
+-- signing Secret and the server's old incarnation. On a PostgreSQL server
+-- whose schedule is a chain (EP-290), the run may instead be a chain point of
+-- the server: the Job combines it privately and dumps only this app's
+-- database, and the load is the same.
 module Nagare.Inventory.AppDatabaseRestore
   ( AppDatabaseRestoreRequest (..)
   , RestoreRun (..)
@@ -36,7 +39,8 @@ import Nagare.Database.AppDatabase.Backup (appDatabaseBackupKeyPrefix)
 import Nagare.Database.AppDatabase.Sql (RoleRestore (..), renderRestoreRoles, renderScratchRestore)
 import Nagare.Database.Backup (appDatabaseBackupExt, appOwnedBackupFormat, manualDatabaseJobName)
 import Nagare.Database.Backup.ClickHouseChain (chChainFormat)
-import Nagare.Database.ChainRestore (renderAppDatabaseClickHouseChainRestoreJob)
+import Nagare.Database.Backup.PostgresChain (pgChainFormat)
+import Nagare.Database.ChainRestore (appDatabaseChainDump, chainScratchSize, renderAppDatabaseChainRestoreJob, renderAppDatabaseClickHouseChainRestoreJob)
 import Nagare.Database.Restore (ClickHouseSource (..), RestoreJobInputs (..), VerifiedRestoreSource (..), clickHouseArchive, clickHouseBackupsDirShell, clickHouseFrom, clickHousePlace, clickHouseRemove, renderAppDatabaseRestoreJob)
 import Nagare.Dsl.AppDatabase (DatabasePrivileges, noDatabasePrivileges)
 import Nagare.Dsl.Database (Engine (..), dbSecretName, parseEngine)
@@ -47,7 +51,7 @@ import Nagare.Inventory.ChainRestore (chainRestoreLinks, chainedRun, evidenceCha
 import Nagare.Inventory.Digest (contentDigest)
 import Nagare.Inventory.Kubernetes (bindKubernetesObject)
 import Nagare.Inventory.LineageHistory (RebuildLineage (..))
-import Nagare.Inventory.Restore (scratchDatabaseName)
+import Nagare.Inventory.Restore (metadataText, scratchDatabaseName)
 import Nagare.Inventory.RestoreNative (acceptedValue, sameCluster)
 import Nagare.Inventory.ScheduledReceipt (ScheduledReceiptEvidence (..))
 import Nagare.Inventory.Store (ScopeRevision (..))
@@ -78,6 +82,9 @@ data AppDatabaseRestoreRequest = AppDatabaseRestoreRequest
   , chainBases :: ![RestoreRun]
   -- ^ EP-291: for a ClickHouse chain point, the runs it depends on, oldest
   -- first, vouched for as the run itself is
+  , fromServer :: !Bool
+  -- ^ EP-290: the run and its bases are chain points of the app database's
+  -- PostgreSQL server, not runs of its own schedule
   }
   deriving stock (Generic, Eq, Show)
 
@@ -185,12 +192,16 @@ compileAppDatabaseRestoreScope request native = do
   unless (all (sameCluster cluster) [pvc, credential]) (Left (invalid "restore resources belong to different clusters"))
   clientImage <- first invalid (containerImage statefulValue)
   let RunFacts backupId objectUrl receiptUrl checksum receiptDigest objectVersion receiptVersion _ backupScope receiptJobs = facts
-      keyPrefix = appDatabaseBackupKeyPrefix ns appName
+      keyPrefix = if request ^. #fromServer then "databases/" <> server <> "/" else appDatabaseBackupKeyPrefix ns appName
+      format = if request ^. #fromServer then pgChainFormat else chChainFormat
+      sourceScope = scopeId (if request ^. #fromServer then request ^. #serverScope else request ^. #appScope)
       chained = case request ^. #run of
         IngestedRun scope -> chainedRun scope
         FromEscrow escrowed -> isJust (scheduledChain (scheduledReceipt (escrowed ^. #evidence)))
   unless (chained || null (request ^. #chainBases)) (Left (invalid "only a chain point restores with bases"))
-  when (chained && (engine /= ClickHouse || isJust owned)) (Left (invalid "only a ClickHouse app database restores from a chain point"))
+  if request ^. #fromServer
+    then unless (chained && engine == Postgres) (Left (invalid "only a PostgreSQL app database restores from a chain point of its server"))
+    else when (chained && (engine /= ClickHouse || isJust owned)) (Left (invalid "only a ClickHouse app database restores from a chain point"))
   -- EP-291: the full and the point, each pinned and checked as one chain of
   -- this app database's source and incarnation.
   chainLinks <-
@@ -199,26 +210,38 @@ compileAppDatabaseRestoreScope request native = do
       else fmap Just . first invalid $ case (request ^. #run, request ^. #chainBases) of
         (IngestedRun selected, bases)
           | Just scopes <- traverse (\case IngestedRun scope -> Just scope; FromEscrow _ -> Nothing) bases ->
-              chainRestoreLinks chChainFormat (request ^. #backend) keyPrefix (scopeIdText (scopeId (request ^. #appScope))) scopes selected
+              chainRestoreLinks format (request ^. #backend) keyPrefix (scopeIdText sourceScope) scopes selected
         (FromEscrow selected, bases)
           | Just escrowed <- traverse (\case FromEscrow one -> Just one; IngestedRun _ -> Nothing) bases ->
-              evidenceChainLinks chChainFormat (request ^. #backend) keyPrefix (map (^. #evidence) escrowed) (selected ^. #evidence)
+              evidenceChainLinks format (request ^. #backend) keyPrefix (map (^. #evidence) escrowed) (selected ^. #evidence)
         _ -> Left "a chain point's bases are vouched for differently than the point"
   let baseJobs = concat [[member ^. #identity | member <- members scope] | IngestedRun scope <- request ^. #chainBases]
   baseReceipts <- traverse (first invalid . mkContentDigest . (^. #receiptSha256)) (maybe [] (\links -> take (length links - 1) links) chainLinks)
   unless
-    ( objectUrl == storeObjectUrl (request ^. #backend) (keyPrefix <> backupId <> "." <> (if chained then chChainFormat else maybe (appDatabaseBackupExt engine) (const appOwnedBackupFormat) owned))
+    ( objectUrl == storeObjectUrl (request ^. #backend) (keyPrefix <> backupId <> "." <> (if chained then format else maybe (appDatabaseBackupExt engine) (const appOwnedBackupFormat) owned))
         && receiptUrl == objectUrl <> ".receipt.json"
         && all (not . T.null) [objectVersion, receiptVersion]
     )
     (Left (invalid "the backup has another address or lacks exact versions"))
+  -- EP-290: a server point restores beside the live databases only from the
+  -- incarnation that runs now.
+  case request ^. #run of
+    IngestedRun scope
+      | request ^. #fromServer
+      , request ^. #target == ScratchTarget ->
+          unless
+            ( Map.lookup "scheduled.backup.source.statefulset.uid" (scopeOverrides scope) == Just (physicalIdentityText (request ^. #targetStatefulUid))
+                && Map.lookup "scheduled.backup.source.pvc.uid" (scopeOverrides scope) == Just (physicalIdentityText (request ^. #targetPvcUid))
+            )
+            (Left (invalid "the server point was taken from another incarnation of the server than the one running; restore it with --rebuilt"))
+    _ -> Right ()
   scratches <- traverse (\db -> (db,) <$> first invalid (scratchDatabaseName db (request ^. #restoreId))) databases
   -- Every logical database carries the same declared privileges (EP-208).
   let declared = fromMaybe noDatabasePrivileges (listToMaybe [privileges | member <- appMembers, LogicalDatabase _ _ _ _ _ _ privileges <- [member ^. #spec]])
   let targets = if request ^. #target == RebuiltTarget then databases else map snd scratches
-  firstScratch <- case targets of
-    target : _ -> Right target
-    [] -> Left (invalid "the app database has no databases")
+  (firstScratch, firstDatabase) <- case (targets, databases) of
+    (target : _, database : _) -> Right (target, database)
+    _ -> Left (invalid "the app database has no databases")
   owner <- first invalid (mkScopeId Standalone ("appdb-restore-" <> ns <> "-" <> appName <> "-" <> request ^. #restoreId))
   key <- first invalid (mkLogicalKey (request ^. #restoreId))
   jobRole <- first invalid (mkName "job")
@@ -251,13 +274,15 @@ compileAppDatabaseRestoreScope request native = do
         (Just (owner', databaseOwner'), RebuiltTarget) -> appOwnedRestoreShell server owner' databaseOwner' [(db, db) | db <- databases] True
         (Nothing, ScratchTarget) -> appDatabaseRestoreShell source engine declared server scratches migration runtime
         (Nothing, RebuiltTarget) -> appDatabaseRebuiltShell source engine server databases (request ^. #restoreId)
-  rendered <-
-    first
-      (invalid . T.pack . show)
-      ( Yaml.decodeEither'
-          (maybe (renderAppDatabaseRestoreJob inputs shell) (renderAppDatabaseClickHouseChainRestoreJob inputs shell) chainLinks) ::
-          Either Yaml.ParseException Value
-      )
+  job' <- case chainLinks of
+    Nothing -> Right (renderAppDatabaseRestoreJob inputs shell)
+    Just links
+      | request ^. #fromServer -> do
+          size <- metadataText invalid "annotations" "nagare.dev/size" statefulValue
+          scratchSize <- first invalid (chainScratchSize size)
+          Right (renderAppDatabaseChainRestoreJob inputs shell (appDatabaseChainDump backupId firstDatabase (fst <$> owned)) scratchSize links)
+      | otherwise -> Right (renderAppDatabaseClickHouseChainRestoreJob inputs shell links)
+  rendered <- first (invalid . T.pack . show) (Yaml.decodeEither' job' :: Either Yaml.ParseException Value)
   job <- first invalid (annotate rendered [("nagare.dev/restore-id", request ^. #restoreId), ("nagare.dev/restore-backup-object", objectUrl), ("nagare.dev/restore-target-statefulset", resourceIdText stateful), ("nagare.dev/restore-target-statefulset-uid", physicalIdentityText (request ^. #targetStatefulUid)), ("nagare.dev/restore-target-pvc", resourceIdText (pvc ^. #identity)), ("nagare.dev/restore-target-pvc-uid", physicalIdentityText (request ^. #targetPvcUid)), ("nagare.dev/restore-target-database", firstScratch)])
   canonical <- first invalid (canonicalValue job)
   (bound, bytes) <-
@@ -310,10 +335,16 @@ compileAppDatabaseRestoreScope request native = do
         let receipt = scopeOverrides scope
             required key = maybe (Left (invalid ("accepted backup lacks " <> key))) Right (Map.lookup key receipt)
         sourceScope <- required "scheduled.backup.source.scope"
-        kind <- required "scheduled.backup.source.kind"
-        unless
-          (sourceScope == scopeIdText (scopeId (request ^. #appScope)) && kind == "app-database")
-          (Left (invalid "the backup is not an ingested run of this app database"))
+        if request ^. #fromServer
+          then
+            unless
+              (sourceScope == scopeIdText (scopeId (request ^. #serverScope)) && isNothing (Map.lookup "scheduled.backup.source.kind" receipt))
+              (Left (invalid "the backup is not an ingested run of this app database's server"))
+          else do
+            kind <- required "scheduled.backup.source.kind"
+            unless
+              (sourceScope == scopeIdText (scopeId (request ^. #appScope)) && kind == "app-database")
+              (Left (invalid "the backup is not an ingested run of this app database"))
         RunFacts
           <$> required "scheduled.backup.id"
           <*> required "scheduled.backup.object"

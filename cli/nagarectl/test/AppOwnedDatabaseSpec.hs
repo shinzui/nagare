@@ -264,7 +264,7 @@ backupTests =
           _ -> assertFailure "one schedule"
     , testCase "an app-owned run ingests and restores to scratch and onto a rebuilt server with its role file first" $ do
         (appScope, serverScope, native, receiptScope, _, _) <- ingestedWith (owned (alpha Postgres))
-        let request target' = AppDatabaseRestoreRequest "alpha-pg" "personal" "r1" appScope serverScope (IngestedRun receiptScope) (known (mkPhysicalIdentity "sts")) (known (mkPhysicalIdentity "pvc")) (GcsBackend "project" "bucket") (SourceLocation "test" "restore") target' (ScopeRevision (known (mkScopeGeneration 2)) (contentDigest "server")) []
+        let request target' = AppDatabaseRestoreRequest "alpha-pg" "personal" "r1" appScope serverScope (IngestedRun receiptScope) (known (mkPhysicalIdentity "sts")) (known (mkPhysicalIdentity "pvc")) (GcsBackend "project" "bucket") (SourceLocation "test" "restore") target' (ScopeRevision (known (mkScopeGeneration 2)) (contentDigest "server")) [] False
             shellOf target' = do
               (_, restoreNative) <- either (assertFailure . show) pure (compileAppDatabaseRestoreScope (request target') native)
               pure (T.concat [nativeText bytes | (_, bytes) <- Map.elems restoreNative])
