@@ -1,5 +1,8 @@
 # Bundle Update Log
 
+## 2026-12-04
+* **Addition**: Filed [IR-63](bound-clickhouse-system-logs-on-small-servers.md) from mori://tan/tan-ng-labs/plans/30-enable-kansoku-view-analytics-for-hanmoto-and-its-console-on-labs. The managed ClickHouse server's unbounded, trace-level system logs reached 9 GiB on the intranet, and their merges hit the 1.5 GiB cap about 2,500 times a day.
+
 ## 2026-12-03
 * **Update**: Audit: IR-56 moved from proposed to in-progress and its targetPlan set to mori://shinzui/nagare/masterplans/40-make-scheduled-database-backups-incremental. MasterPlan 40 takes IR-56's criteria as its own; EP-288 to EP-291 are complete and EP-292 (VM-loss drill, intranet rollout) is not started. IR-40 moved from accepted to in-progress: ExecPlan 238 M3 (staggered hourly backup schedules, commit f250fb94) is implemented; M1, M2 and M4 remain.
 
