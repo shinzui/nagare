@@ -11,6 +11,12 @@ provenance:
     model: "claude-fable-5-2"
     harness: "claude-code"
     at: 2026-12-02T08:10:09Z
+  revisions:
+    - model: "claude-opus-5-5"
+      harness: "claude-code"
+      at: 2026-12-04T05:52:41Z
+      mode: "implement"
+      note: "M1 measured and recorded; M2 drill under way"
 ---
 
 # Prove incremental recovery points with a VM-loss drill and roll them out to the intranet
@@ -41,8 +47,11 @@ runs the release that contains the change.
 
 ## Progress
 
-- [ ] M1: the 5 GB measurement on a local context, recorded in `docs/audits/`. Acceptance:
-  IR-56 AC-1's three numbers.
+- [x] M1: the 5 GB measurement on a local context, recorded in `docs/audits/`. Acceptance:
+  IR-56 AC-1's three numbers. Pass, 2026-12-03,
+  [ep292-incremental-recovery-point-cost-2026-12-03.txt](../audits/ep292-incremental-recovery-point-cost-2026-12-03.txt):
+  on a 5.5 GB PostgreSQL 18 server one full (302 MB, 52 CPU-s), then eight increments of
+  1.76 to 1.83 MB (0.033% of the database) at 21 CPU-s each, after about 13 MB of WAL each.
 - [ ] M2: the VM-loss drill from chain points on a disposable cloud context, timed, recorded in
   `docs/audits/`, and ADR 28 amended with the result. Acceptance: service answers with its data
   within four hours of starting the rebuild.

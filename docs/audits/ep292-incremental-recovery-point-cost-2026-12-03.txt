@@ -1,0 +1,49 @@
+# EP-292 M1: the cost of a 5 GB PostgreSQL 18 server's chain, local context ep40 (k3d on colima nagare-ep40), 2026-12-03.
+# nagarectl 0.32.0 packaged at 400037aa (the code of e9a05d43). Server personal/ep292-pg, PostgreSQL 18, 20Gi, its own schedule 14-59/15 * * * *.
+# Data: pgbench -i -s 350 in the server's initial database, 5,496,714,943 bytes. The plan named an app database; the chain is
+# taken per server with pg_basebackup, so where the rows live does not change what a run reads or uploads.
+# The chain state object database-chains/personal/ep292-pg/head was removed at 22:17:51Z so the next run started a new chain.
+# After each run: pgbench -n -c 2 -t 400, about 13.3 MB of WAL (pg_wal_lsn_diff around the burst).
+# Size: the object in the store listing (mc ls --json). Kind: the receipt's chain.base (null for a full).
+# Job CPU: the run's pod cgroup usage_usec (/sys/fs/cgroup/kubepods/<qos>/pod<uid>/cpu.stat), sampled every 2 s inside the node,
+# highest value seen. Server CPU: ep292-pg-0's usage_usec between the Job's start and completion.
+# Job s: Job startTime to completionTime.
+
+run  job uid                               kind        bytes       % of db  job s  job cpu s  server cpu s
+  1  c49377da-2d79-4ca8-a578-ecdcf1bbe106  full        302407680   5.502    62     52.01      3.07
+  2  f05a6bdb-2cf7-4a90-b061-6e430a25e9db  increment     1771520   0.032    31     20.76      0.16
+  3  3058bfc1-5ff4-417c-b773-abb63f037464  increment     1771520   0.032    32     21.09      0.16
+  4  a6b57d2a-0602-4c0c-9ed4-3c22b607b492  increment     1761280   0.032    32     21.11      0.16
+  5  0736d9ca-65dd-4cfd-a837-d5d1b07c8287  increment     1812480   0.033    32     21.51      0.17
+  6  a99c5b15-fbc5-4b11-bf83-bbbb21c6d4e5  increment     1781760   0.032    32     21.16      0.16
+  7  67396ce8-191b-4bae-8476-2f5adccec852  increment     1781760   0.032    31     20.95      0.15
+  8  769b4aa3-f8c4-4614-94ae-3fef1c577443  increment     1781760   0.032    30     21.26      0.17
+  9  893955cf-e180-49ee-b29b-4559c5073fe9  increment     1832960   0.033    31     21.26      0.16
+
+IR-56 AC-1: every run after the first uploads 0.033% of the database or less (limit 5%, about 275 MB), its Job uses about
+21 CPU-seconds (limit 60), and only run 1 is a full. PASS.
+An increment's size is mostly fixed: a run with no change since the previous point (the schedule's runs before 22:17)
+uploads 286,720 bytes.
+
+Commands (the measuring script, with the drill root's environment: XDG_* under ~/.local/state/nagare/drills/ep40b,
+KUBECONFIG=$XDG_CONFIG_HOME/nagare/kubeconfigs/ep40.yaml):
+
+nagarectl --context ep40 db create postgres ep292-pg -n personal --version 18 --size 20Gi \
+  --recovery-backup ep292-pg-backup --recovery-key-version v1 --save-plan <reviews>/create
+nagarectl --context ep40 inventory apply <reviews>/create --yes
+kubectl -n personal exec ep292-pg-0 -- sh -c 'pgbench -i -s 350 -I dtGvp -U "$POSTGRES_USER" "$POSTGRES_DB"'
+# CPU sampler, inside the k3d node:
+docker exec -d k3d-nagare-local-server-0 sh -c 'while true; do t=$(date +%s); for d in /sys/fs/cgroup/kubepods/pod* \
+  /sys/fs/cgroup/kubepods/*/pod*; do [ -f "$d/cpu.stat" ] && echo "$t ${d##*/pod} $(sed -n "s/^usage_usec //p" "$d/cpu.stat")"; \
+  done >> /tmp/ep292-cpu.log; sleep 2; done'
+mc rm s/nagare-backups/database-chains/personal/ep292-pg/head          # no run in flight
+# for each completed Job of nagare-dbbackup-ep292-pg after that: record name, uid, pod uid, start, completion; then
+kubectl -n personal exec ep292-pg-0 -- sh -c 'pgbench -n -c 2 -t 400 -U "$POSTGRES_USER" "$POSTGRES_DB"'
+# after nine runs
+nagarectl --context ep40 db backup-receipts ep292-pg -n personal --all --save-plan <reviews>/ingest
+nagarectl --context ep40 inventory apply <reviews>/ingest --yes
+mc ls --json s/nagare-backups/databases/ep292-pg/
+mc cat s/nagare-backups/databases/ep292-pg/<job uid>.pgchain.tar.receipt.json
+nagarectl --context ep40 server status
+#   OK  recovery point  personal/ep292-pg: healthy; age=437s; objective=hourly; ...
+#   OK  retention       personal/ep292-pg: 0 accepted scheduled recovery point(s) past policy (all-172800s,daily-2592000s,newest)
