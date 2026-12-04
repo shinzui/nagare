@@ -1,6 +1,7 @@
 # Bundle Update Log
 
 ## 2026-12-04
+* **Update**: [IR-63](bound-clickhouse-system-logs-on-small-servers.md) moved from proposed to accepted and its targetPlan set to mori://shinzui/nagare/plans/294-bound-clickhouse-system-logs-and-profilers-on-managed-servers.
 * **Addition**: Filed [IR-64](retire-a-cloud-catalog-entry-a-context-accepted.md): a release cannot drop a cloud catalog entry an existing context accepted; the intranet refused the v0.33.0 candidate on the admin API reader's custom roles, and 55a9b4ac was reverted.
 * **Addition**: Filed [IR-63](bound-clickhouse-system-logs-on-small-servers.md) from mori://tan/tan-ng-labs/plans/30-enable-kansoku-view-analytics-for-hanmoto-and-its-console-on-labs. The managed ClickHouse server's unbounded, trace-level system logs reached 9 GiB on the intranet, and their merges hit the 1.5 GiB cap about 2,500 times a day.
 
