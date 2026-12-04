@@ -120,8 +120,8 @@ On 2026-12-04 at 05:55 UTC the intranet ran, as the server's default user:
 - `TRUNCATE TABLE system.<t> SYNC` for `trace_log`, `text_log`, `metric_log`, `part_log` and
   `asynchronous_metric_log`. System logs went from 9.21 GiB to 66 MiB.
 - `ALTER TABLE system.<t> MODIFY TTL event_date + INTERVAL 7 DAY SETTINGS
-  materialize_ttl_after_modify = 0` on the twelve other `*_log` tables with `event_date`.
-  `metric_log` refused, as described above.
+  materialize_ttl_after_modify = 0` on all thirteen `*_log` tables with `event_date`. Twelve
+  took it; `metric_log` refused, as described above.
 
 ClickHouse recreates a system log table when its structure changes, for example on an upgrade, so
 these TTLs can be lost. `metric_log` and the trace-level `text_log` will grow back.
