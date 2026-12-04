@@ -42,10 +42,18 @@ async function main(): Promise<void> {
     assert(!gcp.some((resource) => resource.name.startsWith("disabled-reader")), "a disabled reader created GCP resources");
     const types = gcp.map((resource) => resource.type).sort();
     assert(JSON.stringify(types) === JSON.stringify([
+        "gcp:projects/iAMCustomRole:IAMCustomRole",
+        "gcp:projects/iAMCustomRole:IAMCustomRole",
         "gcp:serviceaccount/account:Account",
         "gcp:storage/bucketIAMMember:BucketIAMMember",
         "gcp:storage/bucketIAMMember:BucketIAMMember",
     ]), `unexpected reader resources: ${JSON.stringify(types)}`);
+
+    const permissions = gcp
+        .filter((resource) => resource.type === "gcp:projects/iAMCustomRole:IAMCustomRole")
+        .map((resource) => JSON.stringify(resource.inputs.permissions))
+        .sort();
+    assert(JSON.stringify(permissions) === JSON.stringify(['["storage.buckets.get"]', '["storage.objects.get"]']), `the reader has more than read permissions: ${permissions}`);
 
     const members = gcp.filter((resource) => resource.type === "gcp:storage/bucketIAMMember:BucketIAMMember");
     const conditioned = members.find((resource) => resource.inputs.condition !== undefined);
@@ -63,10 +71,8 @@ async function main(): Promise<void> {
         assert(!expression.includes(`${root}/${hidden}`), `the condition admits ${hidden}`);
     }
     assert(!expression.includes(`startsWith("${root}/")`), "the condition admits the whole inventory, including reviews and native payloads");
-    // Predefined roles only: a custom role's ID is per project and stays reserved for 37 days after deletion.
-    assert(conditioned!.inputs.role === "roles/storage.objectViewer", "the object grant has the wrong role");
-    assert(plain!.inputs.role === "roles/storage.bucketViewer", "the unconditioned grant is not metadata-only");
-    assert(!expression.split(" || ").some((clause) => clause === `resource.name.startsWith("projects/_/buckets/example-project-nagare-pulumi-state")`), "the condition matches the bucket, which would admit listing");
+    assert(String(conditioned!.inputs.role).endsWith("nagareInventoryObjectReader"), "the object grant has the wrong role");
+    assert(String(plain!.inputs.role).endsWith("nagareInventoryBucketReader"), "the unconditioned grant is not metadata-only");
     assert(number === "123456789012", "the project number is not exported");
     process.stdout.write("admin API reader resources: OK\n");
 }

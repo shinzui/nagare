@@ -12,13 +12,6 @@ import * as gcp from "@pulumi/gcp";
 // grant reads only the bucket's own metadata, for the ownership check; an
 // object-name condition cannot match the bucket itself.
 //
-// Both grants use predefined roles. storage.objectViewer also carries
-// storage.objects.list, but listing is checked against the bucket, which the
-// object-name condition never matches, so the reader still cannot list.
-// Custom roles had fixed per-project IDs, and GCP reserves a deleted role's
-// ID for 37 days, so a context recreated in the same project within that time
-// could not create them (EP-279, ep279 in tan-nb-exp, 2026-12-02).
-//
 // No key is created here: a key in Pulumi state would put operator secret
 // material in this repository's state (ADR 13). The operator creates the
 // key with `gcloud iam service-accounts keys create` into the private
@@ -57,9 +50,24 @@ export class NagareAdminApiReader extends pulumi.ComponentResource {
         }, { parent: this });
         const member = pulumi.interpolate`serviceAccount:${account.email}`;
 
+        const objectReader = new gcp.projects.IAMCustomRole(`${name}-object-role`, {
+            project: args.gcpProject,
+            roleId: "nagareInventoryObjectReader",
+            title: "Nagare inventory object reader",
+            description: "Read one object; granted only with an exact object-name condition.",
+            permissions: ["storage.objects.get"],
+        }, { parent: this });
+        const bucketReader = new gcp.projects.IAMCustomRole(`${name}-bucket-role`, {
+            project: args.gcpProject,
+            roleId: "nagareInventoryBucketReader",
+            title: "Nagare inventory bucket metadata reader",
+            description: "Read a bucket's metadata, for the owning-project check.",
+            permissions: ["storage.buckets.get"],
+        }, { parent: this });
+
         new gcp.storage.BucketIAMMember(`${name}-objects`, {
             bucket: args.stateBucket,
-            role: "roles/storage.objectViewer",
+            role: objectReader.name,
             member,
             condition: {
                 title: "nagare-inventory-recorded-read",
@@ -69,7 +77,7 @@ export class NagareAdminApiReader extends pulumi.ComponentResource {
         }, { parent: this });
         new gcp.storage.BucketIAMMember(`${name}-bucket`, {
             bucket: args.stateBucket,
-            role: "roles/storage.bucketViewer",
+            role: bucketReader.name,
             member,
         }, { parent: this });
 
