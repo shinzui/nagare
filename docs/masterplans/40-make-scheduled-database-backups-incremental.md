@@ -21,6 +21,11 @@ provenance:
       at: 2026-12-02T12:17:27Z
       mode: "implement"
       note: "EP-2 and EP-4 in progress, both blocked only on the local k3d runs"
+    - model: "claude-opus-5-5"
+      harness: "claude-code"
+      at: 2026-12-04T22:17:47Z
+      mode: "implement"
+      note: "EP-5 In Progress: drill, release and Labs rollout done; M4 day measurement left"
 ---
 
 # Make scheduled database backups incremental
@@ -169,7 +174,7 @@ drill result.
 | 2 | Back up and restore a PostgreSQL server as a daily full plus incremental base backups | docs/plans/289-back-up-and-restore-a-postgresql-server-as-a-daily-full-plus-incremental-base-backups.md | EP-1 | None | Complete |
 | 3 | Restore one app database from its server's chain and stop the per-app PostgreSQL dump schedule | docs/plans/290-restore-one-app-database-from-its-server-s-chain-and-stop-the-per-app-postgresql-dump-schedule.md | EP-2 | None | Complete |
 | 4 | Make ClickHouse scheduled backups incremental with native base backups | docs/plans/291-make-clickhouse-scheduled-backups-incremental-with-native-base-backups.md | EP-1 | EP-2 | Complete |
-| 5 | Prove incremental recovery points with a VM-loss drill and roll them out to the intranet | docs/plans/292-prove-incremental-recovery-points-with-a-vm-loss-drill-and-roll-them-out-to-the-intranet.md | EP-2, EP-3, EP-4 | None | Not Started |
+| 5 | Prove incremental recovery points with a VM-loss drill and roll them out to the intranet | docs/plans/292-prove-incremental-recovery-points-with-a-vm-loss-drill-and-roll-them-out-to-the-intranet.md | EP-2, EP-3, EP-4 | None | In Progress |
 
 Status values: Not Started, In Progress, Complete, Cancelled.
 Hard Deps and Soft Deps reference other rows by their # prefix (e.g., EP-1, EP-3).
@@ -277,7 +282,12 @@ breach that names it. ClickHouse app databases take a full every run (plan 291's
 EP-3 is Complete (2026-12-02): a PostgreSQL app database relies on its server's chain points.
 Its own schedule is suspended as the on-demand template, its status takes the server's grade,
 and a restore from a server point loads only its database. The app-database smoke passed with
-the cross-app check. EP-5 is next and needs the operator's go-ahead for the intranet steps.
+the cross-app check. EP-5 is In Progress (2026-12-04): the 5 GB measurement passed (increments
+0.03% of the database, 21 CPU-seconds), the VM-loss drill rebuilt from chain points in 43
+minutes, and v0.33.0 is published and runs on Labs with every server-scheduled database on a
+chain and `server status` healthy. On Labs the first `labs-postgres` increment was 2.7 MB in 21 s
+against a 5.08 GB full. Left: EP-5's M4, a full UTC day of Labs figures (from 2026-12-06T00:00Z),
+then IR-56's closure.
 
 Cross-plan gate, owned by EP-5: the VM-loss drill from chain points inside four hours, and one
 day of `kotei-pg` on the Labs intranet with at least ten times less backup storage written and
@@ -296,6 +306,9 @@ CPU spent than the figures in IR-56.
   `scripts/site-access-drill.sh` (`NAGARE_DRILL_BOOTSTRAP_ONLY=1`), which with a dev-tree
   nagarectl needs the built net-certmanager controller archive linked in before the bootstrap
   (FRIC-22); EP-3 and EP-5 can do the same.
+- A release cannot drop a cloud catalog entry an existing context accepted: the first v0.33.0
+  candidate refused on the intranet for the admin API reader's custom roles (55a9b4ac, not part
+  of this initiative). It was reverted for v0.33.0; retirement is IR-64. See plan 292.
 
 
 ## Decision Log

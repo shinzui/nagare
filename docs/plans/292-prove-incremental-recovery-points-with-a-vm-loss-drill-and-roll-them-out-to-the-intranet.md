@@ -17,6 +17,11 @@ provenance:
       at: 2026-12-04T05:52:41Z
       mode: "implement"
       note: "M1 measured and recorded; M2 drill under way"
+    - model: "claude-opus-5-5"
+      harness: "claude-code"
+      at: 2026-12-04T22:17:47Z
+      mode: "implement"
+      note: "M2 drill passed in 43 min; M3 v0.33.0 on Labs with chains healthy"
 ---
 
 # Prove incremental recovery points with a VM-loss drill and roll them out to the intranet
@@ -60,17 +65,30 @@ runs the release that contains the change.
   runs, app-a and app-b from drill-pg's point), the login page answering, `server status` healthy.
   The run paused 12 h before the rebuild on a drill-script defect (it drove another session's
   automation Chrome); the clock restarted with the rebuild. No runbook change was needed.
-- [ ] M3: a release containing plans 288 to 291 passes its three release proofs, and the Labs
+- [x] M3: a release containing plans 288 to 291 passes its three release proofs, and the Labs
   intranet runs it with every PostgreSQL 17+ server, its app databases and every ClickHouse
   schedule on chain producers. Acceptance: `nagarectl server status` healthy for every database
-  and the deploy-and-login check passes.
+  and the deploy-and-login check passes. Pass, 2026-12-04: v0.33.0 (`badab1da`) published with a
+  green full gate, the rehearsal from v0.32.0 and the intranet move (whose check includes the
+  login redirect). The platform's six PostgreSQL servers took chains with the upgrade.
+  `labs-postgres` re-planned at 20:06 (restart 15 s): full `e127ecf3` 5.08 GB in 6 m 37 s, then
+  increment `bcd3fe11` 2.7 MB in 21 s, both ingested. kotei, kansoku and mori-registry re-planned
+  (their PostgreSQL schedules suspended, graded "from server labs-postgres"; `kansoku-ch` takes
+  `chchain` fulls). `labs-clickhouse` re-planned at 21:41 with the operator's go-ahead for the
+  IR-61 restart; full `f8beb6bd` and increment `32fa0269` ingested. At 22:20 every recovery
+  point row of `server status` was healthy. `hanmoto-pg` is declared in Hanmoto's repository and
+  changes over at its next deploy; until then it keeps its own dumps.
 - [ ] M4: one day of Labs measurements against IR-56's baseline, recorded; IR-56 marked
   completed; the production-readiness checklist updated. Acceptance: IR-56 AC-6.
 
 
 ## Surprises & Discoveries
 
-(None yet.)
+- The first v0.33.0 candidate (`f610992b`) refused the intranet's first plan, before any change:
+  "accepted cloud scope differs from the selected Pulumi resource catalog". 55a9b4ac had dropped
+  the admin API reader's two custom roles from the catalog, and a context that accepted them
+  cannot retire them. Evidence: `~/.local/state/nagare/releases/v0.33.0/f610992b…/intranet/`.
+  Filed as IR-64 (`docs/improvement-requests/retire-a-cloud-catalog-entry-a-context-accepted.md`).
 
 
 ## Decision Log
@@ -87,6 +105,13 @@ runs the release that contains the change.
   Rationale: The objective is the operator's (ADR 28). Materializing per restore was chosen for
   simplicity and this drill is its test.
   Date: 2026-12-02
+
+
+- Decision: Revert 55a9b4ac for v0.33.0 and keep the admin API reader's custom roles.
+  Rationale: The cloud stage cannot retire an accepted catalog entry, so the change blocked every
+  context running the admin API with lifecycle events. The role-ID clash it fixed affects only a
+  disposable context rebuilt in the same project. Operator's choice; retirement is IR-64.
+  Date: 2026-12-04
 
 
 ## Outcomes & Retrospective
