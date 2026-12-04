@@ -52,9 +52,14 @@ runs the release that contains the change.
   [ep292-incremental-recovery-point-cost-2026-12-03.txt](../audits/ep292-incremental-recovery-point-cost-2026-12-03.txt):
   on a 5.5 GB PostgreSQL 18 server one full (302 MB, 52 CPU-s), then eight increments of
   1.76 to 1.83 MB (0.033% of the database) at 21 CPU-s each, after about 13 MB of WAL each.
-- [ ] M2: the VM-loss drill from chain points on a disposable cloud context, timed, recorded in
+- [x] M2: the VM-loss drill from chain points on a disposable cloud context, timed, recorded in
   `docs/audits/`, and ADR 28 amended with the result. Acceptance: service answers with its data
-  within four hours of starting the rebuild.
+  within four hours of starting the rebuild. Pass, 2026-12-04,
+  [ep292-vm-loss-drill-2026-12-04.txt](../audits/ep292-vm-loss-drill-2026-12-04.txt): 43 minutes
+  from the rebuild's start to the recorded rows of two servers and three app databases matching (chains of two to four
+  runs, app-a and app-b from drill-pg's point), the login page answering, `server status` healthy.
+  The run paused 12 h before the rebuild on a drill-script defect (it drove another session's
+  automation Chrome); the clock restarted with the rebuild. No runbook change was needed.
 - [ ] M3: a release containing plans 288 to 291 passes its three release proofs, and the Labs
   intranet runs it with every PostgreSQL 17+ server, its app databases and every ClickHouse
   schedule on chain producers. Acceptance: `nagarectl server status` healthy for every database

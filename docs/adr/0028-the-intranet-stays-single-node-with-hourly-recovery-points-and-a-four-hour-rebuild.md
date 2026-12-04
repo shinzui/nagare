@@ -57,6 +57,10 @@ of downtime after the VM is lost.
    run N2). The drill is repeated for any release that changes a backup, receipt or rebuild format.
    A disposable context met it on 2026-11-04 in 85 minutes on v0.16.2's code
    ([evidence](../audits/ep245-vm-loss-drill-2026-11-04.txt)); the intranet itself has not run it.
+   Repeated for v0.33.0's incremental chain points (MasterPlan 40): on 2026-12-04 a disposable
+   context rebuilt two PostgreSQL 18 servers, the platform's auth databases, a ClickHouse server and
+   three app databases from chain points in 43 minutes, every row count matching
+   ([evidence](../audits/ep292-vm-loss-drill-2026-12-04.txt)).
 6. **Backups stay in the installation's region.** The regional bucket survives the loss of the
    VM's zone, but not of the region. Surviving a region loss is not an objective.
 

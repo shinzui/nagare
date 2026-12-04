@@ -1,0 +1,69 @@
+# VM loss and rebuild from chain points on the disposable context ep292 (tan-nb-exp, us-west1-a), 2026-12-03/04.
+# Code of e9a05d43 (nagarectl packaged at 919e9e1f; later commits up to v0.33.0's f610992b change docs and release.json only).
+# Script: docs/runbooks/disaster-recovery.md "Rebuild the service after losing the VM", one reviewed plan per step, no hand fixes.
+#
+# Before the loss: PostgreSQL 18 server drill-pg with app databases app-a and app-b, ClickHouse server drill-ch with app
+# database app-ch, and the platform's en-db and shomei-db (PostgreSQL 18). Rows seeded 23:00:38Z, more 23:26:55Z.
+# Every PostgreSQL and ClickHouse scheduled point was a chain point:
+#   en-db      9db783b4  4 runs from full 4d8688a4  recovery point 23:46:00Z
+#   shomei-db  aa6c9d1e  4 runs from full e164c9ad  recovery point 23:41:01Z
+#   drill-pg   83313039  3 runs from full d9c2ca54  recovery point 23:40:01Z (also app-a's and app-b's point)
+#   drill-ch   a66ca16b  2 runs from full ee265f90  recovery point 23:41:01Z
+#   app-ch     its own newest run (ClickHouse app databases take a full every run)
+# Each verified with the escrowed key only (db verify-escrowed-backup checks every link of the chain).
+#
+# Timeline (UTC):
+  23:49:57 old device 100.74.9.44
+  23:49:59 deleting the VM; the clock starts
+  11:59:15 resumed after a 12 h pause (Chrome refused AppleScript JavaScript); the clock restarts
+  12:03:58 old device removed
+  context guard: ep292 confined to project tan-nb-exp (stack ep292)
+  ep292-01 is gone from the stack
+  12:04:49 vm plan: 1 operations
+  12:05:49 VM recreated
+  12:08:43 host converged
+  12:09:05 kubeconfig applied
+  12:11:57 en-db: platform:auth/en-db/pvc <- 9db783b4-9b56-449c-a0c4-dfcdeb8701d1
+  12:12:45 shomei-db: platform:auth/shomei-db/pvc <- aa6c9d1e-6101-47a1-93b0-c9052ff6f562
+  12:13:22 drill-pg: standalone:database-drill-pg/drill-pg/pvc <- 83313039-7329-42bc-a592-4a1d79c6e3ec
+  12:13:47 drill-ch: standalone:database-drill-ch/drill-ch/pvc <- a66ca16b-e2f4-4d06-a232-7974cb5e29d9
+  rebuild standalone:database-drill-pg/drill-pg/pvc: creates a new incarnation in place of 7bfd216c-0323-4d2b-a6be-ca1c33fceb50; only recovery point gs://tan-nb-exp-ep292-backups/databases/drill-pg/8331
+  Waiting for their server, so not in this rebuild: standalone:appdb-app-a, standalone:appdb-app-b, standalone:appdb-app-ch. Run rebuild-decisions again once the server's rebuild has converged.
+  Wrote 12 rebuild decisions to ~/.local/state/nagare/ep292/run/reviews/loss/rebuild.json; review them, then run inventory rebuild --input.
+  12:22:09 rebuild applied
+  12:24:19 restore-en-db applied
+  12:24:19 en-db restored
+  12:25:48 restore-shomei-db applied
+  12:25:48 shomei-db restored
+  12:27:02 restore-drill-pg applied
+  12:27:02 drill-pg restored
+  12:27:55 restore-drill-ch applied
+  12:27:55 drill-ch restored
+  12:34:52 platform apply after the restores stopped ambiguous on a CRD readiness; resumed, converged
+  12:37:06 platform converged
+  12:39:18 app databases back, empty
+  12:40:37 restore-app-a applied
+  12:41:56 restore-app-b applied
+  12:42:48 restore-app-ch applied
+  12:42:51 rows app-a 200001/200001 app-b 200001/200001 app-ch 200001/200001 drill-pg 50001/50001 drill-ch 50001/50001
+  12:42:51 elapsed since the clock restarted: 43 min
+  12:44:37 PASS
+  12:45:10 GET /_nagare/login through the rebuilt VM's public IP (kourier, Host nagare-access.nagare-system.ep292…): 200
+#
+# Result: 43 minutes from resuming the rebuild to every row count matching, within ADR 28's four hours (the v0.16.2 drill
+# of full dumps took 85). The VM was deleted at 23:49:59Z; the run then stopped for 12 h before the rebuild because the
+# script's tailnet node removal drove an automation Chrome, not the operator's (a drill-script defect). The clock was
+# restarted when the rebuild resumed at 11:59:15Z; no Nagare step ran in the pause.
+# Stops on the way, none in Nagare's recovery: the drill script's parse of "rebuild recovery point:" missed its indent, and
+# its rerun reused a review directory. One platform apply after the restores stopped ambiguous on a CustomResourceDefinition
+# readiness; `inventory resume` converged it.
+# After the rebuild `server status` graded every database healthy, each server already taking a new chain from a full:
+  OK       recovery point           personal/drill-ch: healthy; age=131s; objective=hourly; newest point is verified and awaits reviewed ingestion
+  OK       recovery point           personal/drill-pg: healthy; age=207s; objective=hourly; newest point is verified and awaits reviewed ingestion
+  OK       recovery point           nagare-system/en-db: healthy; age=759s; objective=hourly; newest point is verified and awaits reviewed ingestion
+  OK       recovery point           nagare-system/shomei-db: healthy; age=171s; objective=hourly; newest point is verified and awaits reviewed ingestion
+  OK       recovery point           personal/app-a: healthy; age=249s; objective=hourly; newest point is verified and awaits reviewed ingestion; from server drill-pg
+  OK       recovery point           personal/app-b: healthy; age=264s; objective=hourly; newest point is verified and awaits reviewed ingestion; from server drill-pg
+  OK       recovery point           personal/app-ch: healthy; age=36s; objective=hourly; newest point is verified and awaits reviewed ingestion
+# IR-56 AC-5: only Nagare's inventory owns the rebuilt StatefulSets, claims and CronJobs; no operator or sidecar exists; the
+# only other owner is a restore Job's pod of its own scratch claim.
