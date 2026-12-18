@@ -6,6 +6,7 @@ module Nagare.Inventory.Application
   , compileApplicationScope
   , compileApplicationDeployment
   , compileApplicationRetry
+  , compileApplicationRetryWithServiceIdentity
   , ownStoppedDeploy
   , failedHookScopes
   , spentHookScope
@@ -45,6 +46,7 @@ module Nagare.Inventory.Application
   , ReviewedCdnBinding (..)
   , acceptedAccessBinding
   , acceptedApplicationReleaseLog
+  , acceptedApplicationReleaseLogWithIdentity
   , acceptedStandaloneReleaseLog
   , legacyApplicationReleaseImport
   , legacyStandaloneReleaseImport
@@ -87,6 +89,7 @@ import Nagare.Inventory.Application.Bindings
 import Nagare.Inventory.Application.Compile
   ( compileApplicationDeployment
   , compileApplicationRetry
+  , compileApplicationRetryWithServiceIdentity
   , compileApplicationScope
   , hookTriggerOverrides
   )
@@ -116,6 +119,7 @@ import Nagare.Inventory.Application.Recovery
   )
 import Nagare.Inventory.Application.Release
   ( acceptedApplicationReleaseLog
+  , acceptedApplicationReleaseLogWithIdentity
   , acceptedStandaloneReleaseLog
   , legacyApplicationReleaseImport
   , legacyStandaloneReleaseImport

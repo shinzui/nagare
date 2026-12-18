@@ -218,6 +218,7 @@ data AppDeployOpts = AppDeployOpts
   , takeOverFields :: !Bool
   , retireDatabases :: ![Text]
   , retireContentRoutes :: ![Text]
+  , transferStandaloneService :: !Bool
   , contract :: !(Maybe Int)
   }
   deriving stock (Generic, Show)

@@ -1,6 +1,7 @@
 -- | Release responsibilities; internal implementation behind Nagare.Inventory.Application.
 module Nagare.Inventory.Application.Release
   ( acceptedApplicationReleaseLog
+  , acceptedApplicationReleaseLogWithIdentity
   , acceptedStandaloneReleaseLog
   , compileApplicationRelease
   , legacyApplicationReleaseImport
@@ -116,9 +117,18 @@ acceptedApplicationReleaseLog ::
   Application ->
   ResourceId ->
   Either T.Text StaticReleaseLog
-acceptedApplicationReleaseLog snapshot native app cluster = do
+acceptedApplicationReleaseLog = acceptedApplicationReleaseLogWithIdentity Nothing
+
+acceptedApplicationReleaseLogWithIdentity ::
+  Maybe ScopeId ->
+  ScopeSnapshot ->
+  Map ResourceId (ManagedResource, ByteString) ->
+  Application ->
+  ResourceId ->
+  Either T.Text StaticReleaseLog
+acceptedApplicationReleaseLogWithIdentity identityScope snapshot native app cluster = do
   owner <- applicationScopeId app
-  acceptedReleaseLog snapshot native owner app cluster
+  acceptedReleaseLog snapshot native owner (fromMaybe owner identityScope) app cluster
 
 acceptedStandaloneReleaseLog ::
   ScopeSnapshot ->
@@ -128,7 +138,7 @@ acceptedStandaloneReleaseLog ::
   ResourceId ->
   Either T.Text StaticReleaseLog
 acceptedStandaloneReleaseLog snapshot native owner service cluster =
-  acceptedReleaseLog snapshot native owner (standaloneReleaseApplication service) cluster
+  acceptedReleaseLog snapshot native owner owner (standaloneReleaseApplication service) cluster
 
 -- | Import the exact legacy ConfigMap shape before asking the lifecycle
 -- planner to adopt its live incarnation. Importing the current record through
@@ -195,11 +205,12 @@ acceptedReleaseLog ::
   ScopeSnapshot ->
   Map ResourceId (ManagedResource, ByteString) ->
   ScopeId ->
+  ScopeId ->
   Application ->
   ResourceId ->
   Either T.Text StaticReleaseLog
-acceptedReleaseLog snapshot native owner app cluster = do
-  releaseId <- releaseResourceId owner app
+acceptedReleaseLog snapshot native owner identityScope app cluster = do
+  releaseId <- releaseResourceId identityScope app
   expected <-
     kubernetesAddress
       cluster
@@ -270,6 +281,7 @@ compileApplicationRelease ::
   Application ->
   RolloutEnv ->
   ScopeId ->
+  ScopeId ->
   ResourceId ->
   ResourceId ->
   ResourceId ->
@@ -280,7 +292,7 @@ compileApplicationRelease ::
   Either
     (NonEmpty InventoryError)
     (ResourceBundle, Map ResourceId (ManagedResource, ByteString))
-compileApplicationRelease app rollout owner cluster namespaceId imageId priorBundles prior release source = do
+compileApplicationRelease app rollout owner identityScope cluster namespaceId imageId priorBundles prior release source = do
   first invalid (validateReleaseLog app prior)
   let appName = releaseSubject app
       ns = namespaceText (app ^. #namespace)
@@ -303,7 +315,7 @@ compileApplicationRelease app rollout owner cluster namespaceId imageId priorBun
             (app ^. #service)
     )
     (Left (invalid "release metadata differs from the reviewed application or image"))
-  releaseId <- first invalid (releaseResourceId owner app)
+  releaseId <- first invalid (releaseResourceId identityScope app)
   let recorded = case findRelease tag prior of
         Just accepted
           | prior ^. #current == Just tag

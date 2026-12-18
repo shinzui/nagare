@@ -52,9 +52,12 @@ import Nagare.Cli.Application.Config (appNamespace)
 import Nagare.Cli.Application.Inputs
   ( acceptedTaskAppDatabaseBindings
   , boundAppDatabases
+  , carryServiceIdentity
   , parseHookEffects
+  , standaloneServiceTransfer
   , stoppedOwnDeploy
   , validateInlineReleaseAdoption
+  , verifyServiceTransfer
   )
 import Nagare.Cli.Inventory.Execution
   ( inventoryExecutionRegistry
@@ -133,16 +136,17 @@ import Nagare.Inventory.Application
   , acceptedAccessBinding
   , acceptedAppDatabaseBindings
   , acceptedApplicationImageReference
-  , acceptedApplicationReleaseLog
+  , acceptedApplicationReleaseLogWithIdentity
   , acceptedBrokerBindings
   , acceptedBucketBindings
   , acceptedImageBuildSecrets
   , acceptedKeySetBindings
   , acceptedSecretBindings
+  , acceptedStandaloneReleaseLog
   , applicationDatabaseRetirements
   , applicationRetirementScope
   , applicationVolumeRecoveryBindings
-  , compileApplicationRetry
+  , compileApplicationRetryWithServiceIdentity
   , compileServiceActionScope
   , contentRouteRetirements
   , databaseRecoveryBindings
@@ -176,6 +180,8 @@ import Nagare.Static.Release
       , source
       , url
       )
+  , StaticReleaseLog (current)
+  , findRelease
   )
 import Nagare.Target (TargetProfile, storeBackendFor)
 import Nagare.Target.Kinds (hostShapeFor)
@@ -192,6 +198,16 @@ runAppDeployPlan mctx params appOptions output = do
     (Nothing, Nothing) -> pure ()
     (Just _, Just _) -> pure ()
     _ -> dieT "legacy release import requires both --legacy-release-import and --release-adoption-input"
+  let transfer = appOptions ^. #transferStandaloneService
+  when
+    ( transfer
+        && ( (not (appOptions ^. #dryRun) && isNothing (appOptions ^. #savePlan))
+               || appOptions ^. #takeOverFields
+               || isJust (appOptions ^. #legacyReleaseImport)
+               || not (null (appOptions ^. #retireDatabases) && null (appOptions ^. #retireContentRoutes))
+           )
+    )
+    (dieT "standalone Service transfer requires a preview or a saved review without other lifecycle changes")
   when
     (appOptions ^. #dryRun && isJust (appOptions ^. #savePlan))
     (dieT "--save-plan cannot be combined with --dry-run")
@@ -262,10 +278,11 @@ runAppDeployPlan mctx params appOptions output = do
   (_, workspace) <- resolvePlatformWorkspace (active ^. #contextName)
   -- EP-287: a stopped transaction that is this application's own deploy (a failed pre-deploy
   -- hook) is closed here, by the ordinary close, so the recovery is deploying again.
-  unless (appOptions ^. #dryRun) $ do
-    appScope <- either dieT pure (applicationScopeId app)
+  appScope <- either dieT pure (applicationScopeId app)
+  unless (appOptions ^. #dryRun || transfer) $ do
     stoppedOwnDeploy active appScope >>= mapM_ (\(transaction, review) -> runInventoryClose mctx transaction review Nothing False)
   snapshot <- Inventory.loadTargetSnapshot active
+  (transferFrom, identityScope) <- either dieT pure (standaloneServiceTransfer transfer snapshot appScope app)
   cdnBinding <-
     reviewedCdnBinding
       active
@@ -420,13 +437,19 @@ runAppDeployPlan mctx params appOptions output = do
           (serviceNameText (app ^. #name))
           (serviceNameText . (^. #name))
           (app ^. #service)
-  (priorReleases, release, adoption) <- case (appOptions ^. #legacyReleaseImport, appOptions ^. #releaseAdoptionInput) of
-    (Nothing, Nothing) -> do
+  (priorReleases, release, adoption) <- case (transferFrom, appOptions ^. #legacyReleaseImport, appOptions ^. #releaseAdoptionInput) of
+    (Just previous, Nothing, Nothing) -> do
+      service <- maybe (dieT "transfer requires a Service") pure (app ^. #service)
+      prior <- either dieT pure (acceptedStandaloneReleaseLog snapshot acceptedNative (ResourceInventory.scopeId previous) service cluster)
+      unless (prior ^. #current == Just releaseTag) (dieT "transfer requires the current standalone release tag")
+      currentRelease <- maybe (dieT "transfer requires the accepted release record") pure (findRelease releaseTag prior)
+      pure (prior, currentRelease, Nothing)
+    (Nothing, Nothing, Nothing) -> do
       prior <-
         either
           dieT
           pure
-          (acceptedApplicationReleaseLog snapshot acceptedNative app cluster)
+          (acceptedApplicationReleaseLogWithIdentity identityScope snapshot acceptedNative app cluster)
       releasedAt <- getCurrentTime
       pure
         ( prior
@@ -446,7 +469,7 @@ runAppDeployPlan mctx params appOptions output = do
             }
         , Nothing
         )
-    (Just legacyFile, Just proposalFile) -> do
+    (Nothing, Just legacyFile, Just proposalFile) -> do
       legacyBytes <-
         (try (BS.readFile legacyFile) :: IO (Either IOException ByteString))
           >>= either (dieT . T.pack . show) pure
@@ -524,13 +547,15 @@ runAppDeployPlan mctx params appOptions output = do
       pure
       -- A hook scope a closed failed run left accepted and unconverged, or whose retained Job an
       -- earlier recovery left behind, is retried under a new attempt.
-      ( compileApplicationRetry
+      ( compileApplicationRetryWithServiceIdentity
+          identityScope
           (spentHookScope (InventoryPlan.historyAccepted history) (InventoryPlan.historyConverged history) (map ((^. #owner) . snd) (Map.elems (InventoryPlan.historyRetained history))))
           input
       )
   (scope, hookScopes) <- case scopes of
-    appScope : hooks -> pure (appScope, hooks)
+    compiled : hooks -> pure (carryServiceIdentity identityScope compiled, hooks)
     [] -> dieT "reviewed application compiler produced no scope"
+  transferAdoption <- traverse (either dieT pure . verifyServiceTransfer snapshot history scope) transferFrom
   candidate <-
     either
       (dieT . T.pack . show)
@@ -539,9 +564,10 @@ runAppDeployPlan mctx params appOptions output = do
           snapshot
           ( ResourceInventory.ReplaceScope scope
               NE.:| map ResourceInventory.ReplaceScope hookScopes
+                <> [ResourceInventory.RetireScope (ResourceInventory.scopeId previous) RetainResources | previous <- maybe [] pure transferFrom]
                 -- EP-287: this deploy supersedes the application's earlier failed hook scopes; their Jobs stay.
                 <> [ ResourceInventory.RetireScope failed RetainResources
-                   | isNothing adoption && null (appOptions ^. #retireDatabases) && null (appOptions ^. #retireContentRoutes)
+                   | isNothing (adoption <|> transferAdoption) && null (appOptions ^. #retireDatabases) && null (appOptions ^. #retireContentRoutes)
                    , failed <-
                        failedHookScopes
                          (ResourceInventory.scopeId scope)
@@ -596,7 +622,7 @@ runAppDeployPlan mctx params appOptions output = do
                       ( "  operation "
                           <> Resource.resourceIdText (operation ^. #identity)
                       )
-    else case (adoption, appOptions ^. #savePlan) of
+    else case (adoption <|> transferAdoption, appOptions ^. #savePlan) of
       (Nothing, Nothing) ->
         Inventory.convergeInventoryCandidateWith
           (inventoryPlanRegistryWithNative active workspace native)
@@ -648,7 +674,7 @@ runAppDeployPlan mctx params appOptions output = do
           candidate
           proposal
           output
-      (Just _, Nothing) -> dieT "legacy release adoption requires --save-plan"
+      (Just _, Nothing) -> dieT "adoption requires --save-plan"
 
 toAppDeployParams :: TargetProfile -> AppDeployOpts -> AppDeployParams
 toAppDeployParams tp o =

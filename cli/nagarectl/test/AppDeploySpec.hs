@@ -8,6 +8,7 @@
 module AppDeploySpec (appDeployTests) where
 
 import AppDeployPhaseSpec (phaseTests)
+import AppTransferCheck (checkProtectedServiceTransfer)
 import Control.Exception (finally)
 import Control.Monad (forM_)
 import Data.Aeson qualified as Aeson
@@ -3689,11 +3690,7 @@ renderTests =
               { scopeApplication = accessApp
               , scopeAccessBinding = Just accessBinding
               }
-      (accessScope, accessNative) <-
-        either
-          (fail . ("access: " <>) . show)
-          pure
-          (compileApplicationScope accessInput)
+      (accessScope, accessNative) <- checkProtectedServiceTransfer serviceOwner accessInput
       let accessRoutes =
             [ member
             | bundle <- scopeBundles accessScope

@@ -133,6 +133,7 @@ compileApplicationService ::
 compileApplicationService app rollout cluster namespaceId imageId recoveryByVolume tlsSecrets envSecrets source = do
   compileApplicationServiceWithAccess
     Nothing
+    Nothing
     app
     rollout
     cluster
@@ -145,6 +146,7 @@ compileApplicationService app rollout cluster namespaceId imageId recoveryByVolu
 
 compileApplicationServiceWithAccess ::
   Maybe AccessBinding ->
+  Maybe ScopeId ->
   Application ->
   RolloutEnv ->
   ResourceId ->
@@ -157,7 +159,7 @@ compileApplicationServiceWithAccess ::
   Either
     (NonEmpty InventoryError)
     (ResourceBundle, Map ResourceId (ManagedResource, ByteString))
-compileApplicationServiceWithAccess accessBinding app rollout cluster namespaceId imageId recoveryByVolume tlsSecrets envSecrets source = do
+compileApplicationServiceWithAccess accessBinding identityScope app rollout cluster namespaceId imageId recoveryByVolume tlsSecrets envSecrets source = do
   _ <- first invalid (mkApplication app)
   owner <- first invalid (applicationScopeId app)
   original <- maybe (Left (invalid "application has no web service")) Right (app ^. #service)
@@ -174,6 +176,7 @@ compileApplicationServiceWithAccess accessBinding app rollout cluster namespaceI
   databasePrerequisites <- databaseDependencies app owner (service ^. #databases) invalid
   compileServiceMembers
     owner
+    (fromMaybe owner identityScope)
     service
     rollout
     cluster
@@ -338,6 +341,7 @@ compileStandaloneServiceWithDependencies owner service rollout cluster namespace
   (bundle, native) <-
     compileServiceMembers
       owner
+      owner
       service'
       (maybe rollout (\(_, mount) -> rollout & #platformMounts %~ Map.insertWith (<>) (serviceNameText (service ^. #name)) [mount]) identity)
       cluster
@@ -434,6 +438,7 @@ compileStandaloneServiceWithRelease owner service rollout cluster namespaceId im
     compileApplicationRelease
       (standaloneReleaseApplication service)
       rollout
+      owner
       owner
       cluster
       namespaceId
@@ -536,6 +541,7 @@ compileStandaloneServiceWithReleaseAndBuild buildSecrets owner service rollout c
 
 compileServiceMembers ::
   ScopeId ->
+  ScopeId ->
   Deployment ->
   RolloutEnv ->
   ResourceId ->
@@ -550,7 +556,7 @@ compileServiceMembers ::
   Either
     (NonEmpty InventoryError)
     (ResourceBundle, Map ResourceId (ManagedResource, ByteString))
-compileServiceMembers owner service rollout cluster namespaceId imageId databasePrerequisites recoveryByVolume tlsSecrets envSecrets accessBinding source = do
+compileServiceMembers owner identityScope service rollout cluster namespaceId imageId databasePrerequisites recoveryByVolume tlsSecrets envSecrets accessBinding source = do
   unless
     (null (service ^. #brokers))
     (Left (invalid "service broker bindings require typed broker dependencies"))
@@ -622,7 +628,7 @@ compileServiceMembers owner service rollout cluster namespaceId imageId database
             envSecrets
       )
       secretNames
-  resource <- first invalid (deploymentResourceId owner (known "service") service)
+  resource <- first invalid (deploymentResourceId identityScope (known "service") service)
   rendered <- first invalid (renderServiceObjects rollout renderedService)
   let volumes = service ^. #volumes
       (volumeRendered, serviceRendered) = splitAt (length volumes) rendered
@@ -697,7 +703,7 @@ compileServiceMembers owner service rollout cluster namespaceId imageId database
               Right
               (Map.lookup (volume ^. #name) recoveryByVolume)
         Dsl.Delete -> Right Nothing
-      volumeId <- first invalid (volumeResourceId owner (known "service-pvc") volume)
+      volumeId <- first invalid (volumeResourceId identityScope (known "service-pvc") volume)
       let volumeSource =
             source
               { path = path source <> "/volume/" <> volumeNameText (volume ^. #name)
@@ -727,7 +733,7 @@ compileServiceMembers owner service rollout cluster namespaceId imageId database
         (Left (invalid "service volume render has an unexpected PVC address"))
       pure member
     compileDomain accessIds serviceId (domain, bytes) = do
-      domainId <- first invalid (domainMappingResourceId owner domain)
+      domainId <- first invalid (domainMappingResourceId identityScope domain)
       host <- first invalid (mkName (domainText (domain ^. #domain)))
       let domainSource =
             source

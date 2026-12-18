@@ -73,6 +73,14 @@ the reviewed release revision; a changed revision refuses verification.
 The review runs an incarnation-bound verification before the transfer can converge.
 An unreviewed move between files or scopes is refused as `owner-transfer-required`.
 
+A one-Service Application can take ownership of its same-named standalone Service with
+`nagarectl app deploy --transfer-standalone-service --tag TAG --image-resource ID --save-plan DIR`.
+Use the current standalone release and an Application with the same Service and routes.
+The review binds the existing Service, DomainMappings and release-history ConfigMap to
+their accepted Kubernetes UIDs. It preserves their resource IDs and the protected
+backend entries. Apply the review with `inventory apply DIR --yes`. Future Application
+deploys read the carried identities from the accepted scope.
+
 ## Retirement and migration
 
 Run `nagarectl inventory retire --scope KIND:NAME --out REVIEW_DIRECTORY` to review

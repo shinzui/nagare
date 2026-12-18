@@ -2,11 +2,14 @@
 module Nagare.Cli.Application.Inputs
   ( acceptedTaskAppDatabaseBindings
   , boundAppDatabases
+  , carryServiceIdentity
   , parseHookEffects
   , reviewedStandaloneDatabases
+  , standaloneServiceTransfer
   , stoppedOwnDeploy
   , validateInlinePreviewAdoption
   , validateInlineReleaseAdoption
+  , verifyServiceTransfer
   )
 where
 
@@ -257,3 +260,107 @@ stoppedOwnDeploy active app = do
             , ownStoppedDeploy app (hookScopeMembers (InventoryPlan.historyAccepted accepted) (map snd (Map.elems (InventoryPlan.historyRetained accepted)))) (InventoryPlan.reviewBaseRevisions document) (InventoryPlan.reviewDesiredRevisions document) ->
                 Just (transaction, Resource.digestText review)
           _ -> Nothing
+
+-- Select either the existing standalone owner for the one-time review or
+-- the identity origin persisted in an already transferred Application scope.
+standaloneServiceTransfer ::
+  Bool ->
+  ResourceInventory.ScopeSnapshot ->
+  Resource.ScopeId ->
+  Application ->
+  Either Text (Maybe ResourceInventory.ScopeDeclaration, Maybe Resource.ScopeId)
+standaloneServiceTransfer transferring snapshot owner app
+  | transferring = do
+      when (Map.member owner accepted) (Left "transfer requires an unused Application scope")
+      service <- maybe (Left "transfer requires a standalone Service declaration") Right (app ^. #service)
+      unless
+        ( app ^. #name == service ^. #name
+            && isNothing (app ^. #logicalKey)
+            && isNothing (service ^. #logicalKey)
+            && null (app ^. #workers)
+            && null (app ^. #tasks)
+            && null (app ^. #databases)
+            && null (service ^. #volumes)
+            && isNothing (service ^. #cdn)
+        )
+        (Left "transfer supports one same-named Service and its routes, without attached data, workers or hooks")
+      standalone <- Resource.mkScopeId Resource.Standalone ("service-" <> serviceNameText (service ^. #name))
+      previous <- maybe (Left "transfer source is not an accepted standalone Service scope") (Right . snd) (Map.lookup standalone accepted)
+      pure (Just previous, Just standalone)
+  | otherwise = do
+      let previousIdentity = do
+            (_, currentScope) <- Map.lookup owner accepted
+            Map.lookup standaloneIdentityKey (ResourceInventory.scopeOverrides currentScope)
+      identityScope <- traverse (Resource.mkScopeId Resource.Standalone) previousIdentity
+      pure (Nothing, identityScope)
+  where
+    accepted = ResourceInventory.snapshotScopes snapshot
+
+carryServiceIdentity :: Maybe Resource.ScopeId -> ResourceInventory.ScopeDeclaration -> ResourceInventory.ScopeDeclaration
+carryServiceIdentity Nothing scope = scope
+carryServiceIdentity (Just origin) scope =
+  ResourceInventory.withScopeOverrides
+    (Map.insert standaloneIdentityKey (Resource.nameText (Resource.scopeName origin)) (ResourceInventory.scopeOverrides scope))
+    scope
+
+standaloneIdentityKey :: Text
+standaloneIdentityKey = "standaloneServiceIdentity"
+
+verifyServiceTransfer ::
+  ResourceInventory.ScopeSnapshot ->
+  InventoryPlan.InventoryHistory ->
+  ResourceInventory.ScopeDeclaration ->
+  ResourceInventory.ScopeDeclaration ->
+  Either Text InventoryLifecycle.AdoptionInput
+verifyServiceTransfer snapshot history desired previous = do
+  let bundles = ResourceInventory.scopeBundles
+      owned scope =
+        Map.fromList
+          [ (member ^. #identity, member)
+          | bundle <- bundles scope
+          , ResourceInventory.Managed member <- ResourceInventory.declarations bundle
+          ]
+      old = owned previous
+      new = owned desired
+      routes = concatMap ResourceInventory.contributions . bundles
+      shape member =
+        member
+          & #owner
+          .~ ResourceInventory.scopeId previous
+          & #source
+          .~ Resource.SourceLocation "" ""
+          & #dependencies
+          %~ (Set.toAscList . Set.fromList)
+      incarnation resource =
+        maybe
+          (Left ("transfer has no recorded incarnation for " <> Resource.resourceIdText resource))
+          Right
+          (Map.lookup resource (InventoryStore.headIncarnations (InventoryPlan.historyHead history)))
+      allowed member = case member ^. #address of
+        Resource.Kubernetes _ "serving.knative.dev" kind (Just _) _ ->
+          Resource.nameText kind `elem` ["service", "domainmapping"]
+        Resource.Kubernetes _ "" kind (Just _) name ->
+          Resource.nameText kind == "configmap" && "nagare-app-deployments-" `T.isPrefixOf` Resource.nameText name
+        _ -> False
+  unless
+    ( Map.map shape old == Map.map shape new
+        && not (Map.null old)
+        && all allowed (Map.elems old)
+        && routes previous == routes desired
+    )
+    (Left "transfer must keep the existing Service, DomainMappings, release history and protected routes")
+  targets <-
+    traverse
+      ( \member -> do
+          uid <- incarnation (member ^. #identity)
+          pure
+            ( InventoryLifecycle.AdoptionTarget
+                (member ^. #identity)
+                (member ^. #address)
+                uid
+                (Just (ResourceInventory.scopeId previous))
+                False
+            )
+      )
+      (Map.elems old)
+  pure (InventoryLifecycle.AdoptionInput "." (ResourceInventory.snapshotBinding snapshot) targets)

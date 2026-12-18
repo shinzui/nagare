@@ -190,6 +190,8 @@ appDeployOptsParser defaultFile =
       (strOption (long "retire-database" <> metavar "NAME" <> help "With --save-plan: retire a database the config no longer declares, retaining every member (F87)"))
     <*> many
       (strOption (long "retire-content-route" <> metavar "WORKER" <> help "With --save-plan: retire the content route a worker no longer declares; inventory collect then deletes it"))
+    <*> switch
+      (long "transfer-standalone-service" <> help "Review transfer of an unchanged standalone Service and its protected routes into this Application")
     <*> contractOpt
 
 workerDeployOptsParser :: FilePath -> Parser WorkerDeployOpts

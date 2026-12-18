@@ -2,6 +2,7 @@
 module Nagare.Inventory.Application.Compile
   ( compileApplicationDeployment
   , compileApplicationRetry
+  , compileApplicationRetryWithServiceIdentity
   , compileApplicationScope
   , hookTriggerOverrides
   )
@@ -148,7 +149,16 @@ compileApplicationScope ::
   Either
     (NonEmpty InventoryError)
     (ScopeDeclaration, Map ResourceId (ManagedResource, ByteString))
-compileApplicationScope input = do
+compileApplicationScope = compileApplicationScopeWithServiceIdentity Nothing
+
+-- | Service identities may predate the Application ownership scope.
+compileApplicationScopeWithServiceIdentity ::
+  Maybe ScopeId ->
+  ApplicationScopeInput ->
+  Either
+    (NonEmpty InventoryError)
+    (ScopeDeclaration, Map ResourceId (ManagedResource, ByteString))
+compileApplicationScopeWithServiceIdentity identityScope input = do
   let app = scopeApplication input
       source = scopeSource input
       invalid message =
@@ -504,6 +514,7 @@ compileApplicationScope input = do
       Just
         <$> compileApplicationServiceWithAccess
           (scopeAccessBinding input)
+          identityScope
           scopedApp
           runtimeRollout
           (scopeCluster input)
@@ -513,6 +524,7 @@ compileApplicationScope input = do
           (scopeTlsSecrets input)
           envSecrets
           source
+  let serviceIdentity = fromMaybe owner identityScope
   cdnBundles <- case (app ^. #service >>= (^. #cdn), scopeCdnBinding input) of
     (Nothing, Nothing) -> Right []
     (Just _, Just (GoogleCdnBindingFor binding)) -> do
@@ -521,7 +533,7 @@ compileApplicationScope input = do
           domains = maybe [] (^. #domains) (app ^. #service)
       traverse
         ( \domain -> do
-            domainId <- first invalid (domainMappingResourceId owner domain)
+            domainId <- first invalid (domainMappingResourceId serviceIdentity domain)
             key <-
               first
                 invalid
@@ -552,7 +564,7 @@ compileApplicationScope input = do
       fmap concat $
         traverse
           ( \domain -> do
-              domainId <- first invalid (domainMappingResourceId owner domain)
+              domainId <- first invalid (domainMappingResourceId serviceIdentity domain)
               key <-
                 first
                   invalid
@@ -690,6 +702,7 @@ compileApplicationScope input = do
       app
       (scopeRollout input)
       owner
+      serviceIdentity
       (scopeCluster input)
       (scopeNamespace input)
       (scopeImage input)
@@ -759,10 +772,19 @@ compileApplicationRetry ::
   Either
     (NonEmpty InventoryError)
     ([ScopeDeclaration], Map ResourceId (ManagedResource, ByteString))
-compileApplicationRetry failed input = go 1
+compileApplicationRetry = compileApplicationRetryWithServiceIdentity Nothing
+
+compileApplicationRetryWithServiceIdentity ::
+  Maybe ScopeId ->
+  (ScopeId -> Bool) ->
+  ApplicationScopeInput ->
+  Either
+    (NonEmpty InventoryError)
+    ([ScopeDeclaration], Map ResourceId (ManagedResource, ByteString))
+compileApplicationRetryWithServiceIdentity identityScope failed input = go 1
   where
     go attempt = do
-      compiled <- compileApplicationAttempt attempt input
+      compiled <- compileApplicationAttempt identityScope attempt input
       if any (failed . scopeId) (drop 1 (fst compiled)) && attempt < 64 then go (attempt + 1) else pure compiled
 
 -- | Compose the application and its per-release hook scopes together. Keeping
@@ -773,17 +795,18 @@ compileApplicationDeployment ::
   Either
     (NonEmpty InventoryError)
     ([ScopeDeclaration], Map ResourceId (ManagedResource, ByteString))
-compileApplicationDeployment = compileApplicationAttempt 1
+compileApplicationDeployment = compileApplicationAttempt Nothing 1
 
 -- | The deployment with its pre-deploy hooks compiled as their @attempt@-th
 -- run of this tag, from 1.
 compileApplicationAttempt ::
+  Maybe ScopeId ->
   Int ->
   ApplicationScopeInput ->
   Either
     (NonEmpty InventoryError)
     ([ScopeDeclaration], Map ResourceId (ManagedResource, ByteString))
-compileApplicationAttempt attempt input = do
+compileApplicationAttempt identityScope attempt input = do
   let app = scopeApplication input
       hooks = app ^. #tasks
       effects = scopeHookEffects input
@@ -847,7 +870,7 @@ compileApplicationAttempt attempt input = do
                 (\key _ -> not ("hook/" `T.isPrefixOf` key || hookTriggerPrefix `T.isPrefixOf` key))
                 overrides
           }
-  (baseScope, baseNative) <- compileApplicationScope baseInput
+  (baseScope, baseNative) <- compileApplicationScopeWithServiceIdentity identityScope baseInput
   if null hooks
     then pure ([baseScope], baseNative)
     else do
@@ -935,7 +958,7 @@ compileApplicationAttempt attempt input = do
           boundTaskNative
           effects
           source
-      releaseId <- first invalid (releaseResourceId owner app)
+      releaseId <- first invalid (releaseResourceId (fromMaybe owner identityScope) app)
       let addHookEdges resource
             | hookConsumer resource || resource ^. #identity == releaseId =
                 resource & #dependencies %~ (<> map OrderedAfter hookProofs)
