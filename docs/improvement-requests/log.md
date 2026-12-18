@@ -1,5 +1,8 @@
 # Bundle Update Log
 
+## 2026-12-18
+* **Addition**: Filed [IR-65](change-a-store-key-the-config-references-from-the-store.md) from mori://tan/tan-platform/plans/53-automatically-deploy-platform-hub-to-labs-with-kotei-ci. `secret set` and `secret sync` refuse a key the Config reads from the same managed store through `secretKeyRef`, which blocks the Labs Kotei GitHub App allowlist change.
+
 ## 2026-12-04
 * **Update**: [IR-63](bound-clickhouse-system-logs-on-small-servers.md) moved from proposed to accepted and its targetPlan set to mori://shinzui/nagare/plans/294-bound-clickhouse-system-logs-and-profilers-on-managed-servers.
 * **Addition**: Filed [IR-64](retire-a-cloud-catalog-entry-a-context-accepted.md): a release cannot drop a cloud catalog entry an existing context accepted; the intranet refused the v0.33.0 candidate on the admin API reader's custom roles, and 55a9b4ac was reverted.
