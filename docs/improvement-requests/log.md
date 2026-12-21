@@ -1,5 +1,8 @@
 # Bundle Update Log
 
+## 2026-12-21
+* **Addition**: Filed [IR-66](retire-the-pods-of-superseded-pre-deploy-hooks.md) from mori://tan/tan-ng-labs. Succeeded Pods of completed pre-deploy hook Jobs pin every past release image against both image prunes; on the intranet 53 of them held 51 images (32.8G), which the operator recovered by deleting the Pods by hand.
+
 ## 2026-12-18
 * **Addition**: Filed [IR-65](change-a-store-key-the-config-references-from-the-store.md) from mori://tan/tan-platform/plans/53-automatically-deploy-platform-hub-to-labs-with-kotei-ci. `secret set` and `secret sync` refuse a key the Config reads from the same managed store through `secretKeyRef`, which blocks the Labs Kotei GitHub App allowlist change.
 
