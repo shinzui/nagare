@@ -61,6 +61,7 @@ import InventoryEnTenantsSpec (inventoryEnTenantsTests)
 import InventoryFoundationSpec (inventoryFoundationTests)
 import InventoryGcloudAuthSpec (inventoryGcloudAuthTests)
 import InventoryGogolSpec (inventoryGogolTests)
+import InventoryHookPodsSpec (inventoryHookPodsTests)
 import InventoryHostSpec (inventoryHostTests)
 import InventoryImmutableReadSpec (inventoryImmutableReadTests)
 import InventoryIncarnationSpec (inventoryIncarnationTests)
@@ -286,6 +287,7 @@ main = do
             , inventoryRecoveryModelTests
             , inventoryRenameRecoveryModelTests
             , inventorySettleTests
+            , inventoryHookPodsTests
             , inventoryStuckPodTests
             , inventoryActionPublicationTests
             , inventoryKubernetesReadinessTests

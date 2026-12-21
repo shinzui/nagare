@@ -9,6 +9,7 @@ module Nagare.Inventory.Application
   , compileApplicationRetryWithServiceIdentity
   , ownStoppedDeploy
   , failedHookScopes
+  , isHookScope
   , spentHookScope
   , hookScopeMembers
   , hookTriggerOverrides
@@ -137,6 +138,7 @@ import Nagare.Inventory.Application.Tasks
   ( compileApplicationTasks
   , failedHookScopes
   , hookScopeMembers
+  , isHookScope
   , ownStoppedDeploy
   , spentHookScope
   )

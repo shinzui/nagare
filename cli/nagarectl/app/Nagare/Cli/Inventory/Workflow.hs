@@ -35,6 +35,7 @@ import Nagare.Cli.Inventory.Execution
   , inventoryExecutionRegistry
   , inventoryExecutionRegistryIn
   )
+import Nagare.Cli.Inventory.HookPods (retireHookPodsAfterReview)
 import Nagare.Cli.Inventory.Planning (inventoryControllerCollectionRegistry, inventoryPlanRegistry, inventoryPlanRegistryWithTakeover)
 import Nagare.Cli.Platform.InfrastructureReview
   ( prepareInfraMutation
@@ -286,6 +287,7 @@ runInventoryApply mctx reviewDirectory yes = do
   withContextEnSession target $ \en ->
     Inventory.applyInventoryWithFactory (requireAccessKey (inventoryExecutionRegistryIn (Just en) mctx)) target reviewDirectory yes
   -- Reached only when the apply converged (EP-236).
+  InventoryPlan.loadReviewBundle reviewDirectory >>= mapM_ (retireHookPodsAfterReview target . InventoryPlan.reviewBundleDocument)
   refreshVersionsAfterReview mctx reviewDirectory
 
 runInventoryResume :: Maybe String -> Text -> Bool -> Bool -> IO ()
@@ -294,6 +296,8 @@ runInventoryResume mctx transaction yes takeOver = do
   selected <- Inventory.selectResumeStore target transaction
   withContextEnSession target $ \en ->
     Inventory.resumeInventoryWithFactoryTakeover (requireAccessKey (inventoryExecutionRegistryIn (Just en) mctx)) selected transaction yes takeOver
+  resumed <- either (const (pure Nothing)) (\digest -> either (const Nothing) Just <$> loadReviewIn selected digest) (Resource.mkContentDigest (T.drop 3 transaction))
+  mapM_ (retireHookPodsAfterReview selected . InventoryPlan.reviewBundleDocument) resumed
   when
     ( effectiveInventoryStore (target ^. #profile) == InventoryStoreGcs
         && effectiveInventoryStore (selected ^. #profile) == InventoryStoreLocal
@@ -308,6 +312,9 @@ runInventoryResume mctx transaction yes takeOver = do
         Left failure
           | contract -> TIO.hPutStrLn stderr ("nagarectl: " <> T.pack (show failure)) >> exitFailure
           | otherwise -> dieT (T.pack (show failure))
+  where
+    loadReviewIn active digest =
+      Inventory.openTargetStoreReadOnly active >>= either (pure . Left . T.pack . show) (\store -> first (T.pack . show) <$> InventoryPlan.loadPublishedReview store digest)
 
 -- Apply and resume refuse an access review before admission when the private
 -- key is missing. Recover and close keep the bare factory: nothing gates

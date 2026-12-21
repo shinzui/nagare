@@ -23,6 +23,7 @@ import Data.Generics.Labels ()
 import Data.List.NonEmpty qualified as NE
 import Data.Map qualified as Map
 import Data.Maybe (catMaybes)
+import Data.Set qualified as Set
 import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
 import Data.Time (getCurrentTime)
@@ -62,6 +63,7 @@ import Nagare.Cli.Application.Inputs
 import Nagare.Cli.Inventory.Execution
   ( inventoryExecutionRegistry
   )
+import Nagare.Cli.Inventory.HookPods (retireHookPods)
 import Nagare.Cli.Inventory.Planning
   ( inventoryPlanRegistry
   , inventoryPlanRegistryWithNative
@@ -623,12 +625,14 @@ runAppDeployPlan mctx params appOptions output = do
                           <> Resource.resourceIdText (operation ^. #identity)
                       )
     else case (adoption <|> transferAdoption, appOptions ^. #savePlan) of
-      (Nothing, Nothing) ->
+      (Nothing, Nothing) -> do
         Inventory.convergeInventoryCandidateWith
           (inventoryPlanRegistryWithNative active workspace native)
           (inventoryExecutionRegistry mctx)
           active
           candidate
+        -- Reached only when the deploy converged.
+        retireHookPods active (Set.fromList (map ResourceInventory.scopeId hookScopes))
       (Nothing, Just _)
         | null (appOptions ^. #retireDatabases) && null (appOptions ^. #retireContentRoutes) ->
             Inventory.planInventoryCandidateWith

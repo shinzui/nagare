@@ -6,7 +6,8 @@ generated:
   by: process:claude-code/claude-opus-5-5
   at: "2026-12-21T18:30:00Z"
 requestId: IR-66
-status: proposed
+status: in-progress
+targetPlan: mori://shinzui/nagare/plans/295-retire-the-pods-of-superseded-pre-deploy-hooks-after-a-converged-deploy
 origin: mori://tan/tan-ng-labs
 acceptanceCriteria:
   - id: AC-1

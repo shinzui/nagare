@@ -267,6 +267,7 @@ library
     Nagare.Inventory.ForeignOwnerPreflight
     Nagare.Inventory.Foundation
     Nagare.Inventory.HelmReview
+    Nagare.Inventory.HookPods
     Nagare.Inventory.Host
     Nagare.Inventory.HostLock
     Nagare.Inventory.ImageBuild
@@ -604,6 +605,7 @@ executable nagarectl
     Nagare.Cli.Inventory.CloudHistory
     Nagare.Cli.Inventory.Execution
     Nagare.Cli.Inventory.Foundation
+    Nagare.Cli.Inventory.HookPods
     Nagare.Cli.Inventory.ImagePrune
     Nagare.Cli.Inventory.Planning
     Nagare.Cli.Inventory.PruneEvidence
@@ -787,6 +789,7 @@ test-suite nagarectl-test
     InventoryFoundationSpec
     InventoryGcloudAuthSpec
     InventoryGogolSpec
+    InventoryHookPodsSpec
     InventoryHostSpec
     InventoryImagePruneSpec
     InventoryImmutableReadSpec

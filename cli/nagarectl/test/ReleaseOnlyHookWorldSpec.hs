@@ -27,6 +27,7 @@ import Nagare.Inventory.Adapter (AdapterRegistry, OperationAction (..), PlannedO
 import Nagare.Inventory.Application (ApplicationScopeInput (..), compileApplicationDeployment, compileApplicationRetry, failedHookScopes, hookScopeMembers, hookTriggerOverrides, ownStoppedDeploy, spentHookScope)
 import Nagare.Inventory.Digest (contentDigest)
 import Nagare.Inventory.Execute (CloseInput (..), TransactionResult (..), applyReviewed, closeTransaction)
+import Nagare.Inventory.HookPods (acceptedHookJobs)
 import Nagare.Inventory.Journal (OperationId)
 import Nagare.Inventory.Kubernetes (bindKubernetesObject)
 import Nagare.Inventory.Lifecycle (decideScopeRetirements)
@@ -56,6 +57,7 @@ releaseOnlyHookWorldTests =
     , testCase "a closed failed hook does not block later reviews (BUG-10)" closedHookUnblocksReviews
     , testCase "the same tag deployed again after a failed hook runs the hook afresh, beside the failed Job" sameTagRetries
     , testCase "a retry whose hook fails again is closed and retried the same way, and the recovery leaves no unconverged scope" retryFailsAgain
+    , testCase "a task's proved hook Jobs are read from history by recorded UID, without a failed attempt (IR-66)" provedHookJobs
     ]
 
 -- | The EP-261 fixture with an ordinary scheduled service task beside the
@@ -87,7 +89,7 @@ forWorld (scopes, native) = (map rebuild scopes, Map.map (first keepEdges) nativ
       Consumes (SomeRef ref) -> refProducer ref
       ReadyAfter (SomeRef ref) -> refProducer ref
     rebuild scope =
-      either (error . show) id $
+      withScopeOverrides (scopeOverrides scope) . either (error . show) id $
         mkScopeDeclaration
           (scopeId scope)
           [ ResourceBundle
@@ -457,6 +459,39 @@ retryFailsAgain = do
   Map.size jobs @?= Map.size jobsV1 + 3
   after <- loadInventoryHistory (store run) >>= expectRight
   Map.map fst (historyAccepted after) @?= historyConverged after
+
+-- | IR-66: releases v1 to v3 complete their hooks around a failed, closed
+-- attempt, and another application deploys its own. A deploy of v3 names the
+-- first application's three Jobs with the UIDs of the live ones, and no other.
+provedHookJobs :: Assertion
+provedHookJobs = do
+  run <- newRun
+  converged . snd =<< deploy run sharedData
+  converged . snd =<< deploy run =<< releaseOf "scoped" "v1"
+  failing <- releaseOf "scoped" "failing"
+  let failingHooks = Set.fromList [declarationId declaration | scope <- drop 1 (fst failing), bundle <- scopeBundles scope, declaration <- declarations bundle]
+  modifyIORef' (world run) (#server . #outcomes %~ Map.union (Map.fromList [(digestText (contentDigest bytes), Failed) | (identity, (_, bytes)) <- Map.toList (snd failing), Set.member identity failingHooks]))
+  (_, reviewed, registry', result) <- deployReviewed run failing
+  transaction <- case result of
+    StoppedFailed tx _ _ -> pure tx
+    StoppedAmbiguous tx _ _ -> pure tx
+    other -> assertFailure ("the failed hook did not stop its transaction: " <> show other) >> error "unreachable"
+  _ <- closeTransaction (store run) registry' (CloseInput transaction (reviewDigestFor reviewed) False Nothing) >>= expectRight
+  Map.size <$> live run "job" >>= (@?= 2)
+  converged . snd =<< deploy run =<< releaseOf "scoped" "v2"
+  v3 <- releaseOf "scoped" "v3"
+  converged . snd =<< deploy run v3
+  converged . snd =<< deploy run =<< releaseOf "other" "v1"
+  jobs <- live run "job"
+  history <- loadInventoryHistory (store run) >>= expectRight
+  let changed = Set.fromList (map scopeId (drop 1 (fst v3)))
+      found = concat (acceptedHookJobs history changed)
+  length (acceptedHookJobs history changed) @?= 1
+  length found @?= 3
+  Set.fromList [(job ^. #name, physicalIdentityText (job ^. #uid)) | job <- found]
+    `Set.isSubsetOf` Set.fromList [(key ^. #name, stored ^. #uid) | (key, stored) <- Map.toList jobs]
+    @? "a recorded UID is not the live Job's"
+  acceptedHookJobs history (Set.singleton sharedScopeId) @?= []
 
 ok :: (Show e) => Either e a -> a
 ok = either (error . show) id

@@ -151,7 +151,10 @@ attempt, in a new Job beside the failed one, which is kept for inspection. The
 deploy also retires the failed attempt's hook scope, keeping its Job, so `inventory status` shows no
 unconverged scope once the application has recovered. A
 stopped transaction that is not this application's deploy still refuses. A later tag leaves the old hook scope in accepted
-history. Changing the hook or its effects under the same tag refuses; choose a
+history. Once a deploy converges, the finished Pods of the same task's earlier completed
+hook Jobs are deleted, so their images can be pruned; the Jobs stay, and so do the newest completed
+hook's Pod with its log and every Pod of a failed or unfinished Job. A deploy that may not delete Pods, such as a
+[delegated deployer](delegating-deployments.md)'s, says so on stderr and leaves them for the operator's next deploy. Changing the hook or its effects under the same tag refuses; choose a
 new tag. A hook may bind an app database through its `appDatabases`; when the app database names
 the hook in `owners` it receives the migration credential, or an app-owned database's owner
 credential, and the Application's service and workers never reference it (see

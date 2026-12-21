@@ -1,6 +1,7 @@
 # Bundle Update Log
 
 ## 2026-12-21
+* **Update**: [IR-66](retire-the-pods-of-superseded-pre-deploy-hooks.md) moved from proposed to in-progress and its targetPlan set to mori://shinzui/nagare/plans/295-retire-the-pods-of-superseded-pre-deploy-hooks-after-a-converged-deploy. The deletion is implemented and tested; AC-1 and AC-3 still need a run through the CLI on a disposable context.
 * **Addition**: Filed [IR-66](retire-the-pods-of-superseded-pre-deploy-hooks.md) from mori://tan/tan-ng-labs. Succeeded Pods of completed pre-deploy hook Jobs pin every past release image against both image prunes; on the intranet 53 of them held 51 images (32.8G), which the operator recovered by deleting the Pods by hand.
 
 ## 2026-12-18

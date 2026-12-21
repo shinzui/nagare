@@ -3,6 +3,7 @@ module Nagare.Inventory.Application.Tasks
   ( compileApplicationHooks
   , ownStoppedDeploy
   , failedHookScopes
+  , isHookScope
   , spentHookScope
   , hookScopeMembers
   , compileApplicationTasks
@@ -295,9 +296,12 @@ ownStoppedDeploy app members base desired = not (null changed) && all own change
 -- ordered after a member of the application.
 hookScopeOf :: ScopeId -> ScopeId -> [ManagedResource] -> Bool
 hookScopeOf app scope members =
-  scopeKind scope == Standalone
-    && "app-hook-" `T.isPrefixOf` nameText (scopeName scope)
+  isHookScope scope
     && or [(scopeIdText app <> "/") `T.isPrefixOf` resourceIdText after | member <- members, OrderedAfter after <- member ^. #dependencies]
+
+-- | Whether a scope is a pre-deploy hook scope, of any application.
+isHookScope :: ScopeId -> Bool
+isHookScope scope = scopeKind scope == Standalone && "app-hook-" `T.isPrefixOf` nameText (scopeName scope)
 
 -- | A scope's managed members as the store holds them: accepted, or retained
 -- once a later deploy retired the scope.
