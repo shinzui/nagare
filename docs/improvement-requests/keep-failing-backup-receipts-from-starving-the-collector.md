@@ -6,7 +6,8 @@ generated:
   by: process:claude-code/claude-opus-5-6
   at: "2026-12-22T03:23:54Z"
 requestId: IR-68
-status: proposed
+status: in-progress
+targetPlan: mori://shinzui/nagare/plans/297-keep-failing-backup-receipts-from-starving-the-collector
 origin: mori://tan/tan-ng-labs
 acceptanceCriteria:
   - id: AC-1

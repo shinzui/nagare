@@ -9,7 +9,7 @@ requestId: IR-67
 status: completed
 acceptedAt: "2026-12-22T05:31:34Z"
 completedAt: "2026-12-22T05:31:34Z"
-resolution: "ExecPlan 296 adds last and before to GET /v1/events and nagarectl events list. A backward walk keeps its original bound while events are published, honours the filters, and continues from startCursor when a page matched nothing; forward cursors issued by v0.33.0 still resume. Handler, reader, Hurl and isolated CLI checks prove the four criteria. Not yet in a release."
+resolution: "ExecPlan 296 adds last and before to GET /v1/events and nagarectl events list. A backward walk keeps its original bound while events are published, honours the filters, and continues from startCursor when a page matched nothing; forward cursors issued by v0.33.0 still resume. Handler, reader, Hurl and isolated CLI checks prove the four criteria. Released in v0.34.0."
 targetPlan: mori://shinzui/nagare/plans/296-read-lifecycle-events-newest-first
 origin: mori://tan/tan-ng-labs
 acceptanceCriteria:

@@ -6,7 +6,9 @@ generated:
   by: process:claude-code/claude-opus-5-5
   at: "2026-12-04T06:05:00Z"
 requestId: IR-63
-status: in-progress
+status: completed
+completedAt: "2026-12-22T17:14:05Z"
+resolution: "ExecPlan 294 bounds the system logs in the rendered config and adds the clickhouse field; released in v0.34.0. The app-database smoke proved the config on a local server. On the intranet, labs-clickhouse took it through a reviewed update, its old log tables were dropped, and an hour later it had no new MEMORY_LIMIT_EXCEEDED and 2.85 MiB of system logs. The guide drops the old tables rather than truncating them."
 targetPlan: mori://shinzui/nagare/plans/294-bound-clickhouse-system-logs-and-profilers-on-managed-servers
 origin: mori://tan/tan-ng-labs/plans/30-enable-kansoku-view-analytics-for-hanmoto-and-its-console-on-labs
 reviews:

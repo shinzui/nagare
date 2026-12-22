@@ -1,5 +1,10 @@
 # Bundle Update Log
 
+## 2026-12-22
+* **Update**: [IR-63](bound-clickhouse-system-logs-on-small-servers.md) moved from in-progress to completed. v0.34.0 carries it, and `labs-clickhouse` ran an hour on the bounded logs with no new memory refusal.
+* **Update**: [IR-67](read-lifecycle-events-newest-first.md) is released in v0.34.0, and the Labs portal opens on the newest events.
+* **Update**: [IR-68](keep-failing-backup-receipts-from-starving-the-collector.md) moved from proposed to in-progress and its targetPlan set to mori://shinzui/nagare/plans/297-keep-failing-backup-receipts-from-starving-the-collector. v0.34.0 carries the fix and the intranet publishes backup events again; AC-5 waits for 63 of the 64 `kotei-pg` runs.
+
 ## 2026-12-21
 * **Update**: [IR-63](bound-clickhouse-system-logs-on-small-servers.md) moved from accepted to in-progress. mori://shinzui/nagare/plans/294-bound-clickhouse-system-logs-and-profilers-on-managed-servers implements the bounded defaults and the per-server `clickhouse` field; the request completes with the intranet rollout.
 * **Update**: [IR-67](read-lifecycle-events-newest-first.md) moved from proposed to completed and its targetPlan set to mori://shinzui/nagare/plans/296-read-lifecycle-events-newest-first. All four criteria are proved by local tests; no release carries it yet.

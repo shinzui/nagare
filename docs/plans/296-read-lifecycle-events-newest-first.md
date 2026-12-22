@@ -63,9 +63,8 @@ with its saved cursor.
 
 Operators and API clients can open the feed at its newest event in one request and walk back over a
 fixed range while events arrive, with exact filters and bounded reads; forward reads, refresh and
-cursors issued by v0.33.0 are unchanged. All four of IR-67's criteria are proved locally. What
-remains is a release that carries it, and the Labs portal opening on `last`, which is that project's
-change. No ADR changed: ADR 33 and ADR 39 still describe the feed, and the cursor rules are in
+cursors issued by v0.33.0 are unchanged. All four of IR-67's criteria are proved locally. Release
+v0.34.0 carries it, and the Labs portal has opened on `last` since 2026-12-22. No ADR changed: ADR 33 and ADR 39 still describe the feed, and the cursor rules are in
 `docs/api/README.md`. [FRIC-29](../friction-log/29-accepting-a-golden-sample-exits-1-because-most-suite-shards-reject-accept.md),
 the documented sample command exiting 1, is resolved by correcting that command.
 

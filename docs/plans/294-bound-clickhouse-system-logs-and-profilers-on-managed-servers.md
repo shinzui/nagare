@@ -112,9 +112,13 @@ WHERE database = 'system' AND engine LIKE '%MergeTree' AND name LIKE '%\_log'
   the guide's declaration carry the new field; IR-63 is `in-progress`; `just gate-fast` is green
   and the work is landed with `just land`.
   Done 2026-12-21: `just gate-fast` is green at 6f0cbe46; landed with the commit that records this.
-- [ ] Intranet (release work, needs the operator's go-ahead): `labs-clickhouse` on `tan-ng-labs`
+- [x] Intranet (release work, needs the operator's go-ahead): `labs-clickhouse` on `tan-ng-labs`
   takes the configuration through a reviewed `db create` update, its stale tables are dropped,
   and one hour later `system.errors` has no `MEMORY_LIMIT_EXCEEDED`. IR-63 is then `completed`.
+  Done 2026-12-22 on v0.34.0 (tx-3d3c748f): the review held the ConfigMap and StatefulSet updates
+  only. 23 old log tables were dropped, `trace_log` by name because a hand-set TTL hid it from the
+  guide's query. The 8 refusals since the restart all predate the end of the drop; 61 minutes after
+  the restart there were no more, and the system logs held 2.85 MiB against about 4.5 GiB before.
 
 
 ## Surprises & Discoveries
