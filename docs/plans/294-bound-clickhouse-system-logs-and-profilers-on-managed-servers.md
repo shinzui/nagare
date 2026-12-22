@@ -16,6 +16,11 @@ provenance:
       at: 2026-12-04T20:08:31Z
       mode: "update"
       note: "Bound the server's file log and add the per-server clickhouseLogs field; both re-proven on the 26.8 image"
+    - model: "claude-opus-5-6"
+      harness: "claude-code"
+      at: 2026-12-22T05:43:45Z
+      mode: "implement"
+      note: "Implemented the clickhouse field, the smoke step and the documentation"
 ---
 
 # Bound ClickHouse system logs and profilers on managed servers
@@ -89,7 +94,7 @@ WHERE database = 'system' AND engine LIKE '%MergeTree' AND name LIKE '%\_log'
   Postgres or Redis golden moves. `just gate-commit` is green.
 - [ ] M2: The native proof passes on a `mode=local` context with the packaged `nagarectl`:
   `just local-app-database-smoke <context>` updates an existing `smoke-ch` (or creates one), and
-  its new step 8c shows no system log without a TTL, no `metric_log` or `trace_log`, no debug or
+  drops the log tables the update left behind, and its new step 8c shows no system log without a TTL, no `metric_log` or `trace_log`, no debug or
   trace line in `text_log` or the file log, no stale log table after the documented cleanup, and
   no `MEMORY_LIMIT_EXCEEDED`. The run ends in `app-database smoke: PASS`.
 - [ ] M3: `docs/user/managed-databases.md` describes the bounded logs, the
@@ -103,10 +108,21 @@ WHERE database = 'system' AND engine LIKE '%MergeTree' AND name LIKE '%\_log'
 
 ## Surprises & Discoveries
 
-(None yet.)
+- The update alone does not stop the refusals: the server keeps merging the old, unwritten
+  `metric_log`. On `ep40`, whose `smoke-ch` had run for 19 days on the stock logs, the old table
+  (28 parts, 191 MiB) failed its merge at the 1.5 GiB cap 112 times in the first 95 seconds after
+  the update (`system.errors`; every failed merge names that table's UUID). Run C missed it
+  because its tables were minutes old. So the cleanup comes directly after the update: in the
+  smoke script's step 1 instead of 8c, and in the user guide as a required step.
 
 
 ## Decision Log
+
+- Decision: The stale tables are dropped directly after the update, not at leisure. The smoke
+  script drops them in step 1, and step 8c only asserts. Nagare still does not drop them itself.
+  Rationale: The finding above. After step 8b's restart the merge of an old `metric_log` would
+  resume and fill `system.errors` again, so a drop in 8c could not prove AC-3.
+  Date: 2026-12-21
 
 - Decision: By default, remove `metric_log` and `trace_log`; keep every other system log with
   daily partitions and a 7-day expiry (`asynchronous_metric_log`: 3 days); write `text_log` at
@@ -465,14 +481,14 @@ In `scripts/local-app-database-smoke.sh`, step 1: beside the BUG-7 branch, updat
 `smoke-ch` when its ConfigMap does not yet hold the new sections, with the same
 `n db create clickhouse smoke-ch ...` line, and log it. The test is that
 `kubectl -n "$NS" get configmap nagare-db-smoke-ch-mem -o jsonpath='{.data.low-memory\.xml}'`
-does not contain `<logger>`. The existing rollout wait follows.
+does not contain `<logger>`. The existing rollout wait follows. Then
+run `SYSTEM FLUSH LOGS`, list the stale tables with the query the user guide documents, drop each
+with `DROP TABLE system.<name> SYNC`, and log how many there were. On a context whose `smoke-ch`
+predates this change that is the existing-server path run natively; on a fresh one the list is
+empty.
 
 Add a step `8c` after 8b (append it to `DRILL_STEPS` and to the header comment), before
-`drill_passed`. It runs `SYSTEM FLUSH LOGS`, then lists the stale tables with the query the user
-guide will document, logs how many there are, and drops each with
-`DROP TABLE system.<name> SYNC`. On a context whose `smoke-ch` predates this change that is the
-existing-server path run natively; on a fresh context the list is empty. Then it asserts, with
-`expect`: the stale list is now empty; the query in Purpose prints `[]`; `metric_log` and
+`drill_passed`. It runs `SYSTEM FLUSH LOGS`, then asserts, with `expect`: the stale list is empty; the query in Purpose prints `[]`; `metric_log` and
 `trace_log` do not exist; `text_log` has no row with `level > 'Information'`; the file
 `/var/log/clickhouse-server/clickhouse-server.log` in `smoke-ch-0` has no `<Debug>` or `<Trace>`
 line; and `system.errors` has no row named `MEMORY_LIMIT_EXCEEDED`. It logs
@@ -562,7 +578,7 @@ HH:MM:SS app-database smoke: IR-63: system logs and the file log are bounded on 
 app-database smoke: PASS
 ```
 
-The two cleanup commands, as step 8c runs them through `ch_admin` and as the user guide gives
+The two cleanup commands, as step 1 runs them through `ch_admin` and as the user guide gives
 them (run as the server's administrator, for example with
 `kubectl -n <namespace> exec <server>-0 -- clickhouse-client --user ... --password ... --query`).
 The first lists the tables ClickHouse renamed and any log table that has no expiry, which is
@@ -617,7 +633,8 @@ for the whole sequence, since it mutates a cloud context):
    with the context's recovery options. The review holds exactly the ConfigMap and the
    StatefulSet; the pod restarts once. Each ClickHouse app database still re-plans to
    `no operations`.
-2. Run the listing query, record the stale tables and their sizes from `system.parts`, and drop
+2. At once, because the old `metric_log` keeps failing its merges until it is gone: run the
+   listing query, record the stale tables and their sizes from `system.parts`, and drop
    them.
 3. One hour later: the query in Purpose prints `[]`;
    `SELECT value FROM system.errors WHERE name = 'MEMORY_LIMIT_EXCEEDED'` prints nothing; and
@@ -628,7 +645,7 @@ for the whole sequence, since it mutates a cloud context):
 ## Idempotence and Recovery
 
 Re-accepting goldens is safe as long as the diff is read. The smoke script resumes at the step
-that failed; step 8c's drop loop is empty on a second pass. `db create` on an accepted server
+that failed; step 1's drop loop is empty on a second pass. `db create` on an accepted server
 is a reviewed update and can be repeated.
 
 The configuration change itself deletes nothing: ClickHouse renames old log tables and keeps

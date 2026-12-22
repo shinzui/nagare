@@ -3,8 +3,8 @@
 #
 # On a bootstrapped LOCAL context (mode=local, a k3d cluster), with the packaged nagarectl:
 #   1. servers smoke-pg and smoke-ch; a smoke-ch from an earlier nagarectl is updated to the
-#      rendering with enable_read_write_grants (BUG-7) and bounded logs (IR-63) and restarts
-#      once;
+#      rendering with enable_read_write_grants (BUG-7) and bounded logs (IR-63), restarts
+#      once, and has the log tables the update left behind dropped as the user guide says;
 #   2. app databases alpha-pg, alpha-ch, beta-pg and beta-ch, planned and applied;
 #   3. a re-plan has no operations;
 #   4. four probe Workers, each binding one app database, on the servers' own images;
@@ -32,9 +32,9 @@
 #      second run is a full of its own and tries no increment (EP-291);
 #   8b. BUG-7: a reviewed restart of smoke-ch keeps the migration users' FILE grant
 #      write-only and the re-plan empty;
-#   8c. IR-63: the log tables an update left behind are dropped as the user guide says; every
-#      system log expires, metric_log and trace_log do not exist, text_log and the file log
-#      hold no debug or trace line, and nothing hit the memory cap;
+#   8c. IR-63: every system log expires, no stale log table is left, metric_log and trace_log
+#      do not exist, text_log and the file log hold no debug or trace line, and nothing hit the
+#      memory cap since 8b's restart;
 #   9. app-database smoke: PASS.
 #
 # Usage (from an empty environment; the context names the cluster, never the ambient shell):
@@ -105,7 +105,20 @@ for _ in $(seq 1 60); do
     && kubectl -n "$NS" exec smoke-ch-0 -- clickhouse-client --user "$CH_ADMIN" --password "$CH_ADMIN_PW" --query 'SELECT 1' >/dev/null 2>&1 && break
   sleep 2
 done
+ch_admin() { kubectl -n "$NS" exec smoke-ch-0 -- clickhouse-client --user "$CH_ADMIN" --password "$CH_ADMIN_PW" --query "$1"; }
 log "servers smoke-pg and smoke-ch are ready"
+# IR-63: an update leaves the old log tables behind, and the server still merges the old
+# metric_log, at the memory cap, until it is dropped. The user guide's listing query and drops.
+stale_logs() {
+  ch_admin "SELECT name FROM system.tables WHERE database = 'system' AND engine LIKE '%MergeTree'
+    AND (match(name, '_log_[0-9]+\$') OR (name LIKE '%\\_log' AND engine_full NOT LIKE '% TTL %')) ORDER BY name"
+}
+ch_admin "SYSTEM FLUSH LOGS"
+stale="$(stale_logs)"
+while read -r table; do
+  [ -z "$table" ] || ch_admin "DROP TABLE system.\`$table\` SYNC" </dev/null
+done <<<"$stale"
+log "IR-63: dropped $(grep -c . <<<"$stale" || true) stale log tables on smoke-ch"
 
 # --- 2. the app databases ---
 # One config per stage of reviewed access (EP-204): none, declared, and declared with one
@@ -315,7 +328,6 @@ ch_rt() { in_probe "$1" 'clickhouse-client --host "$CLICKHOUSE_HOST" --user "$CL
 pg_as() { kubectl -n "$NS" exec smoke-pg-0 -- env PGPASSWORD="$(secret "$1" POSTGRES_PASSWORD)" psql -h smoke-pg -U "$(secret "$1" POSTGRES_USER)" -d "$2" -v ON_ERROR_STOP=1 -tAc "$3"; }
 # ClickHouse checks the password on every connection, loopback included.
 ch_as() { kubectl -n "$NS" exec smoke-ch-0 -- clickhouse-client --user "$(secret "$1" CLICKHOUSE_USER)" --password "$(secret "$1" CLICKHOUSE_PASSWORD)" --query "$2"; }
-ch_admin() { kubectl -n "$NS" exec smoke-ch-0 -- clickhouse-client --user "$CH_ADMIN" --password "$CH_ADMIN_PW" --query "$1"; }
 refused() { local label="$1"; shift; if "$@" >/dev/null 2>&1; then fail "AC-3: $label was allowed"; fi; }
 expect() { [ "$2" = "$3" ] || fail "$1: expected '$3', got '$2'"; }
 code_of() { grep -oE 'Code: [0-9]+' <<<"$1" | head -1; }
@@ -910,16 +922,6 @@ fi
 # --- 8c. IR-63: the system logs and the file log are bounded ---
 if step_on 8c; then
 ch_admin "SYSTEM FLUSH LOGS"
-# The user guide's listing query: tables an update renamed, and logs that never expire.
-stale_logs() {
-  ch_admin "SELECT name FROM system.tables WHERE database = 'system' AND engine LIKE '%MergeTree'
-    AND (match(name, '_log_[0-9]+\$') OR (name LIKE '%\\_log' AND engine_full NOT LIKE '% TTL %')) ORDER BY name"
-}
-stale="$(stale_logs)"
-log "IR-63: $(grep -c . <<<"$stale" || true) stale log tables on smoke-ch"
-while read -r table; do
-  [ -z "$table" ] || ch_admin "DROP TABLE system.\`$table\` SYNC" </dev/null
-done <<<"$stale"
 expect "IR-63: stale log tables after the cleanup" "$(stale_logs)" ""
 expect "IR-63: system logs without a TTL" "$(ch_admin "SELECT groupArray(name) FROM system.tables
   WHERE database = 'system' AND engine LIKE '%MergeTree' AND name LIKE '%\\_log' AND engine_full NOT LIKE '% TTL %'")" "[]"

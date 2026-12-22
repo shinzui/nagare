@@ -1490,8 +1490,9 @@ drill and procedure.
 - **ClickHouse's own logs.** By default a server keeps no `system.metric_log` or
   `system.trace_log`, and writes `system.text_log` and its file log at information
   level. Every other system log expires after 7 days (`asynchronous_metric_log` after
-  3). The file log, `/var/log/clickhouse-server/clickhouse-server.log` in the
-  container, is at most four files of 100M. See
+  3). The file log and its error log, `clickhouse-server.log` and
+  `clickhouse-server.err.log` in the container's `/var/log/clickhouse-server`, are
+  each at most four files of 100M. See
   [ClickHouse server settings](#clickhouse-server-settings) to keep more.
 - **ClusterIP-only.** Databases are never exposed to the public internet. Reach
   one from your workstation with `kubectl port-forward`, not a DomainMapping.
@@ -1518,9 +1519,11 @@ nagarectl inventory apply ./events-review --yes
 The review changes the server's ConfigMap and StatefulSet, and the pod restarts once.
 Application databases are untouched.
 
-The update frees no disk space by itself. ClickHouse renames each old log table to
+**Then drop the old log tables right away.** ClickHouse renames each old log table to
 `<name>_0` and starts a new, bounded one; the old `metric_log` and `trace_log` stay
-where they are, unwritten. List those tables as the server's administrator:
+where they are. The server no longer writes them, but it still merges them, so a
+grown `metric_log` keeps hitting the memory cap until you drop it. List those tables
+as the server's administrator:
 
 ```bash
 kubectl -n personal exec events-0 -- sh -c \
@@ -1538,8 +1541,10 @@ log the server still bounds. Then drop each table it printed, in the same way:
 DROP TABLE system.`<name>` SYNC
 ```
 
-Dropping them deletes that diagnostic history and nothing else. Until you do, they
-keep their disk space.
+Dropping them deletes that diagnostic history, frees its disk space, and changes
+nothing else. `system.errors` counts from the server's start, so a
+`MEMORY_LIMIT_EXCEEDED` row from before the drop stays there, but its
+`last_error_time` stops moving.
 
 
 ## Worked examples
