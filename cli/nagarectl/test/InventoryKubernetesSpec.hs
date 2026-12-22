@@ -26,7 +26,7 @@ import InventoryKubernetesLifecycleSpec (liveTaskDeletionCommandProof, liveTaskD
 import Nagare.Cluster.GcsJob (MinioRef (..), StoreBackend (GcsBackend, MinioBackend))
 import Nagare.Database.Backup (renderDbBackupCronJob, renderPreviousInventoryDbBackupCronJob, renderPreviousSignedInventoryDbBackupCronJob, renderUnpinnedInventoryDbBackupCronJob)
 import Nagare.Database.Secret (b64decode)
-import Nagare.Dsl.Database (Database (Database), Engine (..), defaultEngineVersion, engineVersionText, mkDatabaseName)
+import Nagare.Dsl.Database (Database (Database), Engine (..), defaultClickHouseServer, defaultEngineVersion, engineVersionText, mkDatabaseName)
 import Nagare.Dsl.Prelude hiding ((.=))
 import Nagare.Dsl.Task (scheduledTask)
 import Nagare.Dsl.Task.Render (renderTask)
@@ -742,15 +742,7 @@ inventoryKubernetesTests =
         readIORef calls >>= (@?= 0)
     , testCase "throwaway database binds its canonical native members" $ do
         let db =
-              Database
-                (ok (mkDatabaseName "pg-main"))
-                Nothing
-                Postgres
-                (defaultEngineVersion Postgres)
-                (ok (Dsl.mkNamespace "personal"))
-                (ok (Dsl.mkQuantity "10Gi"))
-                Nothing
-                Dsl.Delete
+              fixtureDatabase "pg-main" Postgres "personal" "10Gi" Dsl.Delete
             recovery = RecoveryIntent (ok (mkName "backup")) (mkSecretRef (ok (mkName "db-password")) (ok (mkName "v1")) :| [])
             direct = DatabaseDirectInput db scope cluster Nothing recovery (SourceLocation "database" "postgres")
             (bundle, bound) = ok (compileDatabaseForBackend direct (DatabaseBackupTarget (GcsBackend "project" "bucket") HourlyRecoveryPoint))
@@ -765,15 +757,7 @@ inventoryKubernetesTests =
           (Map.elems bound)
     , testCase "reviewed database backup uploads without inline pruning" $ do
         let db =
-              Database
-                (ok (mkDatabaseName "pg-main"))
-                Nothing
-                Postgres
-                (defaultEngineVersion Postgres)
-                (ok (Dsl.mkNamespace "personal"))
-                (ok (Dsl.mkQuantity "10Gi"))
-                Nothing
-                Dsl.Retain
+              fixtureDatabase "pg-main" Postgres "personal" "10Gi" Dsl.Retain
             recovery = RecoveryIntent (ok (mkName "backup")) (mkSecretRef (ok (mkName "db-password")) (ok (mkName "v1")) :| [])
             direct = DatabaseDirectInput db scope cluster Nothing recovery (SourceLocation "database" "postgres")
             legacy = renderDbBackupCronJob "personal" "pg-main" Postgres (engineVersionText (defaultEngineVersion Postgres)) (GcsBackend "project" "bucket") 7
@@ -1646,15 +1630,7 @@ inventoryKubernetesTests =
     , testCase "reviewed Redis restore binds RDB receipt to an isolated scratch instance" $ do
         let owner = ok (mkScopeId Standalone "database-redis-main")
             db =
-              Database
-                (ok (mkDatabaseName "redis-main"))
-                Nothing
-                Redis
-                (defaultEngineVersion Redis)
-                (ok (Dsl.mkNamespace "default"))
-                (ok (Dsl.mkQuantity "2Gi"))
-                Nothing
-                Dsl.Retain
+              fixtureDatabase "redis-main" Redis "default" "2Gi" Dsl.Retain
             recovery =
               RecoveryIntent
                 (ok (mkName "backup"))
@@ -1848,15 +1824,7 @@ inventoryKubernetesTests =
     , testCase "manual database backup binds object and source incarnation into its own Job scope" $ do
         let owner = ok (mkScopeId Standalone "database-pg-main")
             db =
-              Database
-                (ok (mkDatabaseName "pg-main"))
-                Nothing
-                Postgres
-                (defaultEngineVersion Postgres)
-                (ok (Dsl.mkNamespace "default"))
-                (ok (Dsl.mkQuantity "10Gi"))
-                Nothing
-                Dsl.Retain
+              fixtureDatabase "pg-main" Postgres "default" "10Gi" Dsl.Retain
             recovery =
               RecoveryIntent
                 (ok (mkName "backup"))
@@ -3114,15 +3082,7 @@ inventoryKubernetesTests =
     , testCase "legacy accepted database pruning needs an exact CronJob-only review" $ do
         let owner = ok (mkScopeId Standalone "database-pg-main")
             db =
-              Database
-                (ok (mkDatabaseName "pg-main"))
-                Nothing
-                Postgres
-                (defaultEngineVersion Postgres)
-                (ok (Dsl.mkNamespace "personal"))
-                (ok (Dsl.mkQuantity "10Gi"))
-                Nothing
-                Dsl.Retain
+              fixtureDatabase "pg-main" Postgres "personal" "10Gi" Dsl.Retain
             recovery =
               RecoveryIntent
                 (ok (mkName "backup"))
@@ -3267,15 +3227,7 @@ inventoryKubernetesTests =
                 cronName = "nagare-dbbackup-" <> dbName
                 owner = ok (mkScopeId Standalone "database-ep148-prune-proof")
                 db =
-                  Database
-                    (ok (mkDatabaseName dbName))
-                    Nothing
-                    Postgres
-                    (defaultEngineVersion Postgres)
-                    (ok (Dsl.mkNamespace "default"))
-                    (ok (Dsl.mkQuantity "1Gi"))
-                    Nothing
-                    Dsl.Retain
+                  fixtureDatabase dbName Postgres "default" "1Gi" Dsl.Retain
                 recovery =
                   RecoveryIntent
                     (ok (mkName "backup"))
@@ -3390,15 +3342,7 @@ inventoryKubernetesTests =
     , testCase "standalone database owns its complete scoped bundle" $ do
         let owner = ok (mkScopeId Standalone "pg-main")
             db =
-              Database
-                (ok (mkDatabaseName "pg-main"))
-                Nothing
-                Postgres
-                (defaultEngineVersion Postgres)
-                (ok (Dsl.mkNamespace "personal"))
-                (ok (Dsl.mkQuantity "10Gi"))
-                Nothing
-                Dsl.Retain
+              fixtureDatabase "pg-main" Postgres "personal" "10Gi" Dsl.Retain
             recovery =
               RecoveryIntent
                 (ok (mkName "backup"))
@@ -5844,15 +5788,7 @@ inventoryKubernetesTests =
           Just selectedContext -> do
             assertBool "refusing a non-disposable Kubernetes context" ("k3d-nagare-inventory-" `T.isPrefixOf` T.pack selectedContext)
             let db =
-                  Database
-                    (ok (mkDatabaseName "ep147-credential"))
-                    Nothing
-                    Postgres
-                    (defaultEngineVersion Postgres)
-                    (ok (Dsl.mkNamespace "default"))
-                    (ok (Dsl.mkQuantity "1Gi"))
-                    Nothing
-                    Dsl.Retain
+                  fixtureDatabase "ep147-credential" Postgres "default" "1Gi" Dsl.Retain
                 recovery = RecoveryIntent (ok (mkName "backup")) (mkSecretRef (ok (mkName "db-password")) (ok (mkName "v1")) :| [])
                 (bundle, bound) = ok (compileDatabaseForBackend (DatabaseDirectInput db scope cluster Nothing recovery (SourceLocation "database" "postgres")) (DatabaseBackupTarget (GcsBackend "project" "bucket") HourlyRecoveryPoint))
                 credentialId = ok (databaseResourceId scope (ok (mkName "credential")) db)
@@ -5890,15 +5826,7 @@ inventoryKubernetesTests =
           Just selectedContext -> do
             assertBool "refusing a non-disposable Kubernetes context" ("k3d-nagare-inventory-" `T.isPrefixOf` T.pack selectedContext)
             let db =
-                  Database
-                    (ok (mkDatabaseName "ep147-full"))
-                    Nothing
-                    Postgres
-                    (defaultEngineVersion Postgres)
-                    (ok (Dsl.mkNamespace "default"))
-                    (ok (Dsl.mkQuantity "1Gi"))
-                    Nothing
-                    Dsl.Retain
+                  fixtureDatabase "ep147-full" Postgres "default" "1Gi" Dsl.Retain
                 recovery = RecoveryIntent (ok (mkName "backup")) (mkSecretRef (ok (mkName "db-password")) (ok (mkName "v1")) :| [])
                 (bundle, bound) = ok (compileDatabaseForBackend (DatabaseDirectInput db scope cluster Nothing recovery (SourceLocation "database" "postgres")) (DatabaseBackupTarget (GcsBackend "project" "bucket") HourlyRecoveryPoint))
                 binding = ContextBinding (ok (mkContextId "test")) (ok (mkName "project"))
@@ -6015,3 +5943,17 @@ inventoryKubernetesTests =
     , testCase "disposable reviewed task deletion suspends, retains, then collects" liveTaskDeletionProof
     , testCase "disposable CLI task deletion saves and applies all three stages" liveTaskDeletionCommandProof
     ]
+
+-- | A database on its engine's default version, with no resources declared.
+fixtureDatabase :: Text -> Engine -> Text -> Text -> Dsl.RetentionPolicy -> Database
+fixtureDatabase name engine namespace size retention =
+  Database
+    (ok (mkDatabaseName name))
+    Nothing
+    engine
+    (defaultEngineVersion engine)
+    (ok (Dsl.mkNamespace namespace))
+    (ok (Dsl.mkQuantity size))
+    Nothing
+    retention
+    defaultClickHouseServer

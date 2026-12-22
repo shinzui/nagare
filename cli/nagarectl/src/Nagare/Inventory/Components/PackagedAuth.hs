@@ -13,7 +13,7 @@ import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Text (Text)
 import Data.Text qualified as T
-import Nagare.Dsl.Database (Database (..), Engine (Postgres), mkDatabaseName)
+import Nagare.Dsl.Database (Database (..), Engine (Postgres), defaultClickHouseServer, mkDatabaseName)
 import Nagare.Dsl.Prelude
 import Nagare.Dsl.Types qualified as Dsl
 import Nagare.Inventory.Components.Auth
@@ -103,6 +103,7 @@ packagedAuthInputsWithTenants root foundation mode domain images backend tenants
               size
               Nothing
               Dsl.Retain
+              defaultClickHouseServer
           recovery =
             RecoveryIntent
               (known (mkName "postgres-backup"))

@@ -50,7 +50,7 @@ import Data.List.NonEmpty (NonEmpty (..))
 import Data.Map.Strict qualified as Map
 import Data.Text qualified as T
 import Nagare.Cluster.GcsJob (StoreBackend (GcsBackend))
-import Nagare.Dsl.Database (Database (Database), Engine (ClickHouse, Postgres), defaultEngineVersion, mkDatabaseName)
+import Nagare.Dsl.Database (Database (Database), Engine (ClickHouse, Postgres), defaultClickHouseServer, defaultEngineVersion, mkDatabaseName)
 import Nagare.Dsl.Database.Render (dbPvcName)
 import Nagare.Dsl.Prelude hiding ((.=))
 import Nagare.Dsl.Render (pvcName)
@@ -241,6 +241,7 @@ compiledDatabase resources =
         (ok (Dsl.mkQuantity "1Gi"))
         resources
         Dsl.Retain
+        defaultClickHouseServer
     recovery = RecoveryIntent (ok (mkName "backup")) (mkSecretRef (ok (mkName "nagare-db-pg")) (ok (mkName "v1")) :| [])
 
 -- | The database member at one Kubernetes kind and name.
@@ -276,6 +277,7 @@ clickHouseNative :: Map.Map ResourceId (ManagedResource, ByteString)
         (ok (Dsl.mkQuantity "1Gi"))
         Nothing
         Dsl.Retain
+        defaultClickHouseServer
     recovery = RecoveryIntent (ok (mkName "backup")) (mkSecretRef (ok (mkName "nagare-db-ch")) (ok (mkName "v1")) :| [])
 
 -- | The ClickHouse server's member at one Kubernetes kind and name.

@@ -53,7 +53,7 @@ import Nagare.Cluster.GcsJob (StoreBackend (GcsBackend))
 import Nagare.Database.AppDatabase.Sql (renderScratchRestore)
 import Nagare.Dsl.AppDatabase
 import Nagare.Dsl.Config (encodeAppDatabases, encodeWorker)
-import Nagare.Dsl.Database (Database (Database), Engine (..), EngineVersion, defaultEngineVersion, mkDatabaseName, mkEngineVersion)
+import Nagare.Dsl.Database (Database (Database), Engine (..), EngineVersion, defaultClickHouseServer, defaultEngineVersion, mkDatabaseName, mkEngineVersion)
 import Nagare.Dsl.Load (LoadError (..), decodeAppDatabases, decodeWorker)
 import Nagare.Dsl.Prelude
 import Nagare.Dsl.Types qualified as Dsl
@@ -727,7 +727,7 @@ acceptedServerAt name engine version =
   known
     ( compileStandaloneDatabase
         ( DatabaseDirectInput
-            (Database (dbServer name) Nothing engine version personal (known (Dsl.mkQuantity "1Gi")) Nothing Dsl.Retain)
+            (Database (dbServer name) Nothing engine version personal (known (Dsl.mkQuantity "1Gi")) Nothing Dsl.Retain defaultClickHouseServer)
             (known (mkScopeId Standalone ("database-" <> name)))
             testCluster
             Nothing

@@ -19,7 +19,7 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Word (Word64)
 import Nagare.Cluster.GcsJob (StoreBackend (GcsBackend))
-import Nagare.Dsl.Database (Database (..), Engine (Postgres), mkDatabaseName)
+import Nagare.Dsl.Database (Database (..), Engine (Postgres), defaultClickHouseServer, mkDatabaseName)
 import Nagare.Dsl.Prelude
 import Nagare.Dsl.Types qualified as Dsl
 import Nagare.Inventory.Artifact
@@ -128,6 +128,7 @@ compilePackagedCacheWithVerifiedImage root foundation project registryPrefix bac
           (knownQuantity "5Gi")
           (Just (Dsl.Resources (Just (knownQuantity "500m")) (Just (knownQuantity "1Gi")) Nothing Nothing))
           Dsl.Retain
+          defaultClickHouseServer
       recovery =
         RecoveryIntent
           (knownName "postgres-backup")

@@ -87,6 +87,7 @@ applicationConfig = do
           , DB.size = dbSize
           , DB.resources = Nothing
           , DB.retention = Retain
+          , DB.clickhouse = DB.defaultClickHouseServer
           }
 
   -- The HTTP front (a Knative Service).

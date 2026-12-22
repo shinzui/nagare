@@ -65,7 +65,7 @@ import Data.Text.Encoding qualified as TE
 import Data.Vector qualified as V
 import Nagare.Cluster.GcsJob (StoreBackend (GcsBackend))
 import Nagare.Database.Secret (b64decode, b64encode)
-import Nagare.Dsl.Database (Database (Database), Engine (..), defaultEngineVersion, mkDatabaseName, mkEngineVersion)
+import Nagare.Dsl.Database (Database (Database), Engine (..), defaultClickHouseServer, defaultEngineVersion, mkDatabaseName, mkEngineVersion)
 import Nagare.Dsl.Prelude hiding ((.=))
 import Nagare.Dsl.Types qualified as Dsl
 import Nagare.Inventory.Adapter
@@ -320,6 +320,7 @@ database name =
     (checked (Dsl.mkQuantity "1Gi"))
     Nothing
     Dsl.Retain
+    defaultClickHouseServer
 
 compiled :: Text -> Database -> (ScopeDeclaration, Map ResourceId (ManagedResource, ByteString))
 compiled name value =

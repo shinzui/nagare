@@ -63,6 +63,7 @@ applicationConfig = do
           , DB.size = dbSize
           , DB.resources = Nothing
           , DB.retention = Delete
+          , DB.clickhouse = DB.defaultClickHouseServer
           }
 
   -- Readiness fails while the database is away; liveness does not depend on it.

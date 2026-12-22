@@ -9,7 +9,7 @@ module Main (main) where
 
 import Data.Bifunctor (first)
 import Nagare.Dsl.Config (emitDatabase)
-import Nagare.Dsl.Database (Database (..), Engine (..), mkDatabaseName, mkEngineVersion)
+import Nagare.Dsl.Database (Database (..), Engine (..), defaultClickHouseServer, mkDatabaseName, mkEngineVersion)
 import Nagare.Dsl.Types (Resources (..), RetentionPolicy (..), defaultNamespace, mkQuantity)
 
 database :: Either String Database
@@ -36,6 +36,7 @@ database = do
               , memoryLimit = Just memLim -- the hard cap for the e2-standard-2
               }
       , retention = Retain
+      , clickhouse = defaultClickHouseServer -- the 1.5 GiB server cap and bounded system logs
       }
 
 main :: IO ()

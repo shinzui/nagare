@@ -26,7 +26,7 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import InventoryTransactionSpec (fixtureBinding)
 import Nagare.Cluster.GcsJob (StoreBackend (GcsBackend))
-import Nagare.Dsl.Database (Database (Database), Engine (Postgres), mkDatabaseName, mkEngineVersion)
+import Nagare.Dsl.Database (Database (Database), Engine (Postgres), defaultClickHouseServer, mkDatabaseName, mkEngineVersion)
 import Nagare.Dsl.Prelude hiding ((.=))
 import Nagare.Dsl.Types qualified as Dsl
 import Nagare.Events.Backup (BackupSchedule)
@@ -276,6 +276,7 @@ compiledOn target name (objective, version) =
         (ok (Dsl.mkQuantity "1Gi"))
         Nothing
         Dsl.Retain
+        defaultClickHouseServer
     recovery = RecoveryIntent (ok (mkName "backup")) (mkSecretRef (ok (mkName ("nagare-db-" <> name))) (ok (mkName "v1")) NE.:| [])
 
 backend :: StoreBackend

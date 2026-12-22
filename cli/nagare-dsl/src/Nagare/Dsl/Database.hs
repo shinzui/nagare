@@ -6,7 +6,7 @@
 -- 'RetentionPolicy' from "Nagare.Dsl.Types"; it does not duplicate them.
 --
 -- Engine facts ('engineImage' / 'enginePort' / 'enginePorts' / 'engineDataPath' /
--- 'engineSecretKeys' / 'engineMemoryConfig') were verified against the live
+-- 'engineSecretKeys') and the ClickHouse memory cap were verified against the live
 -- single-node cluster by EP-43
 -- (@docs/plans/43-managed-database-substrate-spike-and-stateful-rendering-feasibility.md@):
 -- Postgres 18, Redis 8, and ClickHouse 25.8 (LTS) each run as a single-replica
@@ -23,8 +23,21 @@ module Nagare.Dsl.Database
   , engineDataPath
   , engineSecretKeys
   , engineStartupSecretKeys
-  , engineMemoryConfig
   , defaultEngineVersion
+
+    -- * ClickHouse server settings
+  , ClickHouseLogLevel (..)
+  , clickHouseLogLevelToken
+  , parseClickHouseLogLevel
+  , ClickHouseLogs (..)
+  , defaultClickHouseLogs
+  , ClickHouseMemory
+  , mkClickHouseMemoryMiB
+  , clickHouseMemoryMiB
+  , defaultClickHouseMemory
+  , ClickHouseServer (..)
+  , defaultClickHouseServer
+  , clickHouseServerConfig
 
     -- * Server configuration
   , ServerConfig (..)
@@ -52,6 +65,7 @@ module Nagare.Dsl.Database
 where
 
 import Data.Char (isDigit)
+import Data.Foldable (find)
 import Data.Generics.Labels ()
 import Data.Text qualified as Text
 import Nagare.Dsl.Prelude
@@ -141,26 +155,134 @@ engineStartupSecretKeys Postgres = ["POSTGRES_PASSWORD", "POSTGRES_USER", "POSTG
 engineStartupSecretKeys Redis = ["REDIS_PASSWORD"]
 engineStartupSecretKeys ClickHouse = ["CLICKHOUSE_PASSWORD", "CLICKHOUSE_USER"]
 
--- | For engines that need a server-side config file, the content to mount into
--- the engine's config directory. Only ClickHouse needs one on the small
--- @e2-standard-2@ VM: an absolute @max_server_memory_usage@ cap (1.5 GiB) so the
--- engine cannot assume it owns most of the shared host RAM and starve the rest
--- of the cluster (EP-43 verified this keeps the node out of memory pressure).
--- It also turns on @enable_read_write_grants@, so an app-database migration
--- user's @WRITE ON FILE@ is stored and reloaded as written; without it the
--- server stores the legacy @FILE@ and a restart reloads READ as well (BUG-7).
--- 'Nothing' for engines that need no extra config.
-engineMemoryConfig :: Engine -> Maybe Text
-engineMemoryConfig ClickHouse =
-  Just
-    "<clickhouse>\n\
-    \  <max_server_memory_usage>1610612736</max_server_memory_usage>\n\
-    \  <mark_cache_size>268435456</mark_cache_size>\n\
-    \  <access_control_improvements>\n\
-    \    <enable_read_write_grants>true</enable_read_write_grants>\n\
-    \  </access_control_improvements>\n\
-    \</clickhouse>\n"
-engineMemoryConfig _ = Nothing
+-- | How verbose a ClickHouse server's @text_log@ table and file log are.
+data ClickHouseLogLevel = LogWarning | LogInformation | LogDebug | LogTrace
+  deriving stock (Generic, Eq, Ord, Show, Enum, Bounded)
+
+-- | ClickHouse's own level names: @"warning"@, @"information"@, @"debug"@ and
+-- @"trace"@.
+clickHouseLogLevelToken :: ClickHouseLogLevel -> Text
+clickHouseLogLevelToken LogWarning = "warning"
+clickHouseLogLevelToken LogInformation = "information"
+clickHouseLogLevelToken LogDebug = "debug"
+clickHouseLogLevelToken LogTrace = "trace"
+
+parseClickHouseLogLevel :: Text -> Maybe ClickHouseLogLevel
+parseClickHouseLogLevel t = find ((== t) . clickHouseLogLevelToken) [minBound .. maxBound]
+
+-- | The diagnostics a ClickHouse server keeps about itself. Every kept system
+-- log has daily partitions and expires; this record only chooses which of the
+-- costly ones exist and how verbose the server is.
+data ClickHouseLogs = ClickHouseLogs
+  { metricLog :: !Bool
+  -- ^ Keep @system.metric_log@ (about 2,100 columns, one row a second).
+  , traceLog :: !Bool
+  -- ^ Keep @system.trace_log@, which the query and memory profilers fill.
+  , level :: !ClickHouseLogLevel
+  }
+  deriving stock (Generic, Eq, Show)
+
+-- | Sized for a small shared node: neither log, information level.
+defaultClickHouseLogs :: ClickHouseLogs
+defaultClickHouseLogs = ClickHouseLogs {metricLog = False, traceLog = False, level = LogInformation}
+
+-- | The server's @max_server_memory_usage@, in MiB. At least 512.
+newtype ClickHouseMemory = ClickHouseMemory Int
+  deriving stock (Generic, Eq, Ord, Show)
+
+mkClickHouseMemoryMiB :: Int -> Either Text ClickHouseMemory
+mkClickHouseMemoryMiB mib
+  | mib < 512 = Left ("ClickHouse server memory must be at least 512 MiB, got " <> Text.pack (show mib))
+  | otherwise = Right (ClickHouseMemory mib)
+
+clickHouseMemoryMiB :: ClickHouseMemory -> Int
+clickHouseMemoryMiB (ClickHouseMemory mib) = mib
+
+-- | 1536 MiB: the cap EP-43 proved keeps a small node out of memory pressure.
+defaultClickHouseMemory :: ClickHouseMemory
+defaultClickHouseMemory = ClickHouseMemory 1536
+
+-- | What a ClickHouse server's declaration can set beyond the common fields.
+-- Ignored by the renderer for other engines; the loader refuses it there.
+data ClickHouseServer = ClickHouseServer
+  { maxServerMemory :: !ClickHouseMemory
+  -- ^ The mark cache is one sixth of it. Keep the container's memory limit above it.
+  , logs :: !ClickHouseLogs
+  }
+  deriving stock (Generic, Eq, Show)
+
+defaultClickHouseServer :: ClickHouseServer
+defaultClickHouseServer = ClickHouseServer {maxServerMemory = defaultClickHouseMemory, logs = defaultClickHouseLogs}
+
+-- | The @config.d@ file Nagare mounts into a ClickHouse server.
+--
+-- * An absolute @max_server_memory_usage@, so the engine cannot assume it owns
+--   most of the shared host's RAM and starve the rest of the cluster (EP-43).
+-- * @enable_read_write_grants@, so an app-database migration user's
+--   @WRITE ON FILE@ is stored and reloaded as written; without it the server
+--   stores the legacy @FILE@ and a restart reloads READ as well (BUG-7).
+-- * Bounded logs (IR-63). The image's system logs never expire and log at trace
+--   level, and merging the very wide @metric_log@ alone reaches the memory cap.
+--   Every kept log gets daily partitions, so an expired day is dropped as whole
+--   files, and a TTL; the file log is rotated at 100M with three archives.
+clickHouseServerConfig :: ClickHouseServer -> Text
+clickHouseServerConfig server =
+  Text.unlines . element "clickhouse" $
+    [ leaf "max_server_memory_usage" (showInteger memoryBytes)
+    , leaf "mark_cache_size" (showInteger (memoryBytes `div` 6))
+    ]
+      <> element "access_control_improvements" [leaf "enable_read_write_grants" "true"]
+      <> element "logger" [leaf "level" levelToken, leaf "size" "100M", leaf "count" "3"]
+      <> optionalLog "metric_log" (server ^. #logs . #metricLog)
+      <> optionalLog "trace_log" (server ^. #logs . #traceLog)
+      <> element "text_log" (leaf "level" levelToken : expiry 7)
+      <> element "asynchronous_metric_log" (expiry 3)
+      -- The stock section sets a whole engine, and the table has no event_date.
+      <> element
+        "opentelemetry_span_log"
+        [leaf "engine" "ENGINE = MergeTree PARTITION BY finish_date ORDER BY (finish_date, finish_time_us) TTL finish_date + INTERVAL 7 DAY DELETE"]
+      <> concatMap boundedLog clickHouseEventLogs
+  where
+    memoryBytes = toInteger (clickHouseMemoryMiB (server ^. #maxServerMemory)) * 1048576
+    levelToken = clickHouseLogLevelToken (server ^. #logs . #level)
+    showInteger = Text.pack . show
+    leaf tag value = "<" <> tag <> ">" <> value <> "</" <> tag <> ">"
+    element tag body = ["<" <> tag <> ">"] <> map ("  " <>) body <> ["</" <> tag <> ">"]
+    expiry :: Int -> [Text]
+    expiry days =
+      [ leaf "partition_by" "event_date"
+      , leaf "ttl" ("event_date + INTERVAL " <> Text.pack (show days) <> " DAY DELETE")
+      ]
+    boundedLog tag = element tag (expiry 7)
+    optionalLog tag keep
+      | keep = boundedLog tag
+      | otherwise = ["<" <> tag <> " remove=\"1\"/>"]
+
+-- | The image's other system logs, all kept for 7 days. With the logs
+-- 'clickHouseServerConfig' names itself, these are every log section of the
+-- 26.8 image's @config.xml@; a log a later image adds belongs here.
+clickHouseEventLogs :: [Text]
+clickHouseEventLogs =
+  [ "query_log"
+  , "query_thread_log"
+  , "query_views_log"
+  , "part_log"
+  , "background_schedule_pool_log"
+  , "error_log"
+  , "instrumentation_trace_log"
+  , "query_metric_log"
+  , "iceberg_metadata_log"
+  , "delta_lake_metadata_log"
+  , "crash_log"
+  , "processors_profile_log"
+  , "asynchronous_insert_log"
+  , "backup_log"
+  , "s3queue_log"
+  , "blob_storage_log"
+  , "aggregated_zookeeper_log"
+  , "zookeeper_log"
+  , "zookeeper_connection_log"
+  ]
 
 -- | The modern default image tag for an engine, per user direction and verified
 -- on the cluster by EP-43: Postgres @18@, Redis @8@. ClickHouse is @26.8@, the
@@ -242,14 +364,19 @@ postgresHbaConfig =
   \host all all all scram-sha-256\n\
   \host replication all all scram-sha-256\n"
 
--- | The configuration a server needs beyond its image: ClickHouse's memory
--- cap, and a PostgreSQL 17+ server's WAL summaries and replication rule.
+-- | The configuration a server needs beyond its image: ClickHouse's
+-- memory cap and bounded logs, and a PostgreSQL 17+ server's WAL summaries and replication rule.
 -- 'Nothing' renders the image as it is.
 databaseServerConfig :: Database -> Maybe ServerConfig
 databaseServerConfig db = case db ^. #engine of
   ClickHouse ->
-    (\config -> ServerConfig "low-memory.xml" "/etc/clickhouse-server/config.d/low-memory.xml" config [])
-      <$> engineMemoryConfig ClickHouse
+    Just
+      ServerConfig
+        { file = "low-memory.xml"
+        , mountPath = "/etc/clickhouse-server/config.d/low-memory.xml"
+        , content = clickHouseServerConfig (db ^. #clickhouse)
+        , arguments = []
+        }
   Postgres
     | incrementalBaseBackups db ->
         Just
@@ -273,6 +400,8 @@ data Database = Database
   , size :: !Quantity
   , resources :: !(Maybe Resources)
   , retention :: !RetentionPolicy
+  , clickhouse :: !ClickHouseServer
+  -- ^ Read only when 'engine' is 'ClickHouse'.
   }
   deriving stock (Generic, Eq, Show)
 

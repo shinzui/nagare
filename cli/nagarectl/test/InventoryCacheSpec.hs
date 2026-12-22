@@ -10,7 +10,7 @@ import Data.List.NonEmpty (NonEmpty (..))
 import Data.Map.Strict qualified as Map
 import Data.Text qualified as T
 import Nagare.Cluster.GcsJob (StoreBackend (GcsBackend))
-import Nagare.Dsl.Database (Database (Database), Engine (Postgres), defaultEngineVersion, mkDatabaseName)
+import Nagare.Dsl.Database (Database (Database), Engine (Postgres), defaultClickHouseServer, defaultEngineVersion, mkDatabaseName)
 import Nagare.Dsl.Prelude
 import Nagare.Dsl.Types qualified as Dsl
 import Nagare.Inventory.Adapter
@@ -176,6 +176,7 @@ inventoryCacheTests =
                 (ok (Dsl.mkQuantity "5Gi"))
                 Nothing
                 Dsl.Retain
+                defaultClickHouseServer
             recovery = RecoveryIntent (ok (mkName "backup")) (mkSecretRef (ok (mkName "db-password")) (ok (mkName "v1")) :| [])
             databaseInput = DatabaseDirectInput databaseSpec cacheOwner fixtureCluster Nothing recovery (SourceLocation "test" "database")
             databaseId role = ok (databaseResourceId cacheOwner (ok (mkName role)) databaseSpec)
@@ -245,6 +246,7 @@ inventoryCacheTests =
                 (ok (Dsl.mkQuantity "5Gi"))
                 Nothing
                 Dsl.Retain
+                defaultClickHouseServer
             recovery = RecoveryIntent (ok (mkName "backup")) (mkSecretRef (ok (mkName "db-password")) (ok (mkName "v1")) :| [])
             databaseInput = DatabaseDirectInput databaseSpec cacheOwner fixtureCluster (Just namespaceId) recovery (SourceLocation "test" "database")
             databaseId role = ok (databaseResourceId cacheOwner (ok (mkName role)) databaseSpec)

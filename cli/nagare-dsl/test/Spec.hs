@@ -618,6 +618,7 @@ pgDb =
     , size = unsafe (mkQuantity "10Gi")
     , resources = Nothing
     , retention = Retain
+    , clickhouse = defaultClickHouseServer
     }
 
 -- | A server older than 17 takes no incremental base backups (EP-289).
@@ -635,6 +636,7 @@ redisDb =
     , size = unsafe (mkQuantity "2Gi")
     , resources = Nothing
     , retention = Retain
+    , clickhouse = defaultClickHouseServer
     }
 
 clickhouseDb :: Database
@@ -648,7 +650,23 @@ clickhouseDb =
     , size = unsafe (mkQuantity "5Gi")
     , resources = Nothing
     , retention = Retain
+    , clickhouse = defaultClickHouseServer
     }
+
+-- | A larger server with every ClickHouse setting changed (EP-294).
+clickhouseLogsDb :: Database
+clickhouseLogsDb =
+  clickhouseDb
+    & #clickhouse
+      .~ ClickHouseServer
+        { maxServerMemory = unsafe (mkClickHouseMemoryMiB 4096)
+        , logs = ClickHouseLogs {metricLog = True, traceLog = True, level = LogTrace}
+        }
+
+-- | 'clickhouseLogsDb' as JSON, with one piece of its text replaced.
+alteredClickhouseLogs :: Text -> Text -> BS.ByteString
+alteredClickhouseLogs old new =
+  TE.encodeUtf8 (Text.replace old new (TE.decodeUtf8 (toStrict (encodeDatabase clickhouseLogsDb))))
 
 databaseTests :: [TestTree]
 databaseTests =
@@ -686,6 +704,23 @@ databaseTests =
           decodeDatabase (toStrict (encodeDatabase redisDb)) @?= Right redisDb
       , testCase "clickhouse database round-trips" $
           decodeDatabase (toStrict (encodeDatabase clickhouseDb)) @?= Right clickhouseDb
+      , testCase "changed clickhouse settings round-trip" $
+          decodeDatabase (toStrict (encodeDatabase clickhouseLogsDb)) @?= Right clickhouseLogsDb
+      , testCase "default clickhouse settings are not emitted" $
+          assertBool "no clickhouse key" (not ("\"clickhouse\":" `BS.isInfixOf` toStrict (encodeDatabase clickhouseDb)))
+      , testCase "clickhouse settings on another engine are refused" $
+          case decodeDatabase (toStrict (encodeDatabase (pgDb & #clickhouse .~ (clickhouseLogsDb ^. #clickhouse)))) of
+            Left (MarshalError "clickhouse" message) -> assertBool "names the engine" ("postgres" `Text.isInfixOf` message)
+            other -> assertFailure ("expected MarshalError clickhouse, got: " <> show other)
+      , testCase "a clickhouse cap below 512 MiB is refused" $ do
+          assertLeftContains "512" (mkClickHouseMemoryMiB 511)
+          case decodeDatabase (alteredClickhouseLogs "4096" "511") of
+            Left (MarshalError "clickhouse" _) -> pure ()
+            other -> assertFailure ("expected MarshalError clickhouse, got: " <> show other)
+      , testCase "an unknown clickhouse log level is refused" $
+          case decodeDatabase (alteredClickhouseLogs "\"trace\"" "\"loud\"") of
+            Left (MarshalError "clickhouse" _) -> pure ()
+            other -> assertFailure ("expected MarshalError clickhouse, got: " <> show other)
       , testCase "explicit logical key survives a database rename and JSON round-trip" $ do
           let stable = pgDb & #logicalKey .~ Just (unsafe (mkLogicalKey "primary"))
               renamed = stable & #name .~ unsafe (mkDatabaseName "pg-renamed")
@@ -807,6 +842,10 @@ databaseTests =
           pure (fromStrict (renderDatabasePvc clickhouseDb))
       , goldenVsString "renderDatabaseConfigMap clickhouse" "test/golden/db-clickhouse.configmap.yaml" $
           pure (fromStrict (renderDatabaseConfigMap clickhouseDb))
+      , goldenVsString "renderStatefulSet clickhouse, every setting changed" "test/golden/db-clickhouse-logs.statefulset.yaml" $
+          pure (fromStrict (renderStatefulSet clickhouseLogsDb))
+      , goldenVsString "renderDatabaseConfigMap clickhouse, every setting changed" "test/golden/db-clickhouse-logs.configmap.yaml" $
+          pure (fromStrict (renderDatabaseConfigMap clickhouseLogsDb))
       ]
   ]
 

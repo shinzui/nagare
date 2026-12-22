@@ -10,7 +10,7 @@ import Data.Generics.Labels ()
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Map.Strict qualified as Map
 import Nagare.Cluster.GcsJob (StoreBackend (GcsBackend))
-import Nagare.Dsl.Database (Database (Database), Engine (Postgres), defaultEngineVersion, mkDatabaseName)
+import Nagare.Dsl.Database (Database (Database), Engine (Postgres), defaultClickHouseServer, defaultEngineVersion, mkDatabaseName)
 import Nagare.Dsl.Prelude hiding ((<.>))
 import Nagare.Dsl.Types qualified as Dsl
 import Nagare.Inventory.BackupFreshness (RecoveryPointObjective (..))
@@ -57,6 +57,7 @@ backupObjectiveTests =
         (ok (Dsl.mkQuantity "10Gi"))
         Nothing
         Dsl.Retain
+        defaultClickHouseServer
     recovery = RecoveryIntent (ok (mkName "backup")) (mkSecretRef (ok (mkName "db-password")) (ok (mkName "v1")) :| [])
     direct = DatabaseDirectInput db owner cluster Nothing recovery (SourceLocation "database" "postgres")
     backupId = ok (databaseResourceId owner (ok (mkName "backup")) db)

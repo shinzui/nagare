@@ -22,7 +22,7 @@ import Data.Map.Strict qualified as Map
 import Data.Text (Text)
 import Data.Text.Encoding qualified as TE
 import Nagare.Cluster.GcsJob (StoreBackend (GcsBackend))
-import Nagare.Dsl.Database (Database (Database), Engine (Postgres), defaultEngineVersion, mkDatabaseName)
+import Nagare.Dsl.Database (Database (Database), Engine (Postgres), defaultClickHouseServer, defaultEngineVersion, mkDatabaseName)
 import Nagare.Dsl.Prelude hiding ((.=))
 import Nagare.Dsl.Types qualified as Dsl
 import Nagare.Inventory.Backup (ManualBackupRequest (..), compileManualBackupScope, manualBackupSourceIds)
@@ -129,6 +129,7 @@ restoreFixture =
         (checked (Dsl.mkQuantity "1Gi"))
         Nothing
         Dsl.Retain
+        defaultClickHouseServer
     recovery =
       RecoveryIntent
         (checked (mkName "backup"))

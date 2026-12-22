@@ -10,7 +10,7 @@ import Data.Maybe (isJust, isNothing, mapMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Nagare.Cluster.GcsJob (StoreBackend (GcsBackend))
-import Nagare.Dsl.Database (Database (Database), Engine (Postgres, Redis), defaultEngineVersion, mkDatabaseName)
+import Nagare.Dsl.Database (Database (Database), Engine (Postgres, Redis), defaultClickHouseServer, defaultEngineVersion, mkDatabaseName)
 import Nagare.Dsl.Prelude
 import Nagare.Dsl.Types qualified as Dsl
 import Nagare.Inventory.Adapters.KubernetesCollection (collectionKinds, collectionPathPrefix)
@@ -92,7 +92,7 @@ inventoryKindTotalityTests =
         ]
     direct engine =
       DatabaseDirectInput
-        (Database (known (mkDatabaseName "kinds")) Nothing engine (defaultEngineVersion engine) (known (Dsl.mkNamespace "default")) (known (Dsl.mkQuantity "1Gi")) Nothing Dsl.Retain)
+        (Database (known (mkDatabaseName "kinds")) Nothing engine (defaultEngineVersion engine) (known (Dsl.mkNamespace "default")) (known (Dsl.mkQuantity "1Gi")) Nothing Dsl.Retain defaultClickHouseServer)
         owner
         (mintResourceId owner (known (mkLogicalKey "cluster")) (known (mkName "cluster")))
         Nothing

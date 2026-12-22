@@ -18,7 +18,7 @@ import Nagare.Dsl.Access
 import Nagare.Dsl.Application
 import Nagare.Dsl.Broker
 import Nagare.Dsl.Config (encodeApplication, encodeDeployment)
-import Nagare.Dsl.Database (Database (..), Engine (..), mkDatabaseName, mkEngineVersion)
+import Nagare.Dsl.Database (Database (..), Engine (..), defaultClickHouseServer, mkDatabaseName, mkEngineVersion)
 import Nagare.Dsl.Load (LoadError (..), decodeApplication, decodeDeployment, loadApplication)
 import Nagare.Dsl.Prelude
 import Nagare.Dsl.Presets (webService)
@@ -62,6 +62,7 @@ kizashiDb =
     , size = unsafe (mkQuantity "10Gi")
     , resources = Nothing
     , retention = Retain
+    , clickhouse = defaultClickHouseServer
     }
 
 kizashiServe :: Deployment

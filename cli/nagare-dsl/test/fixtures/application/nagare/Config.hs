@@ -70,6 +70,7 @@ applicationConfig = do
           , DB.size = dbSize
           , DB.resources = Nothing
           , DB.retention = Retain
+          , DB.clickhouse = DB.defaultClickHouseServer
           }
 
   svc <- webService "kizashi-serve" sharedImage

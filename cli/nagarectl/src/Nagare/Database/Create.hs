@@ -31,6 +31,7 @@ import Nagare.Dsl.Database
   ( Database (..)
   , Engine (..)
   , dbSecretName
+  , defaultClickHouseServer
   , defaultEngineVersion
   , engineToken
   , engineVersionText
@@ -100,6 +101,7 @@ buildDatabase eng nameT params = do
       , size = size'
       , resources = res'
       , retention = Retain
+      , clickhouse = defaultClickHouseServer
       }
 
 buildResources :: Maybe Text -> Maybe Text -> Either Text (Maybe Resources)

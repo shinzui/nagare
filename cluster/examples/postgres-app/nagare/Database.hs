@@ -8,7 +8,7 @@ module Main (main) where
 
 import Data.Bifunctor (first)
 import Nagare.Dsl.Config (emitDatabase)
-import Nagare.Dsl.Database (Database (..), Engine (..), mkDatabaseName, mkEngineVersion)
+import Nagare.Dsl.Database (Database (..), Engine (..), defaultClickHouseServer, mkDatabaseName, mkEngineVersion)
 import Nagare.Dsl.Types (RetentionPolicy (..), defaultNamespace, mkQuantity)
 
 database :: Either String Database
@@ -26,6 +26,7 @@ database = do
       , size = size'
       , resources = Nothing
       , retention = Retain
+      , clickhouse = defaultClickHouseServer
       }
 
 main :: IO ()

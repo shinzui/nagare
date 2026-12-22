@@ -19,7 +19,7 @@ import InventoryAdminApiSpec (inventoryAdminApiTests)
 import InventoryCloudflareTunnelSpec (inventoryCloudflareTunnelTests)
 import InventoryLifecycleEventsSpec (inventoryLifecycleEventsTests)
 import Nagare.Cluster.GcsJob (MinioRef (..), StoreBackend (..))
-import Nagare.Dsl.Database (Database (Database), Engine (Postgres), defaultEngineVersion, mkDatabaseName)
+import Nagare.Dsl.Database (Database (Database), Engine (Postgres), defaultClickHouseServer, defaultEngineVersion, mkDatabaseName)
 import Nagare.Dsl.Prelude hiding ((.=))
 import Nagare.Dsl.Types qualified as Dsl
 import Nagare.Inventory.Adapter (Adapter (..), AdapterExecution (AdapterEffectCompleted), OperationAction (CreateResource), PlannedOperation (..), ResourceObservation (ConfirmedAbsent), observationSet)
@@ -341,6 +341,7 @@ inventoryAuthTests =
                 (ok (Dsl.mkQuantity "5Gi"))
                 Nothing
                 Dsl.Retain
+                defaultClickHouseServer
             recovery =
               RecoveryIntent
                 (ok (mkName "backup"))
@@ -385,6 +386,7 @@ inventoryAuthTests =
                 (ok (Dsl.mkQuantity "5Gi"))
                 Nothing
                 Dsl.Retain
+                defaultClickHouseServer
             recovery =
               RecoveryIntent
                 (ok (mkName "backup"))

@@ -11,7 +11,7 @@ import Data.Map.Strict qualified as Map
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import Nagare.Cluster.GcsJob (StoreBackend (GcsBackend))
-import Nagare.Dsl.Database (Database (Database), Engine (..), defaultEngineVersion, mkDatabaseName)
+import Nagare.Dsl.Database (Database (Database), Engine (..), defaultClickHouseServer, defaultEngineVersion, mkDatabaseName)
 import Nagare.Dsl.Prelude
 import Nagare.Dsl.Types qualified as Dsl
 import Nagare.Inventory.Adapters.KubernetesRuntime (collectionDeleteRequest)
@@ -42,6 +42,7 @@ inventoryCompanionCollectionTests =
                 (ok (Dsl.mkQuantity "1Gi"))
                 Nothing
                 Dsl.Retain
+                defaultClickHouseServer
             recovery =
               RecoveryIntent
                 (ok (mkName "backup"))

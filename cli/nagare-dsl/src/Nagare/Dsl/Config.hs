@@ -160,9 +160,21 @@ databaseJSON db =
       , "retention" .= retentionToken (db ^. #retention)
       ]
         <> maybe [] (\key -> ["logicalKey" .= logicalKeyText key]) (db ^. #logicalKey)
+        -- Emitted only when changed, so an existing declaration keeps its bytes.
+        <> ["clickhouse" .= clickHouseServerJSON (db ^. #clickhouse) | db ^. #clickhouse /= defaultClickHouseServer]
     )
   where
     res = db ^. #resources
+    clickHouseServerJSON server =
+      object
+        [ "maxServerMemoryMiB" .= clickHouseMemoryMiB (server ^. #maxServerMemory)
+        , "logs"
+            .= object
+              [ "metricLog" .= (server ^. #logs . #metricLog)
+              , "traceLog" .= (server ^. #logs . #traceLog)
+              , "level" .= clickHouseLogLevelToken (server ^. #logs . #level)
+              ]
+        ]
     retentionToken Retain = "Retain" :: Text
     retentionToken Delete = "Delete"
 

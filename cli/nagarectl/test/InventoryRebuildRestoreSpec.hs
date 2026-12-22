@@ -22,7 +22,7 @@ import Data.Text.Encoding qualified as TE
 import Data.Yaml qualified as Yaml
 import Nagare.Cluster.GcsJob (StoreBackend (GcsBackend), storeObjectUrl)
 import Nagare.Database.Restore (RestoreJobInputs (..), renderRebuildRestoreJob)
-import Nagare.Dsl.Database (Database (Database), Engine (..), defaultEngineVersion, mkDatabaseName)
+import Nagare.Dsl.Database (Database (Database), Engine (..), defaultClickHouseServer, defaultEngineVersion, mkDatabaseName)
 import Nagare.Dsl.Prelude hiding ((.=))
 import Nagare.Dsl.Types qualified as Dsl
 import Nagare.Inventory.Backup (ScheduledBackupReceipt (..))
@@ -208,6 +208,7 @@ engineDatabase engine =
         (Fixtures.ok (Dsl.mkQuantity "1Gi"))
         Nothing
         Dsl.Retain
+        defaultClickHouseServer
     recovery = RecoveryIntent (Fixtures.ok (mkName "backup")) (mkSecretRef (Fixtures.ok (mkName "nagare-db-db")) (Fixtures.ok (mkName "v1")) :| [])
 
 member :: ScopeDeclaration -> Text -> ResourceId

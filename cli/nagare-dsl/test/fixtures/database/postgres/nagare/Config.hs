@@ -28,6 +28,7 @@ database = do
       , size = sz
       , resources = Nothing
       , retention = Retain
+      , clickhouse = defaultClickHouseServer
       }
 
 main :: IO ()

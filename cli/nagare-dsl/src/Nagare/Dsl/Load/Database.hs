@@ -17,9 +17,16 @@ import Data.ByteString (ByteString)
 import Data.Generics.Labels ()
 import Data.Text qualified as Text
 import Nagare.Dsl.Database
-  ( Database (..)
+  ( ClickHouseLogs (..)
+  , ClickHouseServer (..)
+  , Database (..)
+  , Engine (ClickHouse)
+  , defaultClickHouseServer
+  , engineToken
+  , mkClickHouseMemoryMiB
   , mkDatabaseName
   , mkEngineVersion
+  , parseClickHouseLogLevel
   , parseEngine
   )
 import Nagare.Dsl.Load.Error (LoadError (..))
@@ -48,8 +55,27 @@ data JsonDatabase = JsonDatabase
   , cpuLimit :: !(Maybe Text)
   , memoryLimit :: !(Maybe Text)
   , retention :: !(Maybe Text)
+  , clickhouse :: !(Maybe JsonClickHouse)
   }
   deriving stock (Generic, Eq, Show)
+
+-- | The optional @clickhouse@ object, its nested @logs@ flattened.
+data JsonClickHouse = JsonClickHouse
+  { maxServerMemoryMiB :: !Int
+  , metricLog :: !Bool
+  , traceLog :: !Bool
+  , level :: !Text
+  }
+  deriving stock (Generic, Eq, Show)
+
+instance FromJSON JsonClickHouse where
+  parseJSON = withObject "clickhouse" $ \o -> do
+    logs' <- o .: "logs"
+    JsonClickHouse
+      <$> o .: "maxServerMemoryMiB"
+      <*> logs' .: "metricLog"
+      <*> logs' .: "traceLog"
+      <*> logs' .: "level"
 
 instance FromJSON JsonDatabase where
   parseJSON = withObject "Database" $ \o ->
@@ -65,6 +91,7 @@ instance FromJSON JsonDatabase where
       <*> o .:? "cpuLimit"
       <*> o .:? "memoryLimit"
       <*> o .:? "retention"
+      <*> o .:? "clickhouse"
 
 toDatabase :: JsonDatabase -> Either LoadError Database
 toDatabase j = do
@@ -81,6 +108,12 @@ toDatabase j = do
     "Retain" -> Right Retain
     "Delete" -> Right Delete
     other -> Left (MarshalError "retention" ("unknown retention policy: " <> other))
+  clickhouse' <- case j ^. #clickhouse of
+    Nothing -> Right defaultClickHouseServer
+    Just server
+      | eng' == ClickHouse -> toClickHouseServer server
+      | otherwise ->
+          Left (MarshalError "clickhouse" ("only a clickhouse database takes this key; the engine is " <> engineToken eng'))
   Right
     Database
       { name = name'
@@ -91,6 +124,19 @@ toDatabase j = do
       , size = size'
       , resources = res'
       , retention = ret'
+      , clickhouse = clickhouse'
+      }
+
+toClickHouseServer :: JsonClickHouse -> Either LoadError ClickHouseServer
+toClickHouseServer j = do
+  memory' <- first (MarshalError "clickhouse") $ mkClickHouseMemoryMiB (j ^. #maxServerMemoryMiB)
+  level' <- case parseClickHouseLogLevel (j ^. #level) of
+    Just l -> Right l
+    Nothing -> Left (MarshalError "clickhouse" ("unknown log level: " <> j ^. #level))
+  Right
+    ClickHouseServer
+      { maxServerMemory = memory'
+      , logs = ClickHouseLogs {metricLog = j ^. #metricLog, traceLog = j ^. #traceLog, level = level'}
       }
 
 toDbResources :: JsonDatabase -> Either LoadError (Maybe Resources)

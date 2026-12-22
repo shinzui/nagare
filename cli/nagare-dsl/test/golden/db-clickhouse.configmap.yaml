@@ -15,4 +15,99 @@ data:
       <access_control_improvements>
         <enable_read_write_grants>true</enable_read_write_grants>
       </access_control_improvements>
+      <logger>
+        <level>information</level>
+        <size>100M</size>
+        <count>3</count>
+      </logger>
+      <metric_log remove="1"/>
+      <trace_log remove="1"/>
+      <text_log>
+        <level>information</level>
+        <partition_by>event_date</partition_by>
+        <ttl>event_date + INTERVAL 7 DAY DELETE</ttl>
+      </text_log>
+      <asynchronous_metric_log>
+        <partition_by>event_date</partition_by>
+        <ttl>event_date + INTERVAL 3 DAY DELETE</ttl>
+      </asynchronous_metric_log>
+      <opentelemetry_span_log>
+        <engine>ENGINE = MergeTree PARTITION BY finish_date ORDER BY (finish_date, finish_time_us) TTL finish_date + INTERVAL 7 DAY DELETE</engine>
+      </opentelemetry_span_log>
+      <query_log>
+        <partition_by>event_date</partition_by>
+        <ttl>event_date + INTERVAL 7 DAY DELETE</ttl>
+      </query_log>
+      <query_thread_log>
+        <partition_by>event_date</partition_by>
+        <ttl>event_date + INTERVAL 7 DAY DELETE</ttl>
+      </query_thread_log>
+      <query_views_log>
+        <partition_by>event_date</partition_by>
+        <ttl>event_date + INTERVAL 7 DAY DELETE</ttl>
+      </query_views_log>
+      <part_log>
+        <partition_by>event_date</partition_by>
+        <ttl>event_date + INTERVAL 7 DAY DELETE</ttl>
+      </part_log>
+      <background_schedule_pool_log>
+        <partition_by>event_date</partition_by>
+        <ttl>event_date + INTERVAL 7 DAY DELETE</ttl>
+      </background_schedule_pool_log>
+      <error_log>
+        <partition_by>event_date</partition_by>
+        <ttl>event_date + INTERVAL 7 DAY DELETE</ttl>
+      </error_log>
+      <instrumentation_trace_log>
+        <partition_by>event_date</partition_by>
+        <ttl>event_date + INTERVAL 7 DAY DELETE</ttl>
+      </instrumentation_trace_log>
+      <query_metric_log>
+        <partition_by>event_date</partition_by>
+        <ttl>event_date + INTERVAL 7 DAY DELETE</ttl>
+      </query_metric_log>
+      <iceberg_metadata_log>
+        <partition_by>event_date</partition_by>
+        <ttl>event_date + INTERVAL 7 DAY DELETE</ttl>
+      </iceberg_metadata_log>
+      <delta_lake_metadata_log>
+        <partition_by>event_date</partition_by>
+        <ttl>event_date + INTERVAL 7 DAY DELETE</ttl>
+      </delta_lake_metadata_log>
+      <crash_log>
+        <partition_by>event_date</partition_by>
+        <ttl>event_date + INTERVAL 7 DAY DELETE</ttl>
+      </crash_log>
+      <processors_profile_log>
+        <partition_by>event_date</partition_by>
+        <ttl>event_date + INTERVAL 7 DAY DELETE</ttl>
+      </processors_profile_log>
+      <asynchronous_insert_log>
+        <partition_by>event_date</partition_by>
+        <ttl>event_date + INTERVAL 7 DAY DELETE</ttl>
+      </asynchronous_insert_log>
+      <backup_log>
+        <partition_by>event_date</partition_by>
+        <ttl>event_date + INTERVAL 7 DAY DELETE</ttl>
+      </backup_log>
+      <s3queue_log>
+        <partition_by>event_date</partition_by>
+        <ttl>event_date + INTERVAL 7 DAY DELETE</ttl>
+      </s3queue_log>
+      <blob_storage_log>
+        <partition_by>event_date</partition_by>
+        <ttl>event_date + INTERVAL 7 DAY DELETE</ttl>
+      </blob_storage_log>
+      <aggregated_zookeeper_log>
+        <partition_by>event_date</partition_by>
+        <ttl>event_date + INTERVAL 7 DAY DELETE</ttl>
+      </aggregated_zookeeper_log>
+      <zookeeper_log>
+        <partition_by>event_date</partition_by>
+        <ttl>event_date + INTERVAL 7 DAY DELETE</ttl>
+      </zookeeper_log>
+      <zookeeper_connection_log>
+        <partition_by>event_date</partition_by>
+        <ttl>event_date + INTERVAL 7 DAY DELETE</ttl>
+      </zookeeper_connection_log>
     </clickhouse>
