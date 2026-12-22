@@ -84,7 +84,7 @@ WHERE database = 'system' AND engine LIKE '%MergeTree' AND name LIKE '%\_log'
 
 ## Progress
 
-- [ ] M1: `Database` carries `clickhouse`, the loader and emitter round-trip it, and the
+- [x] M1: `Database` carries `clickhouse`, the loader and emitter round-trip it, and the
   renderer produces the two proven configurations. The default ClickHouse StatefulSet golden's
   `nagare.dev/config-digest` is `c310ed6c41344a87746ca915373232cd33435ba722b6bc215dba550b5275f9eb`
   and the new larger-server golden's (4 GiB cap, both logs, trace level) is
@@ -92,15 +92,26 @@ WHERE database = 'system' AND engine LIKE '%MergeTree' AND name LIKE '%\_log'
   A `clickhouse` key on a PostgreSQL or Redis database is refused at load, and so is a cap below
   512 MiB. No
   Postgres or Redis golden moves. `just gate-commit` is green.
+  Done 2026-12-21, commit 79f2c297: both digests match, and `just mutation-check` selects none of
+  the 222 records.
 - [ ] M2: The native proof passes on a `mode=local` context with the packaged `nagarectl`:
   `just local-app-database-smoke <context>` updates an existing `smoke-ch` (or creates one), and
-  drops the log tables the update left behind, and its new step 8c shows no system log without a TTL, no `metric_log` or `trace_log`, no debug or
-  trace line in `text_log` or the file log, no stale log table after the documented cleanup, and
+  drops the log tables the update left behind, and its new step 8c shows no system log without a
+  TTL, no `metric_log` or `trace_log`, no debug or trace line in `text_log` or the file log, no stale log table after the documented cleanup, and
   no `MEMORY_LIMIT_EXCEEDED`. The run ends in `app-database smoke: PASS`.
-- [ ] M3: `docs/user/managed-databases.md` describes the bounded logs, the
+  Partial, 2026-12-21, on local context `ep40` with the CLI packaged at 1e0ab1a8. All of this
+  plan's own checks pass: the reviewed update of a 19-day-old `smoke-ch`, 13 stale tables dropped,
+  and step 8c. The last refusal at the server cap was two seconds before the drop; 61 seconds after
+  8b's restart there were none, the system logs held 2.28 MiB, and the largest merge of the last
+  five minutes peaked at 26 MiB. The `PASS` came from a run resumed at 8a: steps 7c and 8 (EP-290's
+  chain ingestion and `server status` grading) failed because that context holds more than 1,000
+  backup objects per server, which the local listing refuses. Remaining: those two steps on a
+  fresh local context.
+- [x] M3: `docs/user/managed-databases.md` describes the bounded logs, the
   `clickhouse` field, the one-time update of an existing server and the cleanup commands; the examples and
   the guide's declaration carry the new field; IR-63 is `in-progress`; `just gate-fast` is green
   and the work is landed with `just land`.
+  Done 2026-12-21: `just gate-fast` is green at 6f0cbe46; landed with the commit that records this.
 - [ ] Intranet (release work, needs the operator's go-ahead): `labs-clickhouse` on `tan-ng-labs`
   takes the configuration through a reviewed `db create` update, its stale tables are dropped,
   and one hour later `system.errors` has no `MEMORY_LIMIT_EXCEEDED`. IR-63 is then `completed`.

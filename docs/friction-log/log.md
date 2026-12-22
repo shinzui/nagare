@@ -2,6 +2,9 @@
 
 ## 2026-12-22
 
+* **Addition**: FRIC-30 records detour tooling friction with mori://shinzui/nagare: Backup receipts are unreadable on a local context past 1,000 objects
+
+
 * **Update**: FRIC-29 resolved: Resolved by correcting the documented command
 
 * **Addition**: FRIC-29 records nuisance tooling friction with mori://shinzui/nagare: Accepting a golden sample exits 1 because most suite shards reject --accept
