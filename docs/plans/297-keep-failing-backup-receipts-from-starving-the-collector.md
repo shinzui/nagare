@@ -10,6 +10,12 @@ provenance:
     model: "gpt-6.3-astra"
     harness: "codex-cli"
     at: 2026-12-22T04:20:42Z
+  revisions:
+    - model: "claude-opus-5-6"
+      harness: "claude-code"
+      at: 2026-12-22T05:07:34Z
+      mode: "implement"
+      note: "M1 to M3 implemented; M4 probe explained the intranet mismatch, live proof open"
 ---
 
 # Keep failing backup receipts from starving the collector
@@ -37,13 +43,15 @@ does not change the backup producer, retention, restore, ingestion authority, or
 
 ## Progress
 
-- [ ] M1. Reproduce starvation on v0.33.0 and publish every small current backup within two cycles on the fix, with correct archive charges and freshness grades (AC-1 through AC-3).
-- [ ] M2. Resolve metadata mismatches against accepted history, with durable waits or one definitive failure, including across restart and overlapping collectors (AC-5, local proof).
-- [ ] M3. Show sustained lack of progress and its cause in the worker, then show automatic recovery (AC-4).
-- [ ] M4. Explain the intranet mismatch, account for all 64 runs and confirm resumed publication for running schedules (AC-5, live proof).
+- [x] M1. Reproduce starvation on v0.33.0 and publish every small current backup within two cycles on the fix, with correct archive charges and freshness grades (AC-1 through AC-3). 2026-12-21: the four `IR68` tests fail on v0.33.0 ("every valid run is published by the second cycle": expected three completions, got none; AC-3 got no grade) and pass on the fix, with the `turns` group for rotation, oversized archives, ties and restart.
+- [x] M2. Resolve metadata mismatches against accepted history, with durable waits or one definitive failure, including across restart and overlapping collectors (AC-5, local proof). 2026-12-21: the `metadata` group passes, including states of versions 1 and 2, more than 256 waits, overlap and restart; a rescheduled and suspended app database's older runs verify through accepted history and a merely reviewed revision authorizes nothing. A GCS download longer than the old deadline completes while bytes arrive and fails once they stop.
+- [x] M3. Show sustained lack of progress and its cause in the worker, then show automatic recovery (AC-4). 2026-12-21: the two `IR-68` worker tests pass at 0, 1,799 and 1,800 seconds, with the AC-4 lines, one log line per diagnosis and recovery; all 46 admin API tests pass.
+- [ ] M4. Explain the intranet mismatch, account for all 64 runs and confirm resumed publication for running schedules (AC-5, live proof). 2026-12-21: the read-only probe explained the mismatch (below) and saved the 64 identities privately. Open until the intranet runs a release with this fix: 0 of the 64 runs have a completion or a permanent failure, and no running schedule has resumed publication.
 
 
 ## Surprises & Discoveries
+
+- 2026-12-21. The 64 intranet receipts are not mismatched. Read at their exact versions with v0.33.0's own code, all 64 carry the same policy revision and metadata digest, those of the older of the schedule's two accepted revisions, and pass every receipt check against it: signature, source identities, address and format. The loader resolves both revisions; they differ only in `scheduleRevision`, from the schedule change that also suspended the CronJob. v0.33.0 tries the current revision first and discards the older one's error, so it reported the current revision's mismatch in place of the real failure. What remains after a passing receipt is the archive read. All 64 archives are present, at 3.9 to 5.3 GB (311 GB together), and the GCS reader gave each whole download the 20-second deadline of a metadata call, about 2 Gbit/s for these. That deadline as the cause is inferred from the code and sizes; the worker's own error was discarded. This added the download fix to M2.
 
 
 ## Decision Log
@@ -51,6 +59,8 @@ does not change the backup producer, retention, restore, ingestion authority, or
 - 2026-12-21. Separate receipt checks from archive admission. Give current runs first access to every other contested cycle and rotate the remaining work. This protects small current backups even when a retry genuinely needs to read a large archive, while leaving large valid backups a way through.
 - 2026-12-21. Require affirmative evidence for a permanent metadata failure. An unknown revision may become accepted later. Remember such a wait separately from timed retries and recheck it when the relevant accepted evidence changes.
 - 2026-12-21. Use 30 minutes of deferred work without verification, the hourly objective's warning age. Report the stall independently of whether the loop executed successfully so operators retain the latest counts and the worker can continue collecting.
+- 2026-12-21. Bound a GCS backup download by 20 seconds without a byte instead of 20 seconds in total. Fair selection alone would have left every archive of a few GB failing for good. Metadata calls and listings keep their total deadline.
+- 2026-12-21. Reserve a cycle for a large archive only once every schedule has had its turn in the round, and never two cycles in a row. This keeps the two-cycle bound for small current runs while a large archive still gets through.
 
 
 ## Outcomes & Retrospective

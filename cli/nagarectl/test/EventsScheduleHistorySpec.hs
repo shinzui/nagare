@@ -4,9 +4,15 @@
 -- three times with a changed CronJob and once more in a review that does not
 -- converge. The lifecycle worker resolves every schedule's converged
 -- revisions at start-up; these tests pin what it accepts and what it reads.
-module EventsScheduleHistorySpec (eventsScheduleHistoryTests) where
+module EventsScheduleHistorySpec
+  ( eventsScheduleHistoryTests
+  , AppDatabaseHistory (..)
+  , coveredAppDatabase
+  )
+where
 
-import AppDatabaseSpec (testCluster)
+import AppDatabaseSpec (alpha, snapshotWith, testCluster)
+import AppDatabaseWorldSpec (adapterFor, setup)
 import Data.ByteString (ByteString)
 import Data.Foldable (for_)
 import Data.Generics.Labels ()
@@ -23,9 +29,11 @@ import Nagare.Cluster.GcsJob (StoreBackend (GcsBackend))
 import Nagare.Dsl.Database (Database (Database), Engine (Postgres), mkDatabaseName, mkEngineVersion)
 import Nagare.Dsl.Prelude hiding ((.=))
 import Nagare.Dsl.Types qualified as Dsl
+import Nagare.Events.Backup (BackupSchedule)
 import Nagare.Events.BackupSources (loadBackupSchedules)
 import Nagare.Events.Store (memoryObjectOps)
 import Nagare.Inventory.Adapter (Adapter (..), AdapterExecution (..), mkAdapterRegistry, observeWithRegistry)
+import Nagare.Inventory.AppDatabase (compileStandaloneAppDatabase)
 import Nagare.Inventory.BackupFreshness (RecoveryPointObjective (..))
 import Nagare.Inventory.DataService (compileStandaloneDatabase)
 import Nagare.Inventory.Database (DatabaseBackupTarget (DatabaseBackupTarget))
@@ -115,6 +123,8 @@ data Run = Run
   , adversary :: !(IORef Adversary)
   , seen :: !(IORef (Map ResourceId (ManagedResource, ByteString)))
   , storeReads :: !(IORef [InventoryRead])
+  , others :: ![Adapter]
+  -- ^ Adapters beside the Kubernetes one; a member no adapter has is left out.
   }
 
 -- | One inventory read, as the store's transport makes it.
@@ -125,6 +135,16 @@ data InventoryRead = ObjectRead !Text | BatchRead !Text | Listing !Text
 -- an unconverged one.
 historyRun :: IO Run
 historyRun = do
+  run <- emptyRun
+  for_ converging $ \revision -> deploy run False revision >>= converged
+  failed <- deploy run True unconverged
+  case failed of
+    Converged _ -> assertFailure "the refused review converged"
+    _ -> pure ()
+  pure run
+
+emptyRun :: IO Run
+emptyRun = do
   base <- memoryObjectOps
   reads' <- newIORef []
   let seenRead entry = modifyIORef' reads' (entry :)
@@ -137,21 +157,28 @@ historyRun = do
           }
   store' <- newObjectStore counted fixtureBinding "schedule-history" Nothing >>= expectRight
   _ <- initializeStore store' fixtureBinding "schedule-history" >>= expectRight
-  run <- Run store' <$> newKubeWorld Set.empty <*> newAdversary [] <*> newIORef Map.empty <*> pure reads'
-  for_ converging $ \revision -> deploy run False revision >>= converged
-  failed <- deploy run True unconverged
-  case failed of
-    Converged _ -> assertFailure "the refused review converged"
-    _ -> pure ()
-  pure run
+  Run store' <$> newKubeWorld Set.empty <*> newAdversary [] <*> newIORef Map.empty <*> pure reads' <*> pure []
 
 -- | Plan, review and apply the three databases at one revision, as `db
 -- deploy --save-plan` then `inventory apply` do; with @refuse@, the
 -- executor refuses every effect, so the review does not converge.
 deploy :: Run -> Bool -> Revision -> IO TransactionResult
-deploy run refuse revision = do
-  let compiledScopes = map (`compiled` revision) databases
-      scopes = map (rebuild . fst) compiledScopes
+deploy run refuse revision = deployScopes run refuse (map (`compiled` revision) databases)
+
+deployScopes :: Run -> Bool -> [(ScopeDeclaration, Map ResourceId (ManagedResource, ByteString))] -> IO TransactionResult
+deployScopes run refuse compiledScopes = do
+  (reviewBundle, members) <- reviewScopes run compiledScopes
+  snapshot <- readStoreSnapshot (store run) >>= expectRight
+  reviewed <- either (assertFailure . show . NE.toList) pure (verifyReview snapshot reviewBundle)
+  reviewMembers <- kubernetesMembersForReview (store run) reviewBundle Map.empty >>= expectRight
+  executor <- worldKubernetesAdapter (fixtureBinding ^. #identity) (Map.union reviewMembers members) (world run) (adversary run)
+  let refusing = if refuse then executor {adapterExecute = \_ _ -> pure (AdapterEffectFailed (KnownNoEffect "refused by the test"))} else executor
+  applyReviewed (store run) (ok (mkAdapterRegistry (refusing : others run))) reviewed >>= expectRight
+
+-- | Plan and publish a review of the scopes, applying nothing.
+reviewScopes :: Run -> [(ScopeDeclaration, Map ResourceId (ManagedResource, ByteString))] -> IO (ReviewBundle, Map ResourceId (ManagedResource, ByteString))
+reviewScopes run compiledScopes = do
+  let scopes = map (rebuild . fst) compiledScopes
       native = Map.map (first keepEdges) (Map.unions (map snd compiledScopes))
   members <- atomicModifyIORef' (seen run) (\earlier -> let every = Map.union native earlier in (every, every))
   history <- loadInventoryHistory (store run) >>= expectRight
@@ -159,22 +186,17 @@ deploy run refuse revision = do
       candidate = ok (composeInventory (ok (mkScopeSnapshot fixtureBinding base (historyReservations history))) (NE.fromList (map ReplaceScope scopes)))
   planning <- loadInventoryPlanningHistory (store run) candidate >>= expectRight
   adapter <- worldKubernetesAdapter (fixtureBinding ^. #identity) members (world run) (adversary run)
-  let registry' = ok (mkAdapterRegistry [adapter])
+  let registry' = ok (mkAdapterRegistry (adapter : others run))
   observations <- observeWithRegistry registry' (requirementsByExecutor (observationRequirements candidate planning)) >>= expectRight
   before <- readStoreSnapshot (store run) >>= expectRight
   let proposal' = ok (planChanges candidate (ok (decideScopeRetirements candidate planning observations)) planning observations)
   reviewBundle <- prepareReview registry' before proposal' >>= expectRight
   _ <- publishReview (store run) reviewBundle >>= expectRight
-  snapshot <- readStoreSnapshot (store run) >>= expectRight
-  reviewed <- either (assertFailure . show . NE.toList) pure (verifyReview snapshot reviewBundle)
-  reviewMembers <- kubernetesMembersForReview (store run) reviewBundle Map.empty >>= expectRight
-  executor <- worldKubernetesAdapter (fixtureBinding ^. #identity) (Map.union reviewMembers members) (world run) (adversary run)
-  let refusing = if refuse then executor {adapterExecute = \_ _ -> pure (AdapterEffectFailed (KnownNoEffect "refused by the test"))} else executor
-  applyReviewed (store run) (ok (mkAdapterRegistry [refusing])) reviewed >>= expectRight
+  pure (reviewBundle, members)
   where
     -- Edges to objects outside these scopes (the cluster's own) are dropped,
     -- as this world holds only the databases.
-    kept identity = Map.member identity (Map.unions (map (snd . (`compiled` revision)) databases))
+    kept identity = Map.member identity (Map.unions (map snd compiledScopes))
     keepEdges resource = resource & #dependencies %~ filter (kept . producer)
     producer = \case
       OrderedAfter identity -> identity
@@ -185,7 +207,7 @@ deploy run refuse revision = do
         mkScopeDeclaration
           (scopeId scope)
           [ ResourceBundle
-              [Managed (keepEdges resource) | bundle <- scopeBundles scope, Managed resource <- declarations bundle]
+              [Managed (keepEdges resource) | bundle <- scopeBundles scope, Managed resource <- declarations bundle, resource ^. #executor `elem` (KubernetesExecutor : map adapterExecutor (others run))]
               []
               []
               []
@@ -198,14 +220,50 @@ converged = \case
   Converged _ -> pure ()
   other -> assertFailure ("the review did not converge: " <> show other)
 
+-- * An app database whose server becomes a chain producer
+
+data AppDatabaseHistory = AppDatabaseHistory
+  { resolved :: ![BackupSchedule]
+  , convergedNative :: ![ByteString]
+  , reviewedOnly :: !ByteString
+  }
+  deriving stock (Generic)
+
+-- | One app database deployed twice with its own schedule firing, once more
+-- after its server's schedule took its backups over, so that its own is
+-- suspended, and once in a review nobody applied.
+coveredAppDatabase :: StoreBackend -> IO AppDatabaseHistory
+coveredAppDatabase store' = do
+  (_, appOps, members) <- setup Postgres id []
+  run <- (\empty -> empty {others = [adapterFor appOps members]}) <$> emptyRun
+  let revisions = [("16", HourlyRecoveryPoint), ("16", DailyRecoveryPoint), ("18", DailyRecoveryPoint)]
+      reviewed = ("18", HourlyRecoveryPoint)
+  for_ revisions $ \revision -> deployScopes run False (scopesAt revision) >>= converged
+  _ <- reviewScopes run (scopesAt reviewed)
+  (found, problems) <- loadBackupSchedules (store run) store' >>= expectRight
+  problems @?= []
+  pure (AppDatabaseHistory found (map cronAt revisions) (cronAt reviewed))
+  where
+    scopesAt (version, objective) = [server, app]
+      where
+        server = compiledOn store' "smoke-pg" (objective, version)
+        app = ok (compileStandaloneAppDatabase (snapshotWith [server] []) (snd server) (DatabaseBackupTarget store' objective) (alpha Postgres) testCluster Nothing recovery (SourceLocation "test" "app-database"))
+    recovery = RecoveryIntent (ok (mkName "backup")) (mkSecretRef (ok (mkName "alpha")) (ok (mkName "v1")) NE.:| [])
+    cronAt revision = case [bytes | (resource, bytes) <- Map.elems (snd (scopesAt revision !! 1)), Kubernetes _ _ kind _ _ <- [resource ^. #address], nameText kind == "cronjob"] of
+      [bytes] -> bytes
+      found -> error ("the app database has " <> show (length found) <> " CronJobs")
+
 -- * The databases
 
 compiled :: Text -> Revision -> (ScopeDeclaration, Map ResourceId (ManagedResource, ByteString))
-compiled name (objective, version) =
+compiled = compiledOn backend
+
+compiledOn :: StoreBackend -> Text -> Revision -> (ScopeDeclaration, Map ResourceId (ManagedResource, ByteString))
+compiledOn target name (objective, version) =
   ok
     ( compileStandaloneDatabase
         (DatabaseDirectInput database (ok (mkScopeId Standalone ("database-" <> name))) testCluster Nothing recovery (SourceLocation "test" name))
-        (DatabaseBackupTarget backend objective)
+        (DatabaseBackupTarget target objective)
     )
   where
     database =

@@ -2,6 +2,7 @@
 
 ## 2026-12-21
 * **Update**: DOC-12: a converged deploy deletes the finished Pods of a task's superseded pre-deploy hook Jobs and keeps the Jobs (IR-66).
+* **Update**: DOC-5, DOC-45: the backup collector verifies current runs before its backlog, fails a contradicted receipt as `schedule-metadata-mismatch`, and reports a stalled collection in its metrics and log (IR-68).
 
 ## 2026-12-02
 * **Update**: EP-290: a PostgreSQL chain server's points are its app databases' recovery points; each app database's own schedule stays suspended as the on-demand template, its status takes the server's grade, and `restore` and `restore-rebuilt` load one app database from a server point.

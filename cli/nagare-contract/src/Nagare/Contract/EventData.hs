@@ -310,7 +310,7 @@ data DatabaseRestoredData = DatabaseRestoredData
   }
   deriving stock (Eq, Show, Generic)
 
-data BackupFailureReasonKind = ReasonBadSignature | ReasonWrongSource | ReasonChangedBytes
+data BackupFailureReasonKind = ReasonBadSignature | ReasonWrongSource | ReasonChangedBytes | ReasonScheduleMetadataMismatch
   deriving stock (Eq, Show, Generic)
 
 -- | @database.backup.failed@: a scheduled run failed verification for a
@@ -545,7 +545,7 @@ instance ToJSON BackupFailedData where toJSON = genericToJSON strictRecord
 instance FromJSON BackupFailedData where parseJSON = genericParseJSON strictRecord
 
 instance ToSchema BackupFailedData where
-  declareNamedSchema proxy = recordSchema proxy <&> schema . description ?~ "The data of database.backup.failed: a scheduled run failed verification for good (bad-signature, wrong-source or changed-bytes). It may still verify later, for example after its signing Secret is rebound, and then publishes database.backup.completed."
+  declareNamedSchema proxy = recordSchema proxy <&> schema . description ?~ "The data of database.backup.failed: a scheduled run failed verification for good (bad-signature, wrong-source, changed-bytes or schedule-metadata-mismatch). It may still verify later, for example after its signing Secret is rebound, and then publishes database.backup.completed."
 
 instance ToJSON FreshnessGradeKind where toJSON = genericToJSON (enumOptions "Grade")
 

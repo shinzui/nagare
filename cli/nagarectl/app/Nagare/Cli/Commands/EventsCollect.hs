@@ -65,8 +65,12 @@ runEventsCollectBackups mctx options = do
              <> showT (outcome ^. #pendingRuns)
              <> " pending"
              <> maybe "" (\at -> " (oldest since " <> stamp at <> ")") (outcome ^. #oldestPending)
+             <> ", "
+             <> showT (outcome ^. #waitingRuns)
+             <> " waiting for accepted evidence"
          ]
-      <> ["  pending run " <> run <> ": " <> reason | (run, reason) <- outcome ^. #failures]
+      <> ["  held back by " <> label <> ": " <> reason | Just (label, reason) <- [outcome ^. #blocking]]
+      <> ["  unverified run " <> run <> ": " <> reason | (run, reason) <- outcome ^. #failures]
       <> ["feed: " <> showT (materialized ^. #published) <> " events published, " <> showT (materialized ^. #count) <> " in the feed"]
       <> ["  the feed waits at " <> reason | Just reason <- [materialized ^. #blocked]]
   where

@@ -33,10 +33,11 @@ import Nagare.Inventory.AcceptedNative (loadObservedAcceptedNativeSelected)
 import Nagare.Inventory.AppDatabase (AppDatabaseScheduleSource (..), appDatabaseScheduleSource, chainSchedule, scheduleSuspended)
 import Nagare.Inventory.Backup (ScheduledReceiptExpectation (..), scheduledReceiptExpectationFromCronJob)
 import Nagare.Inventory.BackupReceipt (scheduledAppDatabaseReceiptExpectationFromCronJob)
+import Nagare.Inventory.Digest (contentDigest)
 import Nagare.Inventory.Journal (decodeJournalEvent)
 import Nagare.Inventory.Plan.History (loadInventoryHistoryAt)
 import Nagare.Inventory.Plan.Types (InventoryHistory (..), historyReservations)
-import Nagare.Inventory.ScheduleHistory (convergedDesiredRevisions, convergedScheduleRevisionsFromReviews)
+import Nagare.Inventory.ScheduleHistory (convergedDesiredRevisions, convergedScheduleHistory)
 import Nagare.Inventory.ScheduledStatus (ScheduledStatusKind (..), ScheduledStatusSource (..), scheduledStatusSources)
 import Nagare.Inventory.Store (HeadManifest (..), InventoryStore, ScopeRevision, readHead, readJournalPrefix, revisionGeneration)
 import Nagare.Resource.Inventory
@@ -86,12 +87,14 @@ loadBackupSchedules store backend = do
     build accepted reviews covered (label', Right found) = case Map.lookup (found ^. #cron . #identity) accepted of
       Nothing -> pure (Left (label', "the accepted CronJob has no native bytes"))
       Just (_, cronBytes) -> do
-        historical <- convergedScheduleRevisionsFromReviews store reviews (found ^. #cron)
+        historical <- convergedScheduleHistory store reviews (found ^. #cron)
         let expect = expectationFor found
         pure $ do
           current <- first ((,) label') (expect cronBytes)
           older <- first ((,) label') historical
-          let expectations = current : [e | bytes <- older, Right e <- [expect bytes], e /= current]
+          let read' = [(contentDigest bytes, expect bytes) | bytes <- older ^. #revisions]
+              expectations = current : [e | (_, Right e) <- read', e /= current]
+              unusable = [(digest, "its native bytes are missing") | digest <- older ^. #missing] <> [(digest, reason) | (digest, Left reason) <- read']
               objectPrefix = scheduledObjectPrefix current
           keyPrefix <- maybe (Left (label', "the schedule uploads outside the backup bucket")) Right (T.stripPrefix (storeObjectUrl backend "") objectPrefix)
           pure
@@ -106,6 +109,7 @@ loadBackupSchedules store backend = do
               , signing = found ^. #signing
               , source = ResourceRef (found ^. #owner) (Just (found ^. #stateful)) Nothing (Just (found ^. #statefulUid))
               , graded = not (covered found cronBytes)
+              , unusable
               }
     expectationFor found = case found ^. #kind of
       DatabaseSchedule -> scheduledReceiptExpectationFromCronJob backend (found ^. #namespace) (found ^. #name) (found ^. #statefulUid) (found ^. #pvcUid)

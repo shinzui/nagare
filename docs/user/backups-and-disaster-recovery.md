@@ -581,10 +581,15 @@ collection, treating the backups present at that moment as already seen.
 A run that fails verification (a bad signature, a source that is not the
 recorded incarnation, changed or missing bytes) is reported as pending with
 its reason and is never published as completed. A bad signature, a source
-that is not the recorded incarnation or changed bytes publishes
-`database.backup.failed` once; a missing archive or an unreadable key is
-retried quietly, since a later cycle may verify the run. A run reported failed
+that is not the recorded incarnation, changed bytes, or schedule metadata that
+contradicts the accepted revision the receipt names (`schedule-metadata-mismatch`)
+publishes `database.backup.failed` once; a missing archive or an unreadable key is
+retried quietly, since a later cycle may verify the run. A receipt naming a
+revision the inventory has not accepted waits, without retries, until the
+schedule's accepted history changes. A run reported failed
 can still complete later, for example after its signing Secret is rebound.
+Each schedule's newest run is verified before its backlog, and an archive larger
+than the 256 MiB a cycle reads is verified alone in a cycle of its own.
 Every cycle grades each schedule's newest verified recovery point against its
 signed `hourly` or `daily` objective, and a grade that moves between `fresh`,
 `deteriorating` and `breached` publishes `database.backup.freshness.changed`.

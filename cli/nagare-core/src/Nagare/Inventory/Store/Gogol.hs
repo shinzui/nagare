@@ -18,6 +18,7 @@ module Nagare.Inventory.Store.Gogol
   , newGogolDiscoveryWithToken
   , quotaProjectFor
   , gogolVersionedReader
+  , mediaStallLimit
   , newGogolVersionedReaderWithToken
   )
 where
@@ -25,7 +26,7 @@ where
 import Conduit (runConduit, (.|))
 import Conduit qualified
 import Control.Concurrent (threadDelay)
-import Control.Concurrent.Async (mapConcurrently)
+import Control.Concurrent.Async (mapConcurrently, race)
 import Control.Concurrent.MVar (modifyMVar, newMVar)
 import Control.Exception (Handler (..), IOException, catches)
 import Control.Monad (foldM)
@@ -35,6 +36,7 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as LBS
 import Data.Char (isAsciiLower, isControl, isDigit)
+import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.Int (Int64)
 import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
@@ -78,9 +80,13 @@ data Failure = Failure !(Maybe Int)
 -- SDK exceptions can carry bearer tokens in requests and private response bytes.
 -- Keep only the HTTP status, and never catch cancellation as an ordinary failure.
 attempt :: IO a -> IO (Either Failure a)
-attempt action = do
+attempt = attemptWithin (timeout 20000000)
+
+-- | 'attempt' under another bound, which answers 'Nothing' when it is passed.
+attemptWithin :: (IO (Either Failure a) -> IO (Maybe (Either Failure a))) -> IO a -> IO (Either Failure a)
+attemptWithin bound action = do
   bounded <-
-    timeout 20000000 $
+    bound $
       (Right <$> action)
         `catches` [ Handler $ \(err :: G.Error) ->
                       pure
@@ -422,10 +428,19 @@ gogolLocation = location
 -- | In-process reads of one backup bucket (EP-233): every live generation
 -- under a bucket-relative prefix, through a complete paginated listing, and
 -- a media download of one exact generation. Listing requests are traced as
--- the bucket's; no subprocess runs.
-gogolVersionedReader :: IO StorageEnv -> Text -> Maybe Text -> VersionedReader
-gogolVersionedReader environment bucket quota = VersionedReader list readAt
+-- the bucket's; no subprocess runs. A download may take as long as it keeps
+-- receiving: it fails after @stallLimit@ microseconds without a byte. Under a
+-- total deadline an archive of a few GB could never be read (IR-68).
+gogolVersionedReader :: Int -> IO StorageEnv -> Text -> Maybe Text -> VersionedReader
+gogolVersionedReader stallLimit environment bucket quota = VersionedReader list readAt
   where
+    advancing received action = either (const Nothing) Just <$> race watch action
+      where
+        watch = do
+          before <- readIORef received
+          threadDelay stallLimit
+          after <- readIORef received
+          when (after /= before) watch
     sdk :: (StorageEnv -> IO a) -> IO (Either Failure a)
     sdk action = attempt (environment >>= action . Env.configure (G.serviceTimeout ?~ 20))
     list prefix = pages Set.empty [] Nothing
@@ -456,20 +471,27 @@ gogolVersionedReader environment bucket quota = VersionedReader list readAt
       [(gen, "")] | gen > (0 :: Int64) -> do
         -- Stream the body to the file: a backup archive can be larger than the
         -- lifecycle worker's memory limit (a 999 MiB one OOM-killed it at 2Gi).
+        received <- newIORef (0 :: Integer)
         result <-
-          traced MediaRequest BucketObjects (Just . fromIntegral) . sdk $ \env ->
+          traced MediaRequest BucketObjects (Just . fromIntegral) . attemptWithin (advancing received) $ do
+            env <- Env.configure (G.serviceTimeout ?~ 20) <$> environment
             G.runResourceT $ do
               body <- G.download env ((S.newStorageObjectsGet bucket (encodePart key)) {Get.generation = Just gen, Get.userProject = quota})
-              runConduit (body .| Conduit.sinkFile path)
+              runConduit (body .| Conduit.iterMC (\chunk -> liftIO (modifyIORef' received (+ toInteger (BS.length chunk)))) .| Conduit.sinkFile path)
               liftIO (getFileSize path)
         case result of
           Left _ -> pure (Left "backup object generation could not be downloaded")
           Right size -> pure (Right (StoredObject version size))
       _ -> pure (Left "backup object generation is invalid")
 
+-- | How long a backup download may receive nothing: the deadline of any other
+-- storage call.
+mediaStallLimit :: Int
+mediaStallLimit = 20000000
+
 -- | 'gogolVersionedReader' over a command-local token source, as
 -- 'newGogolObjectOpsWithToken' builds its environment.
-newGogolVersionedReaderWithToken :: IO Text -> (StorageEnv -> StorageEnv) -> Text -> Maybe Text -> IO VersionedReader
-newGogolVersionedReaderWithToken token configureEnv bucket quota = do
+newGogolVersionedReaderWithToken :: Int -> IO Text -> (StorageEnv -> StorageEnv) -> Text -> Maybe Text -> IO VersionedReader
+newGogolVersionedReaderWithToken stallLimit token configureEnv bucket quota = do
   environment <- tokenEnvironment token configureEnv
-  pure (gogolVersionedReader environment bucket quota)
+  pure (gogolVersionedReader stallLimit environment bucket quota)

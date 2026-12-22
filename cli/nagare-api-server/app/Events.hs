@@ -35,7 +35,7 @@ import Nagare.Events.Store (FeedStore, feedLocation, filesystemObjectOps, newFee
 import Nagare.Events.Webhook.Subscription (webhookTransport)
 import Nagare.Events.Webhook.Transport (httpSend, productionAddressPolicy, webhookFactory)
 import Nagare.Inventory.Store (InventoryStore, openFilesystemStoreReadOnly, openObjectStoreReadOnly)
-import Nagare.Inventory.Store.Gogol (StorageEnv, gogolVersionedReader, inventoryManagerSettings)
+import Nagare.Inventory.Store.Gogol (StorageEnv, gogolVersionedReader, inventoryManagerSettings, mediaStallLimit)
 import Nagare.Inventory.Store.ObjectOps (ObjectOps (getObjects, listObjects))
 import Nagare.Inventory.Store.S3 (S3Credentials (..), readCredentialFile, s3HttpDownload, s3HttpTransport, s3VersionedReader)
 import Nagare.Inventory.Store.Service (ServiceStore (..), ServiceStoreConfig (..), openServiceStore, serviceWriterEnv, workerObjectsAt)
@@ -129,7 +129,7 @@ main = do
           , token = TE.decodeUtf8 . convertToBase Base16 <$> (getRandomBytes 16 :: IO ByteString)
           , budget = defaultDeliveryBudget
           }
-      config = WorkerConfig binding inventory feed access (if opts ^. #deliver then Just deliveryEnv else Nothing) (opts ^. #intervals) getCurrentTime pause stopping
+      config = WorkerConfig binding inventory feed access (if opts ^. #deliver then Just deliveryEnv else Nothing) (opts ^. #intervals) getCurrentTime pause stopping (putStrLn . Text.unpack)
   status <- newWorkerStatus
   activated <- newEmptyMVar
   let settings = setHost (fromString (opts ^. #host)) (setPort (opts ^. #port) defaultSettings)
@@ -183,7 +183,7 @@ backupAccess choice gcsEnv signing = case choice of
   NoBackups -> pure Nothing
   GcsBackups bucket -> case gcsEnv of
     Nothing -> die "--backup-gcs needs a cloud store's --credentials"
-    Just env -> pure (Just (BackupAccess (GcsBackend "" bucket) (gogolVersionedReader (pure env) bucket Nothing) ("gs://" <> bucket <> "/") signing))
+    Just env -> pure (Just (BackupAccess (GcsBackend "" bucket) (gogolVersionedReader mediaStallLimit (pure env) bucket Nothing) ("gs://" <> bucket <> "/") signing))
   MinioBackups endpoint bucket credentials -> do
     given <- case credentials of
       Just file -> readCredentialFile file >>= either (die . Text.unpack . ("--backup-credentials: " <>)) pure

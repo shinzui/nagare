@@ -8,30 +8,26 @@ module EventsBackupSpec (eventsBackupTests) where
 
 import AppDatabaseSpec (alpha, pgServer, scopeAndNative, snapshotWith)
 import Control.Concurrent.Async (concurrently)
-import Crypto.Hash (SHA256)
-import Crypto.MAC.HMAC (HMAC, hmac, hmacGetDigest)
 import Data.Aeson qualified as Aeson
 import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KeyMap
-import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
-import Data.ByteString.Lazy qualified as LBS
 import Data.Either (isLeft, isRight)
 import Data.Foldable (for_)
 import Data.Generics.Labels ()
 import Data.IORef
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (mapMaybe)
+import Data.Maybe (listToMaybe, mapMaybe)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
-import Data.Time (UTCTime (..), addUTCTime, fromGregorian)
+import Data.Time (UTCTime (..), addUTCTime)
+import Data.Traversable (for)
 import Data.Vector qualified as V
-import Data.Yaml qualified as Yaml
+import EventsScheduleHistorySpec (coveredAppDatabase)
 import InventoryObjectOpsSpec (fakeObjectOps)
 import InventoryTransactionSpec (fixtureBinding, preparedFixtureFrom)
-import Nagare.Database.AppDatabase.Backup (AppDatabaseBackup (..), appDatabaseBackupKeyPrefix, renderInventoryAppDatabaseBackupCronJob)
-import Nagare.Database.Backup (renderInventoryDbBackupCronJob)
+import Nagare.Database.AppDatabase.Backup (AppDatabaseBackup (..))
 import Nagare.Dsl.Database (Engine (..))
 import Nagare.Dsl.Prelude
 import Nagare.Events.Backup
@@ -45,21 +41,20 @@ import Nagare.Events.Source
 import Nagare.Events.Store
 import Nagare.Inventory.Actor (anonymousOperator)
 import Nagare.Inventory.Adapter (AdapterExecution (AdapterEffectCompleted), RecoveryDecision (RecoverySafeToRetry))
-import Nagare.Inventory.Backup (ScheduledReceiptExpectation, scheduledReceiptExpectationFromCronJob)
-import Nagare.Inventory.BackupFreshness (RecoveryPointObjective (HourlyRecoveryPoint))
+import Nagare.Inventory.Backup (ScheduledReceiptExpectation (..))
+import Nagare.Inventory.BackupFreshness (RecoveryPointObjective (..))
 import Nagare.Inventory.BackupReceipt (scheduledAppDatabaseReceiptExpectationFromCronJob)
 import Nagare.Inventory.Digest (contentDigest)
 import Nagare.Inventory.Execute (TransactionResult (Converged), applyReviewed)
 import Nagare.Inventory.Journal (mkTransactionId)
 import Nagare.Inventory.ScheduledStatus (ScheduledStatusKind (..), scheduledStatusSources)
-import Nagare.Inventory.ScheduledStore (StoredObject (..), VersionedObject (..), VersionedReader (..))
-import Nagare.Inventory.Store (InventoryStore, ScopeRevision (..), initializeStore, newObjectStore)
-import Nagare.Inventory.Store.ObjectOps
+import Nagare.Inventory.ScheduledStore (VersionedObject (..))
+import Nagare.Inventory.Store (InventoryStore, ScopeRevision (..), newObjectStore)
 import Nagare.Inventory.Store.S3 (parseVersionListing)
 import Nagare.Resource.Inventory (Declaration (Managed), declarations, scopeBundles, snapshotScopes)
 import Nagare.Resource.Types
-import Nagare.Resource.Wire (canonicalValue)
 import Nagare.Test.DataFixtures (localMinioBackend)
+import Nagare.Test.World.BackupBucket
 import Test.Tasty
 import Test.Tasty.HUnit
 
@@ -113,26 +108,29 @@ eventsBackupTests =
         uploadRun world run5 (minutes 5) validRun {metadataEdit = KeyMap.insert "keep" (Aeson.Number 3)}
         uploadReceiptOnly world run6 (minutes 6)
         uploadRun world run7 (minutes 7) validRun
+        uploadRun world run8 (minutes 8) unknownRevision
         outcome <- collect world
         outcome ^. #published @?= 1
-        map fst (outcome ^. #failures) @?= [run1, run2, run3, run4, run5, run6]
-        outcome ^. #pendingRuns @?= 6
+        map fst (outcome ^. #failures) @?= [run1, run2, run3, run4, run5, run8, run6]
+        -- run5 contradicts the revision it names and is settled; run8 names one
+        -- accepted history does not hold and waits for it. Neither is pending.
+        (outcome ^. #pendingRuns, outcome ^. #waitingRuns) @?= (5, 1)
         outcome ^. #oldestPending @?= Just (minutes 10)
         assertBool "each reason is named" (all (not . T.null . snd) (outcome ^. #failures))
         published' <- publishedEvents world
         mapMaybe completionRun published' @?= [run7]
         -- EP-276: the failures no later cycle can clear are announced once;
-        -- a changed metadata and a missing archive are not.
-        failuresOf published' @?= [(run1, BadSignature), (run2, WrongSource), (run3, ChangedBytes), (run4, ChangedBytes)]
+        -- an unknown revision and a missing archive are not.
+        failuresOf published' @?= [(run1, BadSignature), (run2, WrongSource), (run3, ChangedBytes), (run4, ChangedBytes), (run5, ScheduleMetadataMismatch)]
         -- Backoff: the next cycle five minutes later does not retry yet.
         advance world 60
         retry <- collect world
-        (retry ^. #failures, retry ^. #pendingRuns) @?= ([], 6)
+        (retry ^. #failures, retry ^. #pendingRuns, retry ^. #waitingRuns) @?= ([], 5, 1)
         -- A retry after the backoff, by a restarted collector, announces none again.
         advance world 3600
         restarted <- restart world
         again <- collect restarted
-        length (again ^. #failures) @?= 6
+        map fst (again ^. #failures) @?= [run1, run2, run3, run4, run6]
         failuresOf <$> publishedEvents restarted >>= (@?= failuresOf published')
     , testCase "freshness moves fresh, deteriorating, breached and fresh again; a restart repeats none (EP-276)" $ do
         world <- newWorld
@@ -203,26 +201,16 @@ eventsBackupTests =
         published' <- publishedEvents world
         assertBool "the on-demand run's completion was not published" (not (null [() | BackupCompletedPayload _ <- published']))
         freshnessOf published' @?= []
-    , testCase "a stored version 1 state keeps its pending runs and is written at version 2 (EP-276)" $ do
+    , testCase "a stored version 1 state keeps its pending runs and is written at version 3 (EP-276, EP-297)" $ do
         world <- newWorld
         activate world
         uploadReceiptOnly world run1 (minutes 1)
         _ <- collect world
-        observed <- observeCollector (world ^. #feed) fixtureBinding >>= either (assertFailure . show) pure
-        headValue <- maybe (assertFailure "no collector head") pure (observedCollectorHead observed)
-        stored <- readFeedObject (world ^. #feed) stateKey (headValue ^. #state) >>= either (assertFailure . show) pure
-        version1 <- case Aeson.decodeStrict stored of
-          Just (Aeson.Object fields) -> pure (Aeson.Object (KeyMap.insert "version" (Aeson.Number 1) (KeyMap.delete "freshness" fields)))
-          _ -> assertFailure "the state is not an object" >> fail "state"
-        digest <- publishFeedObject (world ^. #feed) stateKey (canonical version1) >>= either (assertFailure . show) pure
-        _ <- replaceCollectorHead (world ^. #feed) observed (headValue & #generation %~ (+ 1) & #state .~ digest) >>= either (assertFailure . show) pure
+        rewriteState world $ \fields -> KeyMap.insert "version" (Aeson.Number 1) (foldr KeyMap.delete fields ("freshness" : sinceVersion3))
         uploadRun world run2 (minutes 2) validRun
         outcome <- collect world
         (outcome ^. #published, outcome ^. #pendingRuns) @?= (1, 1)
-        after <- observeCollector (world ^. #feed) fixtureBinding >>= either (assertFailure . show) pure
-        afterHead <- maybe (assertFailure "no collector head") pure (observedCollectorHead after)
-        written <- readFeedObject (world ^. #feed) stateKey (afterHead ^. #state) >>= either (assertFailure . show) pure
-        fmap (KeyMap.lookup "version") (Aeson.decodeStrict written) @?= Just (Just (Aeson.Number 2))
+        KeyMap.lookup "version" <$> storedState world >>= (@?= Just (Aeson.Number 3))
     , testCase "a pending run deleted by its owner leaves the pending set" $ do
         world <- newWorld
         activate world
@@ -416,7 +404,457 @@ eventsBackupTests =
           Left reason -> assertFailure (T.unpack reason)
         assertBool "a page escaping its prefix refuses" (isLeft (parseVersionListing "other/" page))
         assertBool "a truncated page without markers refuses" (isLeft (parseVersionListing "databases/" "<ListVersionsResult><IsTruncated>true</IsTruncated></ListVersionsResult>"))
+    , testGroup "IR68" fairnessTests
+    , testGroup "turns" turnTests
+    , testGroup "metadata" metadataTests
     ]
+
+-- * Fair collection (IR-68)
+
+fairnessTests :: [TestTree]
+fairnessTests =
+  [ testCase "64 runs no revision recognizes, each past the byte budget, delay no other schedule's run (AC-1)" $ do
+      world <- sharedWorld
+      for_ backlogRuns $ \n -> uploadLarge (on postgresVariant world) (runNumbered n) (seconds n) unknownRevision
+      valid <- uploadCurrent world 500
+      snapshots <- cyclesOf world 72
+      assertEqual "every valid run is published by the second cycle" valid (completedIn (snapshots !! 1))
+      assertEqual "and no other run is, ever" valid (completedIn (last snapshots))
+  , testCase "64 archives past the byte budget that cannot be read delay no current run, across the six-hour retries (AC-1)" $ do
+      world <- sharedWorld
+      writeIORef (world ^. #unreadable) (\key -> "databases/mydb/" `T.isPrefixOf` key && not (".receipt.json" `T.isSuffixOf` key))
+      for_ backlogRuns $ \n -> uploadLarge (on postgresVariant world) (runNumbered n) (seconds n) validRun
+      valid <- uploadCurrent world 500
+      snapshots <- cyclesOf world 60
+      assertEqual "every valid run is published by the second cycle" valid (completedIn (snapshots !! 1))
+      later <- uploadCurrent world 21900
+      snapshots' <- cyclesOf world 12
+      assertEqual "a batch that arrives as the retries recur is too" (Map.unionWith (+) valid later) (completedIn (snapshots' !! 1))
+      assertEqual "each once" (Map.unionWith (+) valid later) (completedIn (last snapshots'))
+  , testCase "a run refused from its receipt reads and charges none of its archive (AC-2)" $ do
+      world <- sharedWorld
+      uploadLarge (on postgresVariant world) run1 (minutes 1) unknownRevision
+      uploadRun (on postgresVariant world) run2 (minutes 2) validRun
+      _ <- collect world
+      completedIn <$> drained world >>= (@?= Map.singleton run2 1)
+      reads' <- readsByKey world
+      Map.lookup (receiptKey run1) reads' @?= Just 1
+      Map.lookup (archiveKey run1) reads' @?= Nothing
+      Map.lookup (archiveKey run2) reads' @?= Just 1
+  , testCase "each schedule's current run grades it fresh while its backlog waits (AC-3)" $ do
+      world <- sharedWorld
+      for_ (zip [1 ..] allVariants) $ \(n, v) -> uploadRun (on v world) (runNumbered (20000 + n)) (minutes 6) validRun {pointAt = "2026-11-17T00:05:00Z"}
+      _ <- collect world
+      advance world 7200
+      _ <- collect world
+      breached <- freshnessOf <$> drained world
+      map (^. #to) breached @?= map (const GradeBreached) allVariants
+      -- 02:10: more than a cycle's runs per schedule, and one current run each.
+      for_ (zip [0 ..] allVariants) $ \(i, v) -> do
+        for_ [1 .. 70] $ \n -> uploadRun (on v world) (runNumbered (30000 + 1000 * i + n)) (seconds (3600 + n)) validRun {pointAt = "2026-11-17T01:00:00Z"}
+        uploadRun (on v world) (runNumbered (40000 + i)) (minutes 128) validRun {pointAt = "2026-11-17T02:07:00Z"}
+      outcomes <- traverse (\_ -> collect world <* advance world 60) [1, 2 :: Int]
+      assertBool "the backlog is still deferred" (all ((> 0) . (^. #deferred)) outcomes)
+      moved <- drop (length allVariants) . freshnessOf <$> drained world
+      map (\change -> (change ^. #from, change ^. #to, change ^. #newestRecoveryPoint)) moved
+        @?= map (const (GradeBreached, GradeFresh, "2026-11-17T02:07:00Z")) allVariants
+  ]
+
+-- * Whose turn is next (EP-297)
+
+turnTests :: [TestTree]
+turnTests =
+  [ testCase "a valid archive past the byte budget is read alone, amid steady small arrivals" $ do
+      world <- sharedWorld
+      uploadLarge (on postgresVariant world) run1 (minutes 1) validRun
+      arrived <- for [0 .. 5] $ \n -> do
+        small <- uploadCurrent world (600 + 360 * n)
+        before <- readIORef (world ^. #readsOf)
+        _ <- collect world
+        after' <- readIORef (world ^. #readsOf)
+        let archives = [key | ((key, _), _) <- Map.toList (Map.differenceWith (\now' then' -> if now' > then' then Just now' else Nothing) after' before), not (".receipt.json" `T.isSuffixOf` key)]
+        assertBool ("a large archive shared its cycle: " <> show archives) (archiveKey run1 `notElem` archives || archives == [archiveKey run1])
+        published' <- completedIn <$> drained world
+        advance world 360
+        pure (small, published')
+      let (firstSmall, afterFirst) = head arrived
+      assertEqual "the small runs go first" firstSmall afterFirst
+      assertBool "the large one has the second cycle" (Map.member run1 (snd (arrived !! 1)))
+      assertEqual "and nothing is left behind" (Map.insert run1 1 (Map.unions (map fst arrived))) (snd (last arrived))
+  , testCase "a run that fills most of the budget delays the other schedules' runs by one cycle at most" $ do
+      world <- sharedWorld
+      -- The backlogged schedule sorts among the others and always has a large
+      -- run waiting, a new 200 MiB one and old ones past the budget.
+      for_ backlogRuns $ \n -> uploadLarge (on clickhouseVariant world) (runNumbered n) (seconds n) validRun
+      for_ [0 .. 11] $ \n -> do
+        let at' = 600 + 360 * n
+            others = [(v, runNumbered (60000 + 10 * n + i)) | (i, v) <- zip [0 ..] [postgresVariant, redisVariant, appDatabaseVariant]]
+        when (even n) $ do
+          uploadSized (200 * mib) (on clickhouseVariant world) (runNumbered (70000 + n)) (seconds at') validRun
+          for_ others $ \(v, run') -> uploadSized (85 * mib) (on v world) run' (seconds at') validRun
+        _ <- collect world
+        when (odd n) $ do
+          published' <- completedIn <$> drained world
+          let wanted = [runNumbered (60000 + 10 * (n - 1) + i) | i <- [0 .. 2]]
+          assertBool ("cycle " <> show n <> " left a run out") (all (`Map.member` published') wanted)
+        advance world 360
+  , testCase "more schedules than a cycle has room for each get a turn before one gets a second, across restarts" $ do
+      base <- newWorld
+      let variants = [engineVariant ("db" <> T.justifyRight 2 '0' (T.pack (show n))) Redis "8" "rdb.gz" | n <- [1 .. 7 :: Int]]
+          world = base & #schedules .~ map scheduleFor variants
+          -- Every receipt has the same time: names decide.
+          runs = [(v, runNumbered (100 * i + n)) | (i, v) <- zip [1 ..] variants, n <- [1 .. 4]]
+      activate world
+      for_ runs $ \(v, run') -> uploadRun (on v world) run' (minutes 1) validRun
+      let labelOf run' = head [v ^. #label | (v, other) <- runs, other == run']
+          go _ 0 = pure []
+          go current left = do
+            restarted <- restart current
+            already <- completedIn <$> drained restarted
+            _ <- collectWith restarted (defaultCollectBudget & #verifications .~ 3)
+            now' <- completedIn <$> drained restarted
+            advance restarted 360
+            (map labelOf (Map.keys (Map.difference now' already)) :) <$> go restarted (left - 1 :: Int)
+      cycles' <- go world 10
+      let servedBy n = Map.fromListWith (+) [(label', 1 :: Int) | label' <- concat (take n cycles')]
+      assertEqual "three cycles serve every schedule" (map (^. #label) variants) (Map.keys (servedBy 3))
+      for_ [1 .. 9] $ \n -> do
+        let counts = [Map.findWithDefault 0 (v ^. #label) (servedBy n) | v <- variants]
+        assertBool ("after " <> show n <> " cycles the turns are " <> show counts) (maximum counts - minimum counts <= 2)
+      assertEqual "every run completes" (length runs) (sum (servedBy 10))
+  , testCase "retries due at once share their turns with older untried runs" $ do
+      world <- newWorld
+      activate world
+      writeIORef (world ^. #unreadable) (`elem` map (archiveKey . runNumbered) [1 .. 6])
+      for_ [1 .. 6] $ \n -> uploadRun world (runNumbered n) (seconds n) validRun
+      _ <- collect world
+      writeIORef (world ^. #unreadable) (const False)
+      advance world 600
+      for_ [11 .. 20] $ \n -> uploadRun world (runNumbered n) (seconds n) validRun
+      _ <- collectWith world (defaultCollectBudget & #verifications .~ 5)
+      completedIn <$> drained world >>= (@?= Map.fromList [(runNumbered n, 1) | n <- [20, 11, 1, 12, 2]])
+      _ <- collectWith world (defaultCollectBudget & #verifications .~ 2)
+      -- The current run, then the class that did not start last time.
+      completedIn <$> drained world >>= (@?= Map.fromList [(runNumbered n, 1) | n <- [20, 11, 1, 12, 2, 19, 3]])
+  , testCase "a cycle that deferred runs names the schedule and reason that hold them back" $ do
+      world <- newWorld
+      activate world
+      for_ [1 .. 4] $ \n -> uploadRun world (runNumbered n) (seconds n) validRun
+      budgetOnly <- collectWith world (defaultCollectBudget & #verifications .~ 1)
+      budgetOnly ^. #blocking @?= Just ("personal/mydb", "the cycle's budget of 1 runs is used up")
+      writeIORef (world ^. #unreadable) (const True)
+      failing <- collectWith world (defaultCollectBudget & #verifications .~ 1)
+      -- The provider's own words stay out of it.
+      failing ^. #blocking @?= Just ("personal/mydb", "the receipt cannot be read")
+      map snd (failing ^. #failures) @?= ["injected read failure"]
+  ]
+
+-- * Receipts whose metadata matches no revision (EP-297)
+
+metadataTests :: [TestTree]
+metadataTests =
+  [ testCase "a schedule revision determines its metadata: the producer changes one with the other" $ do
+      let backups =
+            [ AppDatabaseBackup "personal" "notes" server Postgres image databases (T.replicate 64 declaration) owner
+            | server <- ["pg", "pg2"]
+            , image <- ["postgres:17", "postgres:18"]
+            , databases <- [["notes"], ["notes", "ledger"]]
+            , declaration <- ["d", "e"]
+            , owner <- [Nothing, Just "notes_owner"]
+            ]
+          natives = [appDatabaseNative objective backup keep | objective <- [HourlyRecoveryPoint, DailyRecoveryPoint], backup <- backups, keep <- [5, 7]]
+          found = [ok (scheduledAppDatabaseReceiptExpectationFromCronJob localMinioBackend "personal" "notes" statefulIncarnation claimIncarnation native) | native <- natives]
+          byRevision = Map.fromListWith (<>) [(digestText (scheduledPolicyRevision e), [scheduledMetadataDigest e]) | e <- found]
+      Map.size byRevision @?= length natives
+      assertBool "one revision has two metadata digests" (all ((== 1) . length) byRevision)
+  , testCase "a run of an unknown revision waits without being read again, until accepted evidence changes" $ do
+      world <- newWorld
+      activate world
+      uploadRun world run1 (minutes 1) validRun {metadataEdit = const olderMetadata}
+      waiting' <- collect world
+      (waiting' ^. #waitingRuns, waiting' ^. #pendingRuns, waiting' ^. #deferred) @?= (1, 0, 0)
+      resetReads world
+      restarted <- restart world
+      for_ [1 .. 3 :: Int] $ \_ -> do
+        advance restarted 21600
+        idle <- collect restarted
+        (idle ^. #waitingRuns, idle ^. #failures, idle ^. #wrote) @?= (1, [], False)
+      readsByKey restarted >>= (@?= Map.empty)
+      -- The same expectations in another order are the same evidence.
+      let known expectations' = restarted & #schedules %~ map (#expectations .~ expectations')
+      unrelated <- collect (known [currentExpectation, currentExpectation])
+      unrelated ^. #wrote @?= False
+      -- The older revision becomes usable: one completion.
+      done <- collect (known [currentExpectation, olderExpectation])
+      (done ^. #published, done ^. #waitingRuns) @?= (1, 0)
+      again <- collect (known [currentExpectation, olderExpectation])
+      again ^. #wrote @?= False
+      completedIn <$> drained restarted >>= (@?= Map.singleton run1 1)
+      failuresOf <$> drained restarted >>= (@?= [])
+  , testCase "a revision whose bytes were missing is evidence too: restoring them reads the waiting run again" $ do
+      world <- newWorld
+      let missing = world & #schedules %~ map (#unusable .~ [(contentDigest "older cron", "its native bytes are missing")])
+      activate missing
+      uploadRun world run1 (minutes 1) validRun {metadataEdit = const olderMetadata}
+      _ <- collect missing
+      resetReads world
+      _ <- collect missing
+      readsByKey world >>= (@?= Map.empty)
+      _ <- collect world
+      readsByKey world >>= (@?= Map.singleton (receiptKey run1) 1)
+  , testCase "a run that contradicts the revision it names fails once, and a replaced receipt still verifies" $ do
+      world <- newWorld
+      activate world
+      uploadRun world run1 (minutes 1) contradiction
+      armFault world "receipts/head.json" NotLanded 3
+      failed <- collect' world
+      assertBool "the first cycle is lost after its observation" (isLeft failed)
+      advance world 60
+      restarted <- restart world
+      armFault restarted "receipts/head.json" LandedLost 1
+      _ <- collect restarted
+      _ <- concurrently (collect' restarted) (collect' restarted)
+      resetReads restarted
+      advance restarted 86400
+      idle <- restart restarted >>= collect
+      (idle ^. #pendingRuns, idle ^. #waitingRuns, idle ^. #wrote, idle ^. #failures) @?= (0, 0, False, [])
+      readsByKey restarted >>= (@?= Map.empty)
+      failuresOf <$> drained restarted >>= (@?= [(run1, ScheduleMetadataMismatch)])
+      -- Another version of the receipt is another receipt; the same failure of
+      -- the same run is still one event.
+      putObjectAt restarted (receiptKey run1) (receiptBytes run1 contradiction {pointAt = "2026-11-17T00:00:30Z"}) (minutes 20)
+      _ <- collect restarted
+      failuresOf <$> drained restarted >>= (@?= [(run1, ScheduleMetadataMismatch)])
+      putObjectAt restarted (receiptKey run1) (receiptBytes run1 validRun) (minutes 21)
+      replaced <- collect restarted
+      replaced ^. #published @?= 1
+      completedIn <$> drained restarted >>= (@?= Map.singleton run1 1)
+  , testCase "a matched historical revision reports its archive's own failure" $ do
+      world <- newWorldWith [currentExpectation, olderExpectation]
+      activate world
+      uploadRun world run1 (minutes 1) validRun {metadataEdit = const olderMetadata, archiveBytes = "changed", signedArchive = "original"}
+      outcome <- collect world
+      outcome ^. #failures @?= [(run1, "scheduled backup version, length, or checksum changed")]
+      failuresOf <$> drained world >>= (@?= [(run1, ChangedBytes)])
+  , testCase "300 waiting runs survive restarts, deletions and a change of evidence" $ do
+      world <- newWorld
+      activate world
+      let runs = map runNumbered [1 .. 300]
+      for_ (zip [1 ..] runs) $ \(n, run') -> uploadRun world run' (seconds n) validRun {metadataEdit = const olderMetadata}
+      outcomes <- traverse (\_ -> restart world >>= collect) [1 .. 5 :: Int]
+      map (^. #waitingRuns) outcomes @?= [64, 128, 192, 256, 300]
+      resetReads world
+      idle <- restart world >>= collect
+      (idle ^. #waitingRuns, idle ^. #deferred, idle ^. #wrote) @?= (300, 0, False)
+      readsByKey world >>= (@?= Map.empty)
+      -- One more run rewrites only its own page.
+      uploadRun world (runNumbered 301) (seconds 301) validRun {metadataEdit = const olderMetadata}
+      before <- stateObjects world
+      _ <- collect world
+      after' <- stateObjects world
+      after' - before @?= 2
+      for_ (take 50 runs) $ \run' -> deleteObject world (receiptKey run') >> deleteObject world (archiveKey run')
+      pruned <- collect world
+      pruned ^. #waitingRuns @?= 251
+      let known = world & #schedules %~ map (#expectations .~ [currentExpectation, olderExpectation])
+      for_ [1 .. 4 :: Int] $ \_ -> collect known
+      finished <- collect known
+      (finished ^. #waitingRuns, finished ^. #deferred, finished ^. #wrote) @?= (0, 0, False)
+      completed <- completedIn <$> drained known
+      (Map.size completed, sum completed) @?= (251, 251)
+  , testCase "a page that cannot be read fails the cycle and changes nothing" $ do
+      world <- newWorld
+      activate world
+      for_ [1 .. 70] $ \n -> uploadRun world (runNumbered n) (seconds n) unknownRevision
+      _ <- collect world >> collect world
+      before <- storedState world
+      writeIORef (world ^. #hidden) True
+      blocked <- restart world >>= collect'
+      case blocked of
+        Left (CollectFeed _) -> pure ()
+        other -> assertFailure ("expected a store failure, got " <> show other)
+      writeIORef (world ^. #hidden) False
+      storedState world >>= (@?= before)
+  , testCase "a version 2 state's metadata failures are decided once, whatever their timer" $ do
+      world <- newWorld
+      activate world
+      -- Two runs left pending by an earlier release, due in six hours.
+      uploadRun world run1 (minutes 1) contradiction
+      uploadRun world run2 (minutes 2) unknownRevision
+      writeIORef (world ^. #unreadable) (const True)
+      _ <- collect world
+      writeIORef (world ^. #unreadable) (const False)
+      rewriteState world $ \fields ->
+        KeyMap.insert "version" (Aeson.Number 2) (foldr KeyMap.delete fields sinceVersion3)
+          & adjusting "pending" (overArray (KeyMap.insert "retryAfter" "2026-11-17T06:10:00Z" . KeyMap.insert "reason" "scheduled receipt schedule metadata differs from accepted native evidence"))
+      decided <- collect world
+      (decided ^. #pendingRuns, decided ^. #waitingRuns) @?= (0, 1)
+      failuresOf <$> drained world >>= (@?= [(run1, ScheduleMetadataMismatch)])
+      again <- restart world >>= collect
+      (again ^. #wrote, again ^. #failures) @?= (False, [])
+  , testCase "a slower collector neither revives what another decided nor undoes its turns" $ do
+      world <- newWorld
+      activate world
+      uploadRun world run1 (minutes 1) validRun
+      uploadRun world run2 (minutes 2) unknownRevision
+      uploadRun world run3 (minutes 3) contradiction
+      uploadRun world run4 (minutes 4) validRun {signingHex = T.replicate 64 "b"}
+      other <- restart world
+      -- While the first collector fetches its key, the second runs a whole
+      -- cycle and commits; the first then cannot read any archive.
+      once <- newIORef True
+      let slow =
+            (ops world)
+              { signingKey = \_ -> do
+                  interrupt <- atomicModifyIORef' once (False,)
+                  when interrupt $ do
+                    _ <- collect other
+                    writeIORef (world ^. #unreadable) (const True)
+                  Right . (,) signingKeyHex <$> readIORef (world ^. #secretUid)
+              }
+      _ <- collectOnce (world ^. #feed) fixtureBinding slow defaultCollectBudget (world ^. #schedules) >>= either (assertFailure . show) pure
+      writeIORef (world ^. #unreadable) (const False)
+      settled <- collect world
+      (settled ^. #pendingRuns, settled ^. #waitingRuns, settled ^. #known) @?= (1, 1, 1)
+      pendingAttempts <- KeyMap.lookup "pending" <$> storedState world
+      case pendingAttempts of
+        Just (Aeson.Array entries) | [Aeson.Object entry] <- V.toList entries -> KeyMap.lookup "attempts" entry @?= Just (Aeson.Number 1)
+        found -> assertFailure ("expected one pending run, got " <> show found)
+      published' <- drained world
+      completedIn published' @?= Map.singleton run1 1
+      failuresOf published' @?= [(run3, ScheduleMetadataMismatch), (run4, BadSignature)]
+  , testCase "an app database's earlier runs verify through accepted history after its schedule changed and was suspended; a reviewed revision authorizes nothing" $ do
+      history <- coveredAppDatabase localMinioBackend
+      schedule' <- case [found | found <- history ^. #resolved, found ^. #kind == AppDatabaseSchedule] of
+        [found] -> pure found
+        found -> assertFailure ("expected one app-database schedule, got " <> show (map (^. #label) found))
+      schedule' ^. #graded @?= False
+      schedule' ^. #unusable @?= []
+      base <- newWorld
+      expectation <- maybe (assertFailure "the schedule has no expectation") pure (listToMaybe (schedule' ^. #expectations))
+      secret <- pure (schedule' ^. #signing . #incarnation)
+      writeIORef (base ^. #secretUid) secret
+      let variantOf native = Variant AppDatabaseSchedule (schedule' ^. #label) (schedule' ^. #keyPrefix) "dump.gz" (metadataOf native) (schedule' ^. #expectations)
+          world = base & #schedules .~ [schedule']
+          spec = validRun {stateful = fromMaybe otherUid (scheduledStatefulUid expectation), pvc = scheduledPvcUid expectation}
+      activate world
+      for_ (zip [1 ..] (history ^. #convergedNative)) $ \(n, native) -> uploadRun (on (variantOf native) world) (runNumbered n) (seconds n) spec
+      uploadRun (on (variantOf (history ^. #reviewedOnly)) world) run8 (minutes 2) spec
+      outcome <- collect world
+      (outcome ^. #failures, outcome ^. #waitingRuns) @?= ([(run8, "scheduled receipt schedule metadata differs from accepted native evidence")], 1)
+      published' <- drained world
+      completedIn published' @?= Map.fromList [(runNumbered n, 1) | (n, _) <- zip [1 ..] (history ^. #convergedNative)]
+      advance world 7200
+      _ <- collect world
+      freshnessOf <$> drained world >>= (@?= [])
+  ]
+  where
+    contradiction = validRun {metadataEdit = KeyMap.insert "keep" (Aeson.Number 3)}
+
+sinceVersion3 :: [Key.Key]
+sinceVersion3 = ["announced", "turns", "waiting", "settled"]
+
+adjusting :: Key.Key -> (Aeson.Value -> Aeson.Value) -> KeyMap.KeyMap Aeson.Value -> KeyMap.KeyMap Aeson.Value
+adjusting key change fields = maybe fields (\value -> KeyMap.insert key (change value) fields) (KeyMap.lookup key fields)
+
+overArray :: (KeyMap.KeyMap Aeson.Value -> KeyMap.KeyMap Aeson.Value) -> Aeson.Value -> Aeson.Value
+overArray change = \case
+  Aeson.Array entries -> Aeson.Array (V.map (\case Aeson.Object entry -> Aeson.Object (change entry); other -> other) entries)
+  other -> other
+
+resetReads :: World -> IO ()
+resetReads world = writeIORef (world ^. #readsOf) Map.empty
+
+-- | The state object the collector head names.
+storedState :: World -> IO (KeyMap.KeyMap Aeson.Value)
+storedState world = do
+  observed <- observeCollector (world ^. #feed) fixtureBinding >>= either (assertFailure . show) pure
+  headValue <- maybe (assertFailure "no collector head") pure (observedCollectorHead observed)
+  stored <- readFeedObject (world ^. #feed) stateKey (headValue ^. #state) >>= either (assertFailure . show) pure
+  case Aeson.decodeStrict stored of
+    Just (Aeson.Object fields) -> pure fields
+    _ -> assertFailure "the state is not an object"
+
+-- | Commit an edited state, as an earlier release would have written it.
+rewriteState :: World -> (KeyMap.KeyMap Aeson.Value -> KeyMap.KeyMap Aeson.Value) -> IO ()
+rewriteState world change = do
+  fields <- storedState world
+  digest <- publishFeedObject (world ^. #feed) stateKey (canonical (Aeson.Object (change fields))) >>= either (assertFailure . show) pure
+  observed <- observeCollector (world ^. #feed) fixtureBinding >>= either (assertFailure . show) pure
+  headValue <- maybe (assertFailure "no collector head") pure (observedCollectorHead observed)
+  void (replaceCollectorHead (world ^. #feed) observed (headValue & #generation %~ (+ 1) & #state .~ digest) >>= either (assertFailure . show) pure)
+
+-- | How many state objects and pages the collector ever wrote.
+stateObjects :: World -> IO Int
+stateObjects world = readIORef (world ^. #statePuts)
+
+backlogRuns :: [Int]
+backlogRuns = [1 .. 64]
+
+allVariants :: [Variant]
+allVariants = [postgresVariant, redisVariant, clickhouseVariant, appDatabaseVariant]
+
+-- | Four schedules over one bucket, collection active and nothing uploaded.
+sharedWorld :: IO World
+sharedWorld = do
+  base <- newWorld
+  let world = base & #schedules .~ map scheduleFor allVariants
+  activate world
+  pure world
+
+-- | The world as one schedule's producer sees it.
+on :: Variant -> World -> World
+on v world = world & #variant .~ v
+
+seconds :: Int -> UTCTime
+seconds n = addUTCTime (fromIntegral n) baseTime
+
+-- | One small valid run for each schedule but the first; how often each is
+-- expected in the feed.
+uploadCurrent :: World -> Int -> IO (Map Text Int)
+uploadCurrent world at' = do
+  let runs = [(v, runNumbered (50000 + at' + i)) | (i, v) <- zip [0 ..] (drop 1 allVariants)]
+  for_ runs $ \(v, run') -> uploadRun (on v world) run' (seconds at') validRun
+  pure (Map.fromList [(run', 1) | (_, run') <- runs])
+
+mib, fourGiB :: Integer
+mib = 1024 * 1024
+fourGiB = 4 * 1024 * mib
+
+-- | A run whose archive the bucket lists at 4 GiB.
+uploadLarge :: World -> Text -> UTCTime -> RunSpec -> IO ()
+uploadLarge = uploadSized fourGiB
+
+-- | A run whose archive the bucket lists at the given size.
+uploadSized :: Integer -> World -> Text -> UTCTime -> RunSpec -> IO ()
+uploadSized size world run' at' spec = do
+  uploadRun world run' at' spec
+  modifyIORef' (world ^. #sizes) (Map.insert (variantArchiveKey (world ^. #variant) run') size)
+
+-- | A receipt that names a schedule revision accepted history does not hold.
+unknownRevision :: RunSpec
+unknownRevision = validRun {metadataEdit = KeyMap.insert "scheduleRevision" (Aeson.String (T.replicate 64 "f"))}
+
+-- | The whole feed after each of @count@ cycles six minutes apart.
+cyclesOf :: World -> Int -> IO [[EventPayload]]
+cyclesOf world count = traverse (\_ -> (collect world >> drained world) <* advance world 360) [1 .. count]
+
+completedIn :: [EventPayload] -> Map Text Int
+completedIn payloads = Map.fromListWith (+) [(run', 1) | Just run' <- map completionRun payloads]
+
+readsByKey :: World -> IO (Map Text Int)
+readsByKey world = Map.mapKeysWith (+) fst <$> readIORef (world ^. #readsOf)
+
+-- | Materialize everything committed, then every page of the feed.
+drained :: World -> IO [EventPayload]
+drained world = do
+  materialized <- materializeOnce (world ^. #inventory) (world ^. #feed) fixtureBinding defaultBudget (pure "2026-11-17T01:00:00Z") >>= either (assertFailure . show) pure
+  if materialized ^. #behind then drained world else pages Nothing
+  where
+    pages after' = do
+      page <- readPage (world ^. #feed) fixtureBinding (readRequest & #limit .~ 100 & #after .~ after') >>= either (assertFailure . show) pure
+      let here = [entry ^. #envelope . #payload | entry <- page ^. #entries]
+      if page ^. #more then (here <>) <$> pages (page ^. #scannedTo) else pure here
 
 -- * Acceptance fixtures
 
@@ -479,346 +917,3 @@ manualRecord =
     , ("backup.receipt.version", "m2")
     , ("backup.receipt.digest", T.replicate 64 "d")
     ]
-
--- * The world
-
-data Landing = NotLanded | LandedLost
-
-data World = World
-  { bucket :: !(IORef (Map Text [(Text, ByteString, UTCTime)]))
-  , versions :: !(IORef Int)
-  , lists :: !(IORef Int)
-  , downloaded :: !(IORef Int)
-  , listFault :: !(IORef Bool)
-  , secretUid :: !(IORef PhysicalIdentity)
-  , now :: !(IORef UTCTime)
-  , feedOps :: !ObjectOps
-  , fault :: !(IORef (Maybe (Text, Landing, Int)))
-  , feed :: !FeedStore
-  , inventory :: !InventoryStore
-  , schedules :: ![BackupSchedule]
-  , variant :: !Variant
-  }
-  deriving stock (Generic)
-
-newWorld :: IO World
-newWorld = newWorldFor postgresVariant
-
-newWorldWith :: [ScheduledReceiptExpectation] -> IO World
-newWorldWith expectations = newWorldFor (postgresVariant & #expectations .~ expectations)
-
-newWorldFor :: Variant -> IO World
-newWorldFor variant' = do
-  bucket' <- newIORef Map.empty
-  versions' <- newIORef 0
-  lists' <- newIORef 0
-  downloaded' <- newIORef 0
-  listFault' <- newIORef False
-  secret' <- newIORef secretIncarnation
-  now' <- newIORef (minutes 10)
-  fault' <- newIORef Nothing
-  base <- fakeObjectOps
-  let ops = faulted fault' base
-  feed' <- newFeedStore ops
-  inventoryOps <- fakeObjectOps
-  inventory' <- newObjectStore inventoryOps fixtureBinding "client-a" Nothing >>= either (assertFailure . show) pure
-  _ <- initializeStore inventory' fixtureBinding "client-a" >>= either (assertFailure . show) pure
-  _ <- enableFeed feed' fixtureBinding "epoch-1" initialCheckpoint >>= either (assertFailure . show) pure
-  pure (World bucket' versions' lists' downloaded' listFault' secret' now' ops fault' feed' inventory' [scheduleFor variant'] variant')
-
--- | The same stores, read by a new process: no in-memory state survives.
-restart :: World -> IO World
-restart world = do
-  feed' <- newFeedStore (world ^. #feedOps)
-  pure (world & #feed .~ feed')
-
--- | The next @count@ puts of one name fail.
-faulted :: IORef (Maybe (Text, Landing, Int)) -> ObjectOps -> ObjectOps
-faulted armed base =
-  base
-    { putObject = \condition name@(ObjectName key) bytes -> do
-        fire <- readIORef armed
-        case fire of
-          Just (target, landing, count) | target == key -> do
-            writeIORef armed (if count > 1 then Just (target, landing, count - 1) else Nothing)
-            case landing of
-              NotLanded -> pure (PutUnknown "injected failure")
-              LandedLost -> putObject base condition name bytes >> pure (PutUnknown "injected lost acknowledgement")
-          _ -> putObject base condition name bytes
-    }
-
-armFault :: World -> Text -> Landing -> Int -> IO ()
-armFault world key landing count = writeIORef (world ^. #fault) (Just (key, landing, count))
-
-ops :: World -> CollectorOps
-ops world =
-  CollectorOps
-    { objects = VersionedReader (listLive world) (readAt world)
-    , bucketAddress = "s3://nagare-backups/"
-    , signingKey = \_ -> Right . (,) signingKeyHex <$> readIORef (world ^. #secretUid)
-    , clock = readIORef (world ^. #now)
-    }
-
-listLive :: World -> Text -> IO (Either Text [VersionedObject])
-listLive world prefix = do
-  fire <- readIORef (world ^. #listFault)
-  if fire
-    then pure (Left "injected listing failure")
-    else do
-      objects' <- readIORef (world ^. #bucket)
-      let live = [VersionedObject key version (toInteger (BS.length bytes)) modified | (key, entries) <- Map.toAscList objects', prefix `T.isPrefixOf` key, (version, bytes, modified) : _ <- [reverse entries]]
-      -- One request per page of 1000, as the providers page.
-      modifyIORef' (world ^. #lists) (+ max 1 ((length live + 999) `div` 1000))
-      pure (Right live)
-
-readAt :: World -> Text -> Text -> FilePath -> IO (Either Text StoredObject)
-readAt world key version path = do
-  objects' <- readIORef (world ^. #bucket)
-  case [bytes | (v, bytes, _) <- Map.findWithDefault [] key objects', v == version] of
-    [bytes] -> do
-      BS.writeFile path bytes
-      modifyIORef' (world ^. #downloaded) (+ BS.length bytes)
-      pure (Right (StoredObject version (toInteger (BS.length bytes))))
-    _ -> pure (Left "no such object version")
-
-putObjectAt :: World -> Text -> ByteString -> UTCTime -> IO ()
-putObjectAt world key bytes modified = do
-  n <- atomicModifyIORef' (world ^. #versions) (\v -> (v + 1, v + 1))
-  modifyIORef' (world ^. #bucket) (Map.insertWith (flip (<>)) key [("v" <> T.pack (show n), bytes, modified)])
-
-deleteObject :: World -> Text -> IO ()
-deleteObject world key = modifyIORef' (world ^. #bucket) (Map.delete key)
-
-advance :: World -> Integer -> IO ()
-advance world seconds = modifyIORef' (world ^. #now) (addUTCTime (fromIntegral seconds))
-
-resetCounters :: World -> IO ()
-resetCounters world = writeIORef (world ^. #lists) 0 >> writeIORef (world ^. #downloaded) 0
-
-counters :: World -> IO (Int, Int)
-counters world = (,) <$> readIORef (world ^. #lists) <*> readIORef (world ^. #downloaded)
-
-activate :: World -> IO ()
-activate world = void (activateCollection (world ^. #feed) fixtureBinding (ops world) (world ^. #schedules) >>= either (assertFailure . show) pure)
-
-collect' :: World -> IO (Either CollectError CollectOutcome)
-collect' world = collectOnce (world ^. #feed) fixtureBinding (ops world) defaultCollectBudget (world ^. #schedules)
-
-collect :: World -> IO CollectOutcome
-collect world = collectWith world defaultCollectBudget
-
-collectWith :: World -> CollectBudget -> IO CollectOutcome
-collectWith world budget = collectOnce (world ^. #feed) fixtureBinding (ops world) budget (world ^. #schedules) >>= either (assertFailure . show) pure
-
--- | Materialize, then every event in the feed.
-publishedEvents :: World -> IO [EventPayload]
-publishedEvents world = do
-  _ <- materializeOnce (world ^. #inventory) (world ^. #feed) fixtureBinding defaultBudget (pure "2026-11-17T01:00:00Z") >>= either (assertFailure . show) pure
-  page <- readPage (world ^. #feed) fixtureBinding readRequest >>= either (assertFailure . show) pure
-  pure [entry ^. #envelope . #payload | entry <- page ^. #entries]
-
-completionArchive :: EventPayload -> Maybe StoredVersion
-completionArchive = \case
-  BackupCompletedPayload completion -> Just (completion ^. #archive)
-  _ -> Nothing
-
-failuresOf :: [EventPayload] -> [(Text, BackupFailureReason)]
-failuresOf payloads = [(failure ^. #run, failure ^. #reason) | BackupFailedPayload failure <- payloads]
-
-freshnessOf :: [EventPayload] -> [FreshnessChange]
-freshnessOf payloads = [change | FreshnessChangedPayload change <- payloads]
-
-completionRun :: EventPayload -> Maybe Text
-completionRun payload' = case payload' of
-  BackupCompletedPayload completion -> Just (completion ^. #run)
-  _ -> Nothing
-
--- * Runs
-
-data RunSpec = RunSpec
-  { signingHex :: !Text
-  , pvc :: !PhysicalIdentity
-  , archiveBytes :: !ByteString
-  , signedArchive :: !ByteString
-  , metadataEdit :: !(KeyMap.KeyMap Aeson.Value -> KeyMap.KeyMap Aeson.Value)
-  , pointAt :: !Text
-  -- ^ The signed recovery point.
-  , chainAt :: !(Maybe Aeson.Value)
-  -- ^ A version 6 receipt's chain link (EP-288); 'Nothing' signs version 5.
-  }
-  deriving stock (Generic)
-
-validRun :: RunSpec
-validRun = RunSpec signingKeyHex claimIncarnation "archive bytes" "archive bytes" id "2026-11-17T00:00:00Z" Nothing
-
--- | A chain link: the chain's full, the base and its receipt digest.
-chainOf :: Text -> Maybe Text -> Maybe Text -> Aeson.Value
-chainOf full base baseReceipt = Aeson.object ["full" Aeson..= full, "base" Aeson..= base, "baseReceipt" Aeson..= baseReceipt, "state" Aeson..= Aeson.Null]
-
-uploadRun :: World -> Text -> UTCTime -> RunSpec -> IO ()
-uploadRun world run' at spec = do
-  let v = world ^. #variant
-  putObjectAt world (variantArchiveKey v run') (spec ^. #archiveBytes) at
-  putObjectAt world (variantArchiveKey v run' <> ".receipt.json") (receiptBytesFor v run' spec) (addUTCTime 1 at)
-
-uploadArchiveOnly :: World -> Text -> UTCTime -> IO ()
-uploadArchiveOnly world run' = putObjectAt world (variantArchiveKey (world ^. #variant) run') (validRun ^. #archiveBytes)
-
-uploadReceiptFor :: World -> Text -> UTCTime -> IO ()
-uploadReceiptFor world run' = putObjectAt world (variantArchiveKey (world ^. #variant) run' <> ".receipt.json") (receiptBytesFor (world ^. #variant) run' validRun)
-
-uploadReceiptOnly :: World -> Text -> UTCTime -> IO ()
-uploadReceiptOnly = uploadReceiptFor
-
-runBytes :: Text -> Int
-runBytes run' = BS.length (receiptBytes run' validRun) + BS.length (validRun ^. #archiveBytes)
-
-receiptBytes :: Text -> RunSpec -> ByteString
-receiptBytes = receiptBytesFor postgresVariant
-
-receiptBytesFor :: Variant -> Text -> RunSpec -> ByteString
-receiptBytesFor v run' spec =
-  LBS.toStrict (Aeson.encode (Aeson.object ["version" Aeson..= (maybe 5 (const 6) (spec ^. #chainAt) :: Int), "payload" Aeson..= payload, "hmacSha256" Aeson..= signature]))
-  where
-    payload =
-      Aeson.object $
-        [ "sha256" Aeson..= digestText (contentDigest (spec ^. #signedArchive))
-        , "jobUid" Aeson..= run'
-        , "object" Aeson..= ("s3://nagare-backups/" <> variantArchiveKey v run')
-        , "source" Aeson..= Aeson.object ["statefulSetUid" Aeson..= physicalIdentityText statefulIncarnation, "pvcUid" Aeson..= physicalIdentityText (spec ^. #pvc)]
-        , "backup" Aeson..= Aeson.Object ((spec ^. #metadataEdit) (v ^. #metadata))
-        , "recoveryPoint" Aeson..= (spec ^. #pointAt)
-        ]
-          <> ["chain" Aeson..= link | Just link <- [spec ^. #chainAt]]
-    key = BS.pack (hexBytes (T.unpack (spec ^. #signingHex)))
-    signature = T.pack (show (hmacGetDigest (hmac key (canonical payload) :: HMAC SHA256)))
-    hexBytes (high : low : rest) = fromIntegral (hexDigit high * 16 + hexDigit low) : hexBytes rest
-    hexBytes _ = []
-    hexDigit c = if c >= 'a' then fromEnum c - fromEnum 'a' + 10 else fromEnum c - fromEnum '0'
-
-canonical :: Aeson.Value -> ByteString
-canonical = either (error . T.unpack) id . canonicalValue
-
-archiveKey, receiptKey, archiveAddress, receiptAddress :: Text -> Text
-archiveKey = variantArchiveKey postgresVariant
-receiptKey run' = archiveKey run' <> ".receipt.json"
-archiveAddress run' = "s3://nagare-backups/" <> archiveKey run'
-receiptAddress run' = "s3://nagare-backups/" <> receiptKey run'
-
-run1, run2, run3, run4, run5, run6, run7 :: Text
-run1 = runNumbered 10001
-run2 = runNumbered 10002
-run3 = runNumbered 10003
-run4 = runNumbered 10004
-run5 = runNumbered 10005
-run6 = runNumbered 10006
-run7 = runNumbered 10007
-
--- | A Kubernetes UID shape, distinct per number.
-runNumbered :: Int -> Text
-runNumbered n = "11111111-1111-1111-1111-" <> T.justifyRight 12 '0' (T.pack (show n))
-
-baseTime :: UTCTime
-baseTime = UTCTime (fromGregorian 2026 11 17) 0
-
-minutes :: Integer -> UTCTime
-minutes n = addUTCTime (fromIntegral (n * 60)) baseTime
-
--- * The accepted schedule
-
-ok :: Either Text a -> a
-ok = either (error . T.unpack) id
-
-ownerScope :: ScopeId
-ownerScope = ok (mkScopeId Platform "database-mydb")
-
-statefulIncarnation, claimIncarnation, secretIncarnation, otherUid :: PhysicalIdentity
-statefulIncarnation = ok (mkPhysicalIdentity "22222222-2222-2222-2222-222222222222")
-claimIncarnation = ok (mkPhysicalIdentity "33333333-3333-3333-3333-333333333333")
-secretIncarnation = ok (mkPhysicalIdentity "44444444-4444-4444-4444-444444444444")
-otherUid = ok (mkPhysicalIdentity "55555555-5555-5555-5555-555555555555")
-
-signingKeyHex :: Text
-signingKeyHex = T.replicate 64 "a"
-
-cronNative :: Int -> ByteString
-cronNative keep = canonical (either (error . show) id (Yaml.decodeEither' (renderInventoryDbBackupCronJob HourlyRecoveryPoint "personal" "mydb" Postgres "18" localMinioBackend keep) :: Either Yaml.ParseException Aeson.Value))
-
-expectationFor :: Int -> ScheduledReceiptExpectation
-expectationFor keep = ok (scheduledReceiptExpectationFromCronJob localMinioBackend "personal" "mydb" statefulIncarnation claimIncarnation (cronNative keep))
-
-currentExpectation, olderExpectation :: ScheduledReceiptExpectation
-currentExpectation = expectationFor 7
-olderExpectation = expectationFor 5
-
--- | The receipt metadata an accepted CronJob signs into its runs.
-metadataOf :: ByteString -> KeyMap.KeyMap Aeson.Value
-metadataOf native = case Aeson.decodeStrict native of
-  Just value
-    | Just (Aeson.Array containers) <- path ["spec", "jobTemplate", "spec", "template", "spec", "containers"] value
-    , [text] <-
-        [ text
-        | container <- V.toList containers
-        , path ["name"] container == Just (Aeson.String "upload")
-        , Just (Aeson.Array env) <- [path ["env"] container]
-        , entry <- V.toList env
-        , path ["name"] entry == Just (Aeson.String "BACKUP_RECEIPT_METADATA")
-        , Just (Aeson.String text) <- [path ["value"] entry]
-        ]
-    , Just (Aeson.Object fields) <- Aeson.decodeStrict (TE.encodeUtf8 text) ->
-        fields
-  _ -> error "the rendered CronJob has no receipt metadata"
-  where
-    path [] current = Just current
-    path (k : rest) (Aeson.Object o) = KeyMap.lookup (Key.fromText k) o >>= path rest
-    path _ _ = Nothing
-
-cronMetadata, olderMetadata :: KeyMap.KeyMap Aeson.Value
-cronMetadata = metadataOf (cronNative 7)
-olderMetadata = metadataOf (cronNative 5)
-
--- | One accepted schedule's shape: its key space, archive format, the
--- metadata its accepted CronJob signs into runs, and its expectations.
-data Variant = Variant
-  { kind :: !ScheduleKind
-  , label :: !Text
-  , keyPrefix :: !Text
-  , format :: !Text
-  , metadata :: !(KeyMap.KeyMap Aeson.Value)
-  , expectations :: ![ScheduledReceiptExpectation]
-  }
-  deriving stock (Generic)
-
-variantArchiveKey :: Variant -> Text -> Text
-variantArchiveKey v run' = v ^. #keyPrefix <> run' <> "." <> v ^. #format
-
-postgresVariant, redisVariant, clickhouseVariant, appDatabaseVariant :: Variant
-postgresVariant = Variant DatabaseSchedule "personal/mydb" "databases/mydb/" "sql.gz" cronMetadata [currentExpectation]
-redisVariant = engineVariant "cache" Redis "8" "rdb.gz"
-clickhouseVariant = engineVariant "events" ClickHouse "25" "zip.gz"
-appDatabaseVariant =
-  Variant AppDatabaseSchedule "personal/notes" (appDatabaseBackupKeyPrefix "personal" "notes") "dump.gz" (metadataOf native) [ok (scheduledAppDatabaseReceiptExpectationFromCronJob localMinioBackend "personal" "notes" statefulIncarnation claimIncarnation native)]
-  where
-    native = canonical (either (error . show) id (Yaml.decodeEither' (renderInventoryAppDatabaseBackupCronJob HourlyRecoveryPoint backup localMinioBackend 7) :: Either Yaml.ParseException Aeson.Value))
-    backup = AppDatabaseBackup "personal" "notes" "pg" Postgres "postgres:18" ["notes"] (T.replicate 64 "e") Nothing
-
-engineVariant :: Text -> Engine -> Text -> Text -> Variant
-engineVariant database engine version format' =
-  Variant DatabaseSchedule ("personal/" <> database) ("databases/" <> database <> "/") format' (metadataOf native) [ok (scheduledReceiptExpectationFromCronJob localMinioBackend "personal" database statefulIncarnation claimIncarnation native)]
-  where
-    native = canonical (either (error . show) id (Yaml.decodeEither' (renderInventoryDbBackupCronJob HourlyRecoveryPoint "personal" database engine version localMinioBackend 7) :: Either Yaml.ParseException Aeson.Value))
-
-scheduleFor :: Variant -> BackupSchedule
-scheduleFor v =
-  BackupSchedule
-    { kind = v ^. #kind
-    , label = v ^. #label
-    , owner = ownerScope
-    , schedule = ok (mkResourceId "platform:database-mydb/mydb/cronjob")
-    , keyPrefix = v ^. #keyPrefix
-    , objectPrefix = "s3://nagare-backups/" <> v ^. #keyPrefix
-    , expectations = v ^. #expectations
-    , signing = SigningRef "personal" "nagare-dbbackup-mydb-signing" (ok (mkResourceId "platform:database-mydb/mydb/signing")) secretIncarnation
-    , source = ResourceRef ownerScope Nothing (Just "personal") (Just statefulIncarnation)
-    , graded = True
-    }

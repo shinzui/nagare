@@ -5,7 +5,8 @@
 -- does not grow with the number of schedules; finds the complete
 -- archive/receipt pairs newer than the activation baseline whose completion
 -- is not yet known; verifies at most a budget of them at their exact listed
--- versions with the real receipt verifier; and commits the verified ones as
+-- versions with the real receipt verifier, receipts first, so that only an
+-- archive about to be read counts against the byte budget; and commits the verified ones as
 -- one observation of the collector's chain, with its state, before anything
 -- else counts them as seen.
 --
@@ -21,7 +22,10 @@
 -- source that is not the recorded incarnation, changed bytes) is announced
 -- once as @database.backup.failed@, and each schedule's freshness against its
 -- signed recovery-point objective is graded every cycle and announced when it
--- moves, as @database.backup.freshness.changed@. A listing is
+-- moves, as @database.backup.freshness.changed@. EP-297: a receipt whose
+-- metadata contradicts the accepted revision it names fails for good, once; one
+-- whose metadata no accepted revision has waits until the schedule's accepted
+-- evidence changes, and is not retried on a timer. A listing is
 -- complete every cycle, so a receipt that appears late, behind any name
 -- order, is found on the next cycle; the activation baseline, not a cursor,
 -- decides what is new.
@@ -45,22 +49,23 @@ module Nagare.Events.BackupCollector
 where
 
 import Control.Concurrent.Async (mapConcurrently)
-import Data.Aeson
-import Data.Aeson.KeyMap qualified as KM
-import Data.Aeson.Types (parseEither)
-import Data.ByteString (ByteString)
+import Data.Containers.ListUtils (nubOrdOn)
 import Data.Either (isRight)
 import Data.Generics.Labels ()
 import Data.List (nub, sortOn)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (mapMaybe)
+import Data.Maybe (catMaybes, listToMaybe, mapMaybe)
+import Data.Ord (Down (..))
+import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text qualified as T
 import Data.Time (NominalDiffTime, UTCTime, addUTCTime)
 import Data.Time.Format (defaultTimeLocale, formatTime)
-import Nagare.Dsl.Prelude hiding ((.=))
+import Nagare.Dsl.Prelude
 import Nagare.Events.Backup
+import Nagare.Events.BackupCollector.Selection
+import Nagare.Events.BackupCollector.State
 import Nagare.Events.Envelope (eventIdFor)
 import Nagare.Events.Layout (lookupIds)
 import Nagare.Events.Receipts
@@ -69,48 +74,17 @@ import Nagare.Events.Store
 import Nagare.Inventory.Backup (ScheduledBackupReceipt (..), ScheduledReceiptExpectation (..))
 import Nagare.Inventory.BackupChain (resolveChainWith)
 import Nagare.Inventory.BackupFreshness (BackupFreshness (..), RecoveryPointObjective (..), backupFreshness)
-import Nagare.Inventory.ScheduledReceipt (ScheduledReceiptEvidence (..), inspectScheduledReceiptAt, listedChainRun, receiptChainRun)
+import Nagare.Inventory.ScheduledReceipt
 import Nagare.Inventory.ScheduledStore (StoredObject, VersionedObject (..), VersionedReader (..))
 import Nagare.Resource.Types
-import Nagare.Resource.Wire (canonicalValue)
 
--- | What the collector remembers between cycles, in one immutable object
--- the collector head names. It is bounded: the most recent observed backup
--- IDs, which cover observations the feed has not materialized yet, and the
--- oldest pending runs.
-data CollectorState = CollectorState
-  { schemaVersion :: !Int
-  , activatedAt :: !UTCTime
-  , baseline :: !Baseline
-  , recent :: ![Text]
-  , pending :: ![PendingRun]
-  , dropped :: !Int
-  -- ^ Pending runs beyond the bound, still retried by later cycles.
-  , freshness :: !(Map Text ScheduleFreshness)
-  -- ^ EP-276: each schedule's newest verified recovery point and the grade
-  -- last recorded for it, by schedule label. Version 1 had none.
-  }
-  deriving stock (Eq, Show, Generic)
-
--- | Version 2 (EP-276) adds 'freshness'; a version 1 state reads as one
--- with no schedule graded yet.
-collectorStateVersion :: Int
-collectorStateVersion = 2
-
--- | A schedule's newest verified recovery point, and the grade recorded for
--- it, once it had one.
-data ScheduleFreshness = ScheduleFreshness
-  { newest :: !UTCTime
-  , grade :: !(Maybe FreshnessGrade)
-  }
-  deriving stock (Eq, Show, Generic)
-
--- | Why a run did not verify: for good, or for a reason a later cycle may
--- clear (an unreadable key, a schedule with no accepted revision, a receipt
--- with no backup object yet, a race with an upload).
+-- | Why a run did not verify: for good, for a reason a later cycle may clear
+-- (an unreadable key, a receipt with no backup object yet, a race with an
+-- upload), or because its metadata is no accepted revision's.
 data VerifyFailure
   = TerminalFailure !BackupFailureReason !Text
   | RetryableFailure !Text
+  | AwaitingEvidence !Text
   deriving stock (Eq, Show, Generic)
 
 -- | The verifier's reasons, typed. A reason is terminal only when it is
@@ -126,32 +100,41 @@ failureText :: VerifyFailure -> Text
 failureText = \case
   TerminalFailure _ text -> text
   RetryableFailure text -> text
+  AwaitingEvidence text -> text
+
+-- | Whether a failure is remembered as a decision about the receipt's
+-- metadata instead of retried on a timer.
+isDecision :: VerifyFailure -> Bool
+isDecision = \case
+  TerminalFailure ScheduleMetadataMismatch _ -> True
+  AwaitingEvidence _ -> True
+  _ -> False
 
 isTerminal :: VerifyFailure -> Bool
 isTerminal = \case
   TerminalFailure _ _ -> True
   RetryableFailure _ -> False
+  AwaitingEvidence _ -> False
 
--- | The receipts present at activation: every receipt version the provider
--- dated at or before @through@, except those dated exactly then and not
--- named in @at@, is preexisting and never announced.
-data Baseline = Baseline
-  { through :: !(Maybe UTCTime)
-  , at :: ![Text]
+-- | A failure, and what an operator log may say of it: the verifier's own
+-- words, and never a provider's, which may hold anything.
+data RunFailure = RunFailure
+  { failure :: !VerifyFailure
+  , summary :: !Text
   }
   deriving stock (Eq, Show, Generic)
 
--- | A run that is not verified yet, and why.
-data PendingRun = PendingRun
-  { schedule :: !Text
-  , run :: !Text
-  , receipt :: !StoredVersion
-  , reason :: !Text
-  , firstSeen :: !UTCTime
-  , attempts :: !Int
-  , retryAfter :: !UTCTime
-  }
-  deriving stock (Eq, Show, Generic)
+receiptFailure :: ReceiptProblem -> RunFailure
+receiptFailure = \case
+  ReceiptUnreadable reason' -> RunFailure (RetryableFailure reason') "the receipt cannot be read"
+  ReceiptRefused reason' -> RunFailure (classifyFailure reason') (if "scheduled receipt" `T.isPrefixOf` reason' then reason' else "the receipt is malformed")
+  MetadataContradicted reason' -> RunFailure (TerminalFailure ScheduleMetadataMismatch reason') reason'
+  MetadataUnresolved reason' -> RunFailure (AwaitingEvidence reason') reason'
+
+archiveFailure :: ArchiveProblem -> RunFailure
+archiveFailure = \case
+  ArchiveUnreadable reason' -> RunFailure (RetryableFailure reason') "the archive cannot be read"
+  ArchiveRefused reason' -> RunFailure (classifyFailure reason') reason'
 
 data CollectorOps = CollectorOps
   { objects :: !VersionedReader
@@ -165,8 +148,10 @@ data CollectorOps = CollectorOps
   deriving stock (Generic)
 
 -- | At most @verifications@ runs and @bytes@ archive bytes verified per
--- cycle, @concurrency@ at a time. A run past the budget is deferred to the
--- next cycle, never skipped.
+-- cycle, @concurrency@ at a time. A run refused from its receipt counts as a
+-- run but not its archive's bytes; an archive larger than @bytes@ is read only
+-- as a cycle's single archive. A run past the budget is deferred, never
+-- skipped: "Nagare.Events.BackupCollector.Selection" says whose turn is next.
 data CollectBudget = CollectBudget
   { verifications :: !Int
   , bytes :: !Integer
@@ -185,9 +170,14 @@ data CollectOutcome = CollectOutcome
   , known :: !Int
   , deferred :: !Int
   , pendingRuns :: !Int
+  , waitingRuns :: !Int
+  -- ^ Runs whose metadata no accepted revision has, waiting for one.
   , oldestPending :: !(Maybe UTCTime)
   , failures :: ![(Text, Text)]
   -- ^ This cycle's verification failures: run and reason.
+  , blocking :: !(Maybe (Text, Text))
+  -- ^ The schedule and reason that held back most of this cycle, when it
+  -- deferred runs: its commonest failure, or else the budget that ran out.
   , wrote :: !Bool
   }
   deriving stock (Eq, Show, Generic)
@@ -221,7 +211,7 @@ activateCollection store binding ops schedules = do
           let receipts = [object' | object' <- objectsListed, ".receipt.json" `T.isSuffixOf` versionedKey object']
               through = if null receipts then Nothing else Just (maximum (map versionedModified receipts))
               tied = [address ops (versionedKey object') | object' <- receipts, Just (versionedModified object') == through]
-              state' = CollectorState collectorStateVersion now (Baseline through tied) [] [] 0 Map.empty
+              state' = initialState now (Baseline through tied)
           stored <- publishFeedObject store stateKey (encodeState state')
           case stored of
             Left err -> pure (Left (CollectFeed err))
@@ -245,17 +235,23 @@ data Found = Found
   }
   deriving stock (Generic)
 
+-- | What a cycle found out about one due run.
+data Finding
+  = Verified !VerifiedRun
+  | Failed !RunFailure
+
 -- | One collection cycle.
 collectOnce :: FeedStore -> ContextBinding -> CollectorOps -> CollectBudget -> [BackupSchedule] -> IO (Either CollectError CollectOutcome)
 collectOnce store binding ops budget schedules = do
   loaded <- loadCollector store binding
   case loaded of
     Left err -> pure (Left err)
-    Right (_, _, state') -> do
+    Right (_, headValue, state') -> do
+      decisionsRead <- readDecisions store schedules state'
       listing <- listRoots ops schedules
-      case listing of
+      case (,) <$> first CollectFeed decisionsRead <*> listing of
         Left err -> pure (Left err)
-        Right objectsListed -> do
+        Right (decisions, objectsListed) -> do
           now <- ops ^. #clock
           feedIds <- either (const Nothing) (^. #ids) <$> readFeedHead store binding
           let found = discover objectsListed
@@ -264,27 +260,29 @@ collectOnce store binding ops budget schedules = do
               pendingBy = Map.fromList [(pendingKey entry, entry) | entry <- state' ^. #pending]
               due candidate = maybe True (\entry -> entry ^. #retryAfter <= now) (Map.lookup (foundKey candidate) pendingBy)
               unseen = [candidate | candidate <- fresh, maybe True (`Set.notMember` recentSet) (backupOf candidate)]
-          inFeed <- lookupIds store feedIds [eventIdFor (binding ^. #identity) (completionKey backup) | Just backup <- map backupOf unseen]
+              eventOf = eventIdFor (binding ^. #identity) . completionKey
+          inFeed <- lookupIds store feedIds [eventOf backup | Just backup <- map backupOf unseen]
           case inFeed of
             Left err -> pure (Left (CollectFeed err))
             Right present -> do
-              let seenInFeed candidate = maybe False (\backup -> Map.member (eventIdFor (binding ^. #identity) (completionKey backup)) present) (backupOf candidate)
+              let seenInFeed candidate = maybe False (\backup -> Map.member (eventOf backup) present) (backupOf candidate)
                   open' = [candidate | candidate <- unseen, not (seenInFeed candidate)]
                   known' = length fresh - length open'
-                  (missingArchive, complete) = partitionArchive (filter due open')
-                  (chosen, later) = withinBudget complete
-              keys <- signingKeys (nub [candidate ^. #schedule | candidate <- chosen])
-              results <- inWaves (max 1 (budget ^. #concurrency)) (verifyFound keys) chosen
-              let successes = [(candidate, run') | (candidate, Right run') <- zip chosen results]
-                  typed = [(candidate, classifyFailure reason') | (candidate, Left reason') <- zip chosen results] <> [(candidate, RetryableFailure "the receipt has no backup object") | candidate <- missingArchive]
-                  failed = [(candidate, failureText failure) | (candidate, failure) <- typed]
+                  (missingArchive, complete) = partitionArchive (filter due (filter (not . isDecided decisions . foundKey) open'))
+                  byKey = Map.fromList [(foundKey candidate, candidate) | candidate <- complete]
+                  dueRuns = [dueRun pendingBy candidate archive' | candidate <- complete, Just archive' <- [candidate ^. #archive]]
+              work <- workThrough byKey (state' ^. #turns) dueRuns
+              -- Oldest receipt first, whichever finished first.
+              let results = sortOn (\(candidate, _) -> (versionedModified (candidate ^. #receipt), stored (candidate ^. #receipt))) [(candidate, finding) | (key', finding) <- work ^. #findings, Just candidate <- [Map.lookup key' byKey]]
+                  successes = [(candidate, run') | (candidate, Verified run') <- results]
+                  typed = [(candidate, failed) | (candidate, Failed failed) <- results] <> [(candidate, RunFailure (RetryableFailure noArchive) noArchive) | candidate <- missingArchive]
                   events' = [scheduledCompletion (candidate ^. #schedule) run' | (candidate, run') <- successes]
-                  updates = Map.fromList [(foundKey candidate, failedEntry pendingBy now (foundKey candidate) candidate reason') | (candidate, reason') <- failed]
+                  retried = [(candidate, failureText why) | (candidate, RunFailure why _) <- typed, not (isDecision why)]
                   -- A terminal failure is announced when it is first recorded:
                   -- a retry, or a restarted collector, finds it pending.
                   failures' =
                     [ event
-                    | (candidate, TerminalFailure why detail') <- typed
+                    | (candidate, RunFailure (TerminalFailure why detail') _) <- typed
                     , maybe True (not . isTerminal . classifyFailure . (^. #reason)) (Map.lookup (foundKey candidate) pendingBy)
                     , Right event <- [failureEvent candidate why detail']
                     ]
@@ -296,23 +294,114 @@ collectOnce store binding ops budget schedules = do
                           <> [foundKey candidate | candidate <- found, Just backup <- [backupOf candidate], Set.member backup recentSet || seenInFeed candidate]
                           <> [key' | key' <- Map.keys pendingBy, Set.notMember key' listedKeys]
                       )
-              points <- chainedPoints now keys found successes
-              committed <- commit store binding now (events' <> failures') (gradeSchedules now schedules points) updates resolved
+                  taken = map fst (work ^. #findings)
+              points <- chainedPoints now (work ^. #keys) found successes
+              committed <-
+                commit
+                  store
+                  binding
+                  now
+                  CycleResult
+                    { startedAt = headValue ^. #generation
+                    , started = state'
+                    , startedDecisions = decisions
+                    , candidates = events' <> failures'
+                    , freshen = gradeSchedules now schedules points
+                    , updates = Map.fromList [(foundKey candidate, failedEntry pendingBy now (foundKey candidate) candidate reason') | (candidate, reason') <- retried]
+                    , backups = Map.fromList [(foundKey candidate, backup) | (candidate, _) <- typed, Just backup <- [backupOf candidate]]
+                    , resolved
+                    , listedKeys
+                    , waits = Set.fromList [foundKey candidate | (candidate, RunFailure (AwaitingEvidence _) _) <- typed]
+                    , settles = Set.fromList [foundKey candidate | (candidate, RunFailure (TerminalFailure ScheduleMetadataMismatch _) _) <- typed]
+                    , evidences = decisions ^. #evidences
+                    , taken = Set.fromList taken
+                    , turnsAfter = work ^. #turns
+                    }
               pure $ do
-                (wrote', stateAfter) <- committed
+                (wrote', stateAfter, waiting') <- committed
+                let deferred' = length dueRuns - length taken
                 pure
                   CollectOutcome
                     { listed = length objectsListed
                     , verified = length successes
                     , published = length events'
                     , known = known'
-                    , deferred = length later
+                    , deferred = deferred'
                     , pendingRuns = length (stateAfter ^. #pending) + stateAfter ^. #dropped
+                    , waitingRuns = waiting'
                     , oldestPending = if null (stateAfter ^. #pending) then Nothing else Just (minimum (map (^. #firstSeen) (stateAfter ^. #pending)))
-                    , failures = [(candidate ^. #run, reason') | (candidate, reason') <- failed]
+                    , failures = [(candidate ^. #run, failureText (failed ^. #failure)) | (candidate, failed) <- typed]
+                    , blocking =
+                        if deferred' == 0
+                          then Nothing
+                          else
+                            commonest [(candidate ^. #schedule . #label, failed ^. #summary) | (candidate, failed) <- typed]
+                              <|> listToMaybe [(run' ^. #schedule, work ^. #limit) | run' <- dueRuns, runKey run' `notElem` taken]
                     , wrote = wrote'
                     }
   where
+    noArchive = "the receipt has no backup object"
+    -- Check receipts, then read the archives that fit. A run in neither
+    -- 'findings' was deferred.
+    workThrough byKey turns dueRuns = do
+      let plan = planCycle (budget ^. #verifications) turns dueRuns
+          labels run' = maybe [] (\candidate -> [candidate ^. #schedule]) (Map.lookup (runKey run') byKey)
+          -- The reserved run's archive, when it takes the whole cycle.
+          takesAll run' = run' ^. #size > budget ^. #bytes
+      firstKeys <- signingKeys (concatMap labels (maybe [] pure (plan ^. #first')))
+      reserved' <- traverse (\run' -> (,) run' <$> checkFound firstKeys byKey run') (plan ^. #first')
+      case reserved' of
+        Just (run', Right checked) | takesAll run' -> do
+          finding <- readArchive byKey run' checked
+          pure (worked plan turns dueRuns firstKeys [] [(runKey run', finding)] (Just run') bytesSpent)
+        _ -> do
+          keys <- signingKeys (nubOrdOn (^. #label) (concatMap labels (maybe [] pure (plan ^. #first') <> plan ^. #order)))
+          others <- inWaves (max 1 (budget ^. #concurrency)) (\run' -> (,) run' <$> checkFound keys byKey run') (plan ^. #order)
+          let checks = maybe [] pure reserved' <> others
+              passed = Map.fromList [(runKey run', checked) | (run', Right checked) <- checks]
+              refused = [(runKey run', Failed failed) | (run', Left failed) <- checks]
+              admission = admit (budget ^. #bytes) turns [run' | (run', Right _) <- checks]
+          read' <- inWaves (max 1 (budget ^. #concurrency)) (\run' -> traverse (fmap (runKey run',) . readArchive byKey run') (Map.lookup (runKey run') passed)) (admission ^. #admitted)
+          let limit = if length (admission ^. #admitted) < Map.size passed then bytesSpent else runsSpent
+          pure (worked plan turns dueRuns keys (plan ^. #order) (refused <> catMaybes read') (admission ^. #alone) limit)
+    worked plan turns dueRuns keys examined findings alone' limit =
+      Worked
+        { findings
+        , keys
+        , turns = nextTurns (budget ^. #bytes) turns plan examined (Set.fromList (map fst findings)) alone' dueRuns
+        , limit
+        }
+    bytesSpent = "the cycle's budget of " <> T.pack (show (budget ^. #bytes `div` (1024 * 1024))) <> " MiB of archives is used up"
+    runsSpent = "the cycle's budget of " <> T.pack (show (budget ^. #verifications)) <> " runs is used up"
+    dueRun pendingBy candidate archive' =
+      DueRun
+        { schedule = candidate ^. #schedule . #label
+        , receipt = stored (candidate ^. #receipt)
+        , archive = stored archive'
+        , modified = versionedModified (candidate ^. #receipt)
+        , size = versionedSize archive'
+        , retryAt = (^. #retryAfter) <$> Map.lookup (foundKey candidate) pendingBy
+        }
+    checkFound keys byKey run' = case Map.lookup (runKey run') byKey of
+      Nothing -> pure (Left (RunFailure (RetryableFailure noArchive) noArchive))
+      Just candidate -> case Map.lookup (run' ^. #schedule) keys of
+        Just (Right key) ->
+          first receiptFailure
+            <$> checkScheduledReceiptAt
+              (readAt ops)
+              (candidate ^. #schedule . #expectations)
+              key
+              ListedRun
+                { run = candidate ^. #run
+                , objectAddress = run' ^. #archive . #name
+                , objectVersion = run' ^. #archive . #version
+                , receiptVersion = run' ^. #receipt . #version
+                }
+        Just (Left failed) -> pure (Left failed)
+        Nothing -> pure (Left (RunFailure (RetryableFailure "the signing key was not read") "the signing key cannot be read"))
+    readArchive byKey run' checked = either (Failed . archiveFailure) verifiedRun <$> verifyCheckedArchiveAt (readAt ops) checked
+      where
+        verifiedRun evidence = Verified (VerifiedRun evidence (versionedModified . (^. #receipt) <$> Map.lookup (runKey run') byKey))
     -- EP-288: each schedule's newest verified point counts only when every
     -- run it depends on is listed with its archive and an authenticated
     -- receipt, so the freshness event agrees with @server status@. A broken
@@ -388,48 +477,31 @@ collectOnce store binding ops budget schedules = do
           }
     foundKey candidate = (candidate ^. #schedule . #label, stored (candidate ^. #receipt))
     partitionArchive candidates = ([c | c <- candidates, isNothing (c ^. #archive)], [c | c <- candidates, isJust (c ^. #archive)])
-    withinBudget = go 0 (0 :: Int) []
-      where
-        go _ _ kept [] = (reverse kept, [])
-        go spent count kept (candidate : rest)
-          | count >= budget ^. #verifications = (reverse kept, candidate : rest)
-          | otherwise =
-              let size = maybe 0 versionedSize (candidate ^. #archive)
-               in if spent + size > budget ^. #bytes && not (null kept)
-                    then (reverse kept, candidate : rest)
-                    else go (spent + size) (count + 1) (candidate : kept) rest
     signingKeys chosenSchedules = do
       fetched <- traverse (\schedule' -> (,) (schedule' ^. #label) <$> checkedKey schedule') chosenSchedules
       pure (Map.fromList fetched)
     checkedKey schedule' = do
       answer <- (ops ^. #signingKey) (schedule' ^. #signing)
       pure $ case answer of
-        Left reason' -> Left ("the signing key cannot be read: " <> reason')
+        Left reason' -> Left (RunFailure (RetryableFailure ("the signing key cannot be read: " <> reason')) "the signing key cannot be read")
         Right (key, uid)
           | uid == schedule' ^. #signing . #incarnation -> Right key
-          | otherwise -> Left "the signing Secret is not the recorded incarnation"
-    verifyFound keys candidate = case (Map.lookup (candidate ^. #schedule . #label) keys, candidate ^. #archive) of
-      (Just (Right key), Just archive') -> tryExpectations key archive' (candidate ^. #schedule . #expectations)
-      (Just (Left reason'), _) -> pure (Left reason')
-      _ -> pure (Left "the receipt has no backup object")
-      where
-        tryExpectations _ _ [] = pure (Left "the schedule has no accepted revision")
-        tryExpectations key archive' (current : historical) = do
-          first' <- inspect key archive' current
-          case first' of
-            Right evidence -> pure (Right (VerifiedRun evidence (Just (versionedModified (candidate ^. #receipt)))))
-            Left reason' -> fallback reason' key archive' historical
-        fallback reason' _ _ [] = pure (Left reason')
-        fallback reason' key archive' (expectation : rest)
-          | scheduledFormat expectation /= formatOf archive' = fallback reason' key archive' rest
-          | otherwise = do
-              attempt' <- inspect key archive' expectation
-              case attempt' of
-                Right evidence -> pure (Right (VerifiedRun evidence (Just (versionedModified (candidate ^. #receipt)))))
-                Left _ -> fallback reason' key archive' rest
-        formatOf archive' = T.drop 1 (snd (T.breakOn "." (T.drop (T.length (candidate ^. #schedule . #keyPrefix)) (versionedKey archive'))))
-        inspect key archive' expectation =
-          inspectScheduledReceiptAt (readAt ops) expectation (candidate ^. #run) key (versionedVersion (candidate ^. #receipt)) (versionedVersion archive')
+          | otherwise -> Left (RunFailure (RetryableFailure wrongSecret) wrongSecret)
+    wrongSecret = "the signing Secret is not the recorded incarnation"
+
+-- | What a cycle did with its due runs: those it finished with, the signing
+-- keys it read, whose turn is next and the budget that ran out.
+data Worked = Worked
+  { findings :: ![((Text, StoredVersion), Finding)]
+  , keys :: !(Map Text (Either RunFailure Text))
+  , turns :: !Turns
+  , limit :: !Text
+  }
+  deriving stock (Generic)
+
+-- | The pair named most often, the first of them in label order.
+commonest :: [(Text, Text)] -> Maybe (Text, Text)
+commonest pairs = listToMaybe (map fst (sortOn (Down . snd) (Map.toAscList (Map.fromListWith (+) [(pair, 1 :: Int) | pair <- pairs]))))
 
 -- | Bucket-relative key to the full object address receipts use.
 address :: CollectorOps -> Text -> Text
@@ -491,45 +563,178 @@ loadCollector store binding = do
           Left err -> Left (CollectFeed err)
           Right state' -> Right (current, headValue, state')
 
--- | Commit verified candidates and pending changes on the current head: an
--- observation at the chain's next sequence, adopting an orphan there first,
--- then the head over it and the new state in one conditional write. A head
--- another collector replaced is reread and the commit applied to it, at
--- most three times; candidates it already observed are dropped.
-commit :: FeedStore -> ContextBinding -> UTCTime -> [EventCandidate] -> (Map Text ScheduleFreshness -> (Map Text ScheduleFreshness, [EventCandidate])) -> Map (Text, StoredVersion) PendingRun -> Set.Set (Text, StoredVersion) -> IO (Either CollectError (Bool, CollectorState))
-commit store binding now candidates freshen updates resolved = attempt' (3 :: Int)
+-- | The receipts whose metadata was decided, for the schedules of a cycle:
+-- those waiting under each schedule's present accepted evidence, and those
+-- settled. A group waiting under other evidence is due again.
+data Decisions = Decisions
+  { evidences :: !(Map Text ContentDigest)
+  , waiting :: !(Map Text (Set Text))
+  , settled :: !(Map Text (Set Text))
+  }
+  deriving stock (Eq, Generic)
+
+readDecisions :: FeedStore -> [BackupSchedule] -> CollectorState -> IO (Either FeedError Decisions)
+readDecisions store schedules state' = do
+  waiting' <- traverse (readReceiptSet store . (^. #receipts)) (Map.filterWithKey (\label group' -> Map.lookup label evidences' == Just (group' ^. #evidence)) (state' ^. #waiting))
+  settled' <- traverse (readReceiptSet store) (Map.restrictKeys (state' ^. #settled) (Map.keysSet evidences'))
+  pure (Decisions evidences' <$> sequence waiting' <*> sequence settled')
+  where
+    evidences' = Map.fromList [(schedule' ^. #label, acceptedEvidence schedule') | schedule' <- schedules]
+
+isDecided :: Decisions -> (Text, StoredVersion) -> Bool
+isDecided decisions (label, receipt') = any (maybe False (Set.member (receiptFingerprint receipt')) . Map.lookup label) [decisions ^. #waiting, decisions ^. #settled]
+
+-- | What a cycle found, to be committed on the head it started from or, when
+-- another collector replaced that one, reconciled with what it wrote.
+data CycleResult = CycleResult
+  { startedAt :: !Integer
+  , started :: !CollectorState
+  , startedDecisions :: !Decisions
+  , candidates :: ![EventCandidate]
+  , freshen :: !(Map Text ScheduleFreshness -> (Map Text ScheduleFreshness, [EventCandidate]))
+  , updates :: !(Map (Text, StoredVersion) PendingRun)
+  , backups :: !(Map (Text, StoredVersion) Text)
+  -- ^ The backup each run that failed would complete.
+  , resolved :: !(Set (Text, StoredVersion))
+  , listedKeys :: !(Set (Text, StoredVersion))
+  , waits :: !(Set (Text, StoredVersion))
+  , settles :: !(Set (Text, StoredVersion))
+  , evidences :: !(Map Text ContentDigest)
+  , taken :: !(Set (Text, StoredVersion))
+  , turnsAfter :: !Turns
+  }
+  deriving stock (Generic)
+
+-- | Commit a cycle on the current head: an observation at the chain's next
+-- sequence, adopting an orphan there first, then the new state's pages, the
+-- state, and the head over both in one conditional write. A head another
+-- collector replaced is reread and the cycle reconciled with it, at most
+-- three times: candidates it already observed are dropped, a run it verified
+-- or decided is not made pending again, and its turns stand.
+commit :: FeedStore -> ContextBinding -> UTCTime -> CycleResult -> IO (Either CollectError (Bool, CollectorState, Int))
+commit store binding now result = attempt' (3 :: Int)
   where
     attempt' remaining = do
       loaded <- loadCollector store binding
       case loaded of
         Left err -> pure (Left err)
         Right (observed, headValue, state') -> do
-          let recentSet = Set.fromList (state' ^. #recent)
-              (graded, freshnessEvents) = freshen (state' ^. #freshness)
-              wanted = [candidate | candidate <- candidates, maybe True (`Set.notMember` recentSet) (backupIdOf candidate)] <> freshnessEvents
-              merged = Map.union updates (Map.fromList [(pendingKey entry, entry) | entry <- state' ^. #pending, Set.notMember (pendingKey entry) resolved])
-              ordered = sortOn (^. #firstSeen) (Map.elems merged)
-              (kept, overflow) = splitAt pendingBound ordered
-              withPending = state' {pending = kept, dropped = length overflow, freshness = graded}
-          if null wanted && withPending == state'
-            then pure (Right (False, state'))
-            else do
-              appended <- appendObservation headValue wanted
-              case appended of
-                Left err -> pure (Left err)
-                Right (chain', added) -> do
-                  let state'' = withPending {recent = take recentBound (added <> state' ^. #recent)}
-                  stored <- publishFeedObject store stateKey (encodeState state'')
-                  case stored of
-                    Left err -> pure (Left (CollectFeed err))
-                    Right digest -> do
-                      replaced <- replaceCollectorHead store observed headValue {generation = headValue ^. #generation + 1, chain = chain', state = digest}
-                      case replaced of
+          let moved = headValue ^. #generation /= result ^. #startedAt
+          reconciled <- reconcile moved state'
+          case reconciled of
+            Left err -> pure (Left (CollectFeed err))
+            Right (withPending, wanted, waitingCount) ->
+              if null wanted && withPending == state'
+                then pure (Right (False, state', waitingCount))
+                else do
+                  appended <- appendObservation headValue wanted
+                  case appended of
+                    Left err -> pure (Left err)
+                    Right (chain', added) -> do
+                      let keysOf which = mapMaybe which added
+                          state'' =
+                            withPending
+                              { recent = take recentBound (keysOf backupIdOf <> state' ^. #recent)
+                              , announced = take recentBound (keysOf failureKeyOf <> state' ^. #announced)
+                              }
+                      stored <- publishFeedObject store stateKey (encodeState state'')
+                      case stored of
                         Left err -> pure (Left (CollectFeed err))
-                        Right Replaced -> pure (Right (True, state''))
-                        Right Superseded
-                          | remaining > 1 -> attempt' (remaining - 1)
-                          | otherwise -> pure (Left CollectContended)
+                        Right digest -> do
+                          replaced <- replaceCollectorHead store observed headValue {generation = headValue ^. #generation + 1, chain = chain', state = digest}
+                          case replaced of
+                            Left err -> pure (Left (CollectFeed err))
+                            Right Replaced -> pure (Right (True, state'', waitingCount))
+                            Right Superseded
+                              | remaining > 1 -> attempt' (remaining - 1)
+                              | otherwise -> pure (Left CollectContended)
+    -- The state after this cycle on the head just read, and the events to
+    -- observe with it. The pages the state names are published here.
+    reconcile moved state' = do
+      feedIds <- either (const Nothing) (^. #ids) <$> readFeedHead store binding
+      let eventOf = eventIdFor (binding ^. #identity)
+          backupIds = if moved then Map.elems (result ^. #backups) else []
+      looked <- lookupIds store feedIds ([eventOf (candidate ^. #key) | candidate <- result ^. #candidates, isJust (failureKeyOf candidate)] <> map (eventOf . completionKey) backupIds)
+      case looked of
+        Left err -> pure (Left err)
+        Right inFeed -> do
+          let recentSet = Set.fromList (state' ^. #recent)
+              announcedSet = Set.fromList (state' ^. #announced)
+              observedBefore candidate = case (backupIdOf candidate, failureKeyOf candidate) of
+                (Just backup, _) -> Set.member backup recentSet
+                (_, Just key') -> Set.member key' announcedSet || Map.member (eventOf (candidate ^. #key)) inFeed
+                _ -> False
+              (graded, freshnessEvents) = (result ^. #freshen) (state' ^. #freshness)
+              wanted = [candidate | candidate <- result ^. #candidates, not (observedBefore candidate)] <> freshnessEvents
+              -- Runs another collector completed meanwhile.
+              completed = Map.keysSet (Map.filter (\backup -> Set.member backup recentSet || Map.member (eventOf (completionKey backup)) inFeed) (result ^. #backups))
+          decided <- decide moved state' completed
+          pure $ do
+            (waiting', settled', isDecidedNow, waitingCount) <- decided
+            let before = Map.fromList [(pendingKey entry, entry) | entry <- result ^. #started . #pending]
+                latest = Map.fromList [(pendingKey entry, entry) | entry <- state' ^. #pending]
+                -- An entry another collector changed since this cycle began is newer than ours.
+                untouched key' = not moved || Map.lookup key' latest == Map.lookup key' before
+                ours = Map.filterWithKey (\key' _ -> untouched key' && Set.notMember key' completed) (result ^. #updates)
+                theirs = Map.filterWithKey (\key' _ -> Set.notMember key' (result ^. #resolved)) latest
+                merged = Map.filterWithKey (\key' _ -> not (isDecidedNow key')) (Map.union ours theirs)
+                (kept, overflow) = splitAt pendingBound (sortOn (^. #firstSeen) (Map.elems merged))
+            pure
+              ( state'
+                  { pending = kept
+                  , dropped = length overflow
+                  , freshness = graded
+                  , turns = turnsOn state'
+                  , waiting = waiting'
+                  , settled = settled'
+                  }
+              , wanted
+              , waitingCount
+              )
+    turnsOn state'
+      | state' ^. #turns == result ^. #started . #turns = result ^. #turnsAfter
+      | otherwise = state' ^. #turns & #reserved %~ (>>= \wanted -> if Set.member (wanted ^. #schedule, wanted ^. #receipt) (result ^. #taken) then Nothing else Just wanted)
+    -- The waits and final decisions after this cycle. One is forgotten when a
+    -- complete listing no longer shows its receipt; a schedule this cycle was
+    -- not given keeps its own unread.
+    decide moved state' completed = do
+      let labels = Map.toList (result ^. #evidences)
+          -- Evidence another collector recorded meanwhile, that is neither
+          -- what this cycle started from nor its own, is newer than ours.
+          newer label theirs = moved && Just theirs /= Map.lookup label (result ^. #evidences) && Just theirs /= (Map.lookup label (result ^. #started . #waiting) <&> (^. #evidence))
+          mine :: (CycleResult -> Set (Text, StoredVersion)) -> Text -> Set Text
+          mine field label = Set.fromList [receiptFingerprint receipt' | key'@(label', receipt') <- Set.toList (field result), label' == label, Set.notMember key' completed]
+          listedNow = Map.fromListWith Set.union [(label, Set.singleton (receiptFingerprint receipt')) | (label, receipt') <- Set.toList (result ^. #listedKeys)]
+          stillThere startedWith label entry = Set.member entry (Map.findWithDefault Set.empty label listedNow) || (moved && Set.notMember entry (Map.findWithDefault Set.empty label startedWith))
+          decideOne (label, evidence') = do
+            let group' = Map.lookup label (state' ^. #waiting)
+                stale = maybe False (newer label . (^. #evidence)) group'
+                settledBefore = Map.findWithDefault emptyReceiptSet label (state' ^. #settled)
+            settledRead <- readReceiptSet store settledBefore
+            waitingRead <- maybe (pure (Right Set.empty)) (readReceiptSet store . (^. #receipts)) group'
+            case (,) <$> settledRead <*> waitingRead of
+              Left err -> pure (Left err)
+              Right (settledHeld, waitingHeld) -> do
+                let settledNow = Set.filter (stillThere (result ^. #startedDecisions . #settled) label) settledHeld <> mine (^. #settles) label
+                    current = if fmap (^. #evidence) group' == Just evidence' then Set.filter (stillThere (result ^. #startedDecisions . #waiting) label) waitingHeld else Set.empty
+                    waitingNow = (if stale then waitingHeld else (current <> mine (^. #waits) label) Set.\\ mine (^. #resolved) label) Set.\\ settledNow
+                    evidenceNow = maybe evidence' (\held -> if stale then held ^. #evidence else evidence') group'
+                settledSet <- writeReceiptSet store settledBefore settledNow
+                waitingSet <- writeReceiptSet store (maybe emptyReceiptSet (^. #receipts) group') waitingNow
+                pure ((\s w -> (label, WaitGroup evidenceNow w, s, waitingNow, settledNow)) <$> settledSet <*> waitingSet)
+      done <- traverse decideOne labels
+      pure $ do
+        entries <- sequence done
+        let given = Map.keysSet (result ^. #evidences)
+            others :: Map Text a -> Map Text a
+            others = (`Map.withoutKeys` given)
+            decidedBy = Map.fromList [(label, waitingNow <> settledNow) | (label, _, _, waitingNow, settledNow) <- entries]
+        pure
+          ( others (state' ^. #waiting) <> Map.fromList [(label, group') | (label, group', _, waitingNow, _) <- entries, not (Set.null waitingNow)]
+          , others (state' ^. #settled) <> Map.fromList [(label, held) | (label, _, held, _, settledNow) <- entries, not (Set.null settledNow)]
+          , \(label, receipt') -> maybe False (Set.member (receiptFingerprint receipt')) (Map.lookup label decidedBy)
+          , sum [Set.size waitingNow | (_, _, _, waitingNow, _) <- entries]
+          )
     -- An orphan at the next sequence is committed history: its candidates
     -- were verified. It is appended over first, then ours after it.
     appendObservation headValue wanted
@@ -541,19 +746,25 @@ commit store binding now candidates freshen updates resolved = attempt' (3 :: In
           outcome <- publishObservation store observation
           case outcome of
             Left err -> pure (Left (CollectFeed err))
-            Right Published -> pure (Right (advance position observation, mapMaybe backupIdOf pendingCandidates <> added))
+            Right Published -> pure (Right (advance position observation, pendingCandidates <> added))
             Right (Orphan orphan)
               | budgetLeft <= 1 -> pure (Left CollectContended)
               | otherwise -> do
-                  let adopted = mapMaybe backupIdOf (orphan ^. #events)
-                      remaining' = [candidate | candidate <- pendingCandidates, maybe True (`notElem` adopted) (backupIdOf candidate)]
+                  let adopted = orphan ^. #events
+                      identities = Set.fromList (mapMaybe onceKey adopted)
+                      remaining' = [candidate | candidate <- pendingCandidates, maybe True (`Set.notMember` identities) (onceKey candidate)]
                       position' = advance position orphan
                   if null remaining'
                     then pure (Right (position', adopted <> added))
                     else go position' (adopted <> added) remaining' (budgetLeft - 1)
     advance position observation = SourceCheckpoint (position ^. #next + 1) (Just (observationDigest observation))
+    -- A completion and a failure are observed once; a grade may move again.
+    onceKey candidate = backupIdOf candidate <|> failureKeyOf candidate
     backupIdOf candidate = case candidate ^. #payload of
       BackupCompletedPayload completion -> Just (completion ^. #backup)
+      _ -> Nothing
+    failureKeyOf candidate = case candidate ^. #payload of
+      BackupFailedPayload _ -> Just (sourceKeyText (candidate ^. #key))
       _ -> Nothing
 
 -- | Grade each schedule the cycle was given from its newest verified
@@ -611,9 +822,6 @@ gradeSchedules now schedules points recorded =
     maximumMaybe = \case
       [] -> Nothing
       values -> Just (maximum values)
-    listToMaybe = \case
-      value : _ -> Just value
-      [] -> Nothing
 
 recentBound, pendingBound :: Int
 recentBound = 256
@@ -621,55 +829,3 @@ pendingBound = 256
 
 stamp :: UTCTime -> Text
 stamp = T.pack . formatTime defaultTimeLocale "%Y-%m-%dT%H:%M:%SZ"
-
-encodeState :: CollectorState -> ByteString
-encodeState = either (error . T.unpack) id . canonicalValue . toJSON
-
-decodeState :: ByteString -> Either FeedError CollectorState
-decodeState bytes' = do
-  -- Canonical at the version it was written, which may be an earlier one.
-  raw <- first (FeedInvalid "collector state" . T.pack) (eitherDecodeStrict' bytes')
-  unless (canonicalValue (raw :: Value) == Right bytes') (Left (FeedInvalid "collector state" "not canonical"))
-  first (FeedInvalid "collector state" . T.pack) (parseEither parseJSON raw)
-
-strictFields :: Options
-strictFields = defaultOptions {rejectUnknownFields = True}
-
-instance ToJSON Baseline where toJSON = genericToJSON strictFields
-
-instance FromJSON Baseline where parseJSON = genericParseJSON strictFields
-
-instance ToJSON PendingRun where toJSON = genericToJSON strictFields
-
-instance FromJSON PendingRun where parseJSON = genericParseJSON strictFields
-
-instance ToJSON ScheduleFreshness where toJSON = genericToJSON strictFields
-
-instance FromJSON ScheduleFreshness where parseJSON = genericParseJSON strictFields
-
--- | Always written at the current version.
-instance ToJSON CollectorState where
-  toJSON state' =
-    object
-      [ "version" .= collectorStateVersion
-      , "activatedAt" .= (state' ^. #activatedAt)
-      , "baseline" .= (state' ^. #baseline)
-      , "recent" .= (state' ^. #recent)
-      , "pending" .= (state' ^. #pending)
-      , "dropped" .= (state' ^. #dropped)
-      , "freshness" .= (state' ^. #freshness)
-      ]
-
--- | Versions 1 and 2. A version 1 state has no freshness and reads as one
--- with no schedule graded; it decodes to the current version, so the next
--- write moves it to version 2.
-instance FromJSON CollectorState where
-  parseJSON = withObject "collector state" $ \o -> do
-    version <- o .: "version"
-    let base = ["version", "activatedAt", "baseline", "recent", "pending", "dropped"]
-    case version :: Int of
-      1 -> unless (all (`elem` base) (KM.keys o)) (fail "the collector state has an unknown field")
-      2 -> unless (all (`elem` ("freshness" : base)) (KM.keys o)) (fail "the collector state has an unknown field")
-      _ -> fail "unsupported collector state version"
-    freshness' <- if version == 1 then pure Map.empty else o .: "freshness"
-    CollectorState collectorStateVersion <$> o .: "activatedAt" <*> o .: "baseline" <*> o .: "recent" <*> o .: "pending" <*> o .: "dropped" <*> pure freshness'

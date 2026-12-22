@@ -947,6 +947,7 @@ test-suite nagarectl-test
     Nagare.Test.World.Adversary
     Nagare.Test.World.ApiServer
     Nagare.Test.World.AppDatabase
+    Nagare.Test.World.BackupBucket
     Nagare.Test.World.Bucket
     Nagare.Test.World.Cluster
     Nagare.Test.World.Kinds

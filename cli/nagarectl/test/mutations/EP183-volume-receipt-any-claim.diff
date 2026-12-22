@@ -1,8 +1,7 @@
 diff --git a/cli/nagare-core/src/Nagare/Inventory/BackupReceipt.hs b/cli/nagare-core/src/Nagare/Inventory/BackupReceipt.hs
-index f47f3252..91ba6000 100644
 --- a/cli/nagare-core/src/Nagare/Inventory/BackupReceipt.hs
 +++ b/cli/nagare-core/src/Nagare/Inventory/BackupReceipt.hs
-@@ -442,7 +442,7 @@ parseScheduledBackupReceipt expectation receiptAddress signingKeyHex bytes = do
+@@ -604,7 +604,7 @@
    pvcUid <- mkPhysicalIdentity pvcText
    unless
      ( statefulUid == scheduledStatefulUid expectation
@@ -10,4 +9,4 @@ index f47f3252..91ba6000 100644
 +        && (pvcUid == scheduledPvcUid expectation || isNothing statefulUid)
      )
      (Left "scheduled receipt source incarnation differs from accepted evidence")
-   metadataBytes <- canonicalValue metadata
+   pure SignedRun {version, payload, metadata, jobUid, objectAddress, checksum}

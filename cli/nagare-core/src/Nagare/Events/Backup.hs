@@ -17,6 +17,7 @@ module Nagare.Events.Backup
   , ScheduleKind (..)
   , SigningRef (..)
   , BackupSchedule (..)
+  , acceptedEvidence
   , VerifiedRun (..)
   , scheduledCompletion
   , backupProducer
@@ -24,17 +25,18 @@ module Nagare.Events.Backup
   )
 where
 
-import Data.Aeson (object, (.=))
+import Data.Aeson (object, toJSON, (.=))
 import Data.Generics.Labels ()
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Data.Set qualified as Set
 import Data.Text qualified as T
 import Data.Time (UTCTime)
 import Data.Time.Format (defaultTimeLocale, formatTime)
 import Nagare.Dsl.Prelude hiding ((.=))
 import Nagare.Events.Envelope (eventIdFor, eventIdText)
 import Nagare.Events.Source
-import Nagare.Inventory.Backup (ScheduledBackupReceipt (..), ScheduledReceiptExpectation)
+import Nagare.Inventory.Backup (ScheduledBackupReceipt (..), ScheduledReceiptExpectation (..))
 import Nagare.Inventory.Digest (contentDigest)
 import Nagare.Inventory.ScheduledReceipt (ScheduledReceiptEvidence (..))
 import Nagare.Resource.Types
@@ -102,8 +104,35 @@ data BackupSchedule = BackupSchedule
   -- ^ whether freshness is graded; EP-290: a covered app database's
   -- schedule is suspended, its points come from its server's chain, and its
   -- on-demand runs are still collected
+  , unusable :: ![(ContentDigest, Text)]
+  -- ^ the converged CronJob revisions that yield no expectation, by the
+  -- digest of their bytes, and why
   }
   deriving stock (Eq, Show, Generic)
+
+-- | The digest of everything that decides which metadata a schedule's
+-- receipts may carry (IR-68): its usable expectations, its source and signing
+-- identities, and the revisions it cannot use. A receipt that matches no
+-- revision is worth reading again only when this changes.
+acceptedEvidence :: BackupSchedule -> ContentDigest
+acceptedEvidence schedule' =
+  contentDigest . either (error . T.unpack) id . canonicalValue $
+    object
+      [ "version" .= (1 :: Int)
+      , "owner" .= scopeIdText (schedule' ^. #owner)
+      , "signing" .= [toJSON (schedule' ^. #signing . #resource), toJSON (physicalIdentityText (schedule' ^. #signing . #incarnation))]
+      , "expectations" .= Set.toAscList (Set.fromList (map described (schedule' ^. #expectations)))
+      , "unusable" .= Set.toAscList (Set.fromList (map (digestText . fst) (schedule' ^. #unusable)))
+      ]
+  where
+    described expectation =
+      [ scheduledObjectPrefix expectation
+      , scheduledFormat expectation
+      , digestText (scheduledPolicyRevision expectation)
+      , digestText (scheduledMetadataDigest expectation)
+      , maybe "" physicalIdentityText (scheduledStatefulUid expectation)
+      , physicalIdentityText (scheduledPvcUid expectation)
+      ]
 
 -- | A run the real verifier accepted at exact versions, and the provider's
 -- time for its receipt version.

@@ -414,12 +414,16 @@ data BackupFailureReason
     WrongSource
   | -- | The archive's bytes differ from what the receipt signed.
     ChangedBytes
+  | -- | The receipt names an accepted schedule revision whose metadata is not
+    -- the receipt's (IR-68).
+    ScheduleMetadataMismatch
   deriving stock (Eq, Show, Bounded, Enum, Generic)
 
 -- | @database.backup.failed@ (EP-276): the backup collector found a
 -- scheduled run whose verification failed for a reason no later cycle can
 -- clear on its own: a bad signature, a source that is not the recorded
--- incarnation, or changed bytes. @schedule@ is the schedule's
+-- incarnation, changed bytes, or metadata that contradicts the accepted
+-- schedule revision it names. @schedule@ is the schedule's
 -- @namespace/database@ label and @detail@ the verifier's text. A run
 -- reported failed may still verify later, for example after its signing
 -- Secret is rebound, and then publishes @database.backup.completed@. A run
@@ -899,6 +903,7 @@ failureReasonText = \case
   BadSignature -> "bad-signature"
   WrongSource -> "wrong-source"
   ChangedBytes -> "changed-bytes"
+  ScheduleMetadataMismatch -> "schedule-metadata-mismatch"
 
 instance ToJSON BackupFailureReason where toJSON = String . failureReasonText
 

@@ -12,6 +12,8 @@ module Nagare.Inventory.ScheduleHistory
   , convergedScheduleRevisionsIn
   , convergedDesiredRevisions
   , convergedScheduleRevisionsFromReviews
+  , ScheduleHistory (..)
+  , convergedScheduleHistory
   , convergedReviews
   )
 where
@@ -67,10 +69,24 @@ convergedDesiredRevisions store = go [] . convergedReviews
           go (desired : taken) rest
 
 convergedScheduleRevisionsFromReviews :: InventoryStore -> [Map ScopeId ScopeRevision] -> ManagedResource -> IO (Either Text [ByteString])
-convergedScheduleRevisionsFromReviews store reviews cron = do
-  let revisions = nub (mapMaybe (Map.lookup owner) reviews)
-  loaded <- traverse (revisionIn . revisionDigest) revisions
-  pure (nub . catMaybes <$> sequence loaded)
+convergedScheduleRevisionsFromReviews store reviews cron = fmap (^. #revisions) <$> convergedScheduleHistory store reviews cron
+
+-- | A schedule's converged CronJob bytes, oldest first and without repeats,
+-- and the digests of the ones the native store does not hold: a receipt
+-- signed under one of those matches nothing until its bytes are restored.
+data ScheduleHistory = ScheduleHistory
+  { revisions :: ![ByteString]
+  , missing :: ![ContentDigest]
+  }
+  deriving stock (Eq, Show, Generic)
+
+convergedScheduleHistory :: InventoryStore -> [Map ScopeId ScopeRevision] -> ManagedResource -> IO (Either Text ScheduleHistory)
+convergedScheduleHistory store reviews cron = do
+  let scopeRevisions = nub (mapMaybe (Map.lookup owner) reviews)
+  loaded <- traverse (revisionIn . revisionDigest) scopeRevisions
+  pure $ do
+    found <- catMaybes <$> sequence loaded
+    pure (ScheduleHistory (nub [bytes | Right bytes <- found]) (nub [digest | Left digest <- found]))
   where
     owner = cron ^. #owner
 
@@ -82,8 +98,8 @@ convergedScheduleRevisionsFromReviews store reviews cron = do
           [member] -> do
             native <- loadObservationNativeChecked store [member]
             pure $ case native of
-              Right observed -> Right (snd <$> Map.lookup (cron ^. #identity) (observationKubernetes observed))
-              Left (ObservationNativeMissing _) -> Right Nothing
+              Right observed -> Right (Right . snd <$> Map.lookup (cron ^. #identity) (observationKubernetes observed))
+              Left (ObservationNativeMissing digest) -> Right (Just (Left digest))
               Left (ObservationNativeInvalid reason) -> Left ("a converged revision of the schedule has invalid native bytes: " <> reason)
           _ -> pure (Right Nothing)
 

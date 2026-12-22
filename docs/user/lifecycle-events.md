@@ -25,7 +25,7 @@ A context records what Nagare did as immutable lifecycle events:
 | `app.stopped` | A converged change took an application, standalone service or site offline (`app stop`). |
 | `app.restarted` | A converged change rolled an application, standalone service or site to a fresh revision (`app restart`). |
 | `database.restored` | A reviewed restore of a database backup converged, into a scratch database or a rebuilt server. |
-| `database.backup.failed` | A scheduled backup run failed verification for good: a bad signature, a source that is not the recorded incarnation, or changed bytes. |
+| `database.backup.failed` | A scheduled backup run failed verification for good: a bad signature, a source that is not the recorded incarnation, changed bytes, or schedule metadata that contradicts the accepted revision the receipt names. |
 | `database.backup.freshness.changed` | A backup schedule's grade against its recovery-point objective moved between `fresh`, `deteriorating` and `breached`. |
 | `platform.upgraded` | The context finished moving to a new Nagare release. |
 
@@ -136,6 +136,16 @@ run `nagarectl platform bootstrap plan` and apply it; until then that schedule's
 announced only when their receipts are ingested, and that subscription sends nothing.
 `inventory export` and `inventory restore` carry the lifecycle state with the history. Its probes are
 `/health/live` and `/health/ready`, and `/metrics` reports each loop.
+
+The backup collector verifies each schedule's newest run ahead of older ones, so a backlog or a run
+that keeps failing does not delay current backups. When its cycles have deferred runs and verified
+none for 30 minutes, `nagare_events_receipts_stalled` and
+`nagare_events_cycle_failing{loop="receipts"}` become 1, and the worker's log names the schedule and
+the reason that hold it back. Both clear by themselves once a run verifies or nothing is deferred.
+The worker stays ready meanwhile, because a restart would not help it.
+`nagare_events_receipts_waiting` counts the runs whose receipt names a schedule revision that the
+inventory has not accepted. The worker checks them again when the schedule's accepted history
+changes.
 
 ## Subscribe a receiver
 

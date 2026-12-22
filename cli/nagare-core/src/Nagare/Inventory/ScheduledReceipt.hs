@@ -5,6 +5,14 @@ module Nagare.Inventory.ScheduledReceipt
   ( ScheduledReceiptEvidence (..)
   , inspectScheduledReceipt
   , inspectScheduledReceiptAt
+  , ListedRun (..)
+  , CheckedReceipt
+  , ReceiptProblem (..)
+  , receiptProblemText
+  , checkScheduledReceiptAt
+  , ArchiveProblem (..)
+  , archiveProblemText
+  , verifyCheckedArchiveAt
   , verifyAcceptedScheduledReceipt
   , verifyAcceptedScheduledReceiptPoint
   , classifyScheduledListingKeys
@@ -19,6 +27,8 @@ import Data.Aeson (Value (..), eitherDecodeStrict)
 import Data.Aeson.KeyMap qualified as KM
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as LBS
+import Data.Generics.Labels ()
+import Data.List (nub)
 import Data.Map.Strict qualified as Map
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -31,7 +41,7 @@ import Nagare.Inventory.Backup
   , parseScheduledBackupReceipt
   )
 import Nagare.Inventory.BackupChain (ChainLink (..), ChainRun (..))
-import Nagare.Inventory.BackupReceipt (authenticatedReceiptChain)
+import Nagare.Inventory.BackupReceipt (ReceiptRefusal (..), authenticatedReceiptChain, authenticatedReceiptMetadata, checkScheduledBackupReceipt, receiptRefusalText)
 import Nagare.Inventory.Digest (contentDigest)
 import Nagare.Inventory.ScheduledStore (ObjectReader (..), StoredObject (..))
 import Nagare.Resource.Inventory (ScopeDeclaration, scopeOverrides)
@@ -191,46 +201,141 @@ inspectScheduledReceiptAt ::
   Text ->
   Text ->
   IO (Either Text ScheduledReceiptEvidence)
-inspectScheduledReceiptAt readAt expectation backupId signingKey receiptVersion objectVersion =
+inspectScheduledReceiptAt readAt expectation backupId signingKey receiptVersion objectVersion = do
+  let objectAddress = scheduledObjectPrefix expectation <> backupId <> "." <> scheduledFormat expectation
+  checked <- checkScheduledReceiptAt readAt [expectation] signingKey (ListedRun backupId objectAddress objectVersion receiptVersion)
+  case checked of
+    Left problem -> pure (Left (receiptProblemText problem))
+    Right receipt -> first archiveProblemText <$> verifyCheckedArchiveAt readAt receipt
+
+-- | One run as a listing names it: its archive's address and the exact
+-- versions of the archive and of the receipt beside it.
+data ListedRun = ListedRun
+  { run :: !Text
+  , objectAddress :: !Text
+  , objectVersion :: !Text
+  , receiptVersion :: !Text
+  }
+  deriving stock (Eq, Show, Generic)
+
+-- | A receipt authenticated and matched to an accepted schedule revision,
+-- whose archive has not been read. The constructor stays private: only
+-- 'checkScheduledReceiptAt' makes one.
+data CheckedReceipt = CheckedReceipt
+  { receipt :: !ScheduledBackupReceipt
+  , listed :: !ListedRun
+  , receiptLength :: !Integer
+  , receiptDigest :: !ContentDigest
+  }
+  deriving stock (Eq, Show, Generic)
+
+-- | Why a listed receipt vouches for no archive.
+data ReceiptProblem
+  = -- | The receipt could not be read; the store's reason.
+    ReceiptUnreadable !Text
+  | -- | It was read and is not a valid receipt of this run and source.
+    ReceiptRefused !Text
+  | -- | It is authentic, but names an accepted schedule revision whose
+    -- metadata is not its own. No later evidence can change that.
+    MetadataContradicted !Text
+  | -- | It is authentic, but no accepted revision has its metadata. A
+    -- revision accepted later may.
+    MetadataUnresolved !Text
+  deriving stock (Eq, Show)
+
+receiptProblemText :: ReceiptProblem -> Text
+receiptProblemText = \case
+  ReceiptUnreadable reason -> reason
+  ReceiptRefused reason -> reason
+  MetadataContradicted reason -> reason
+  MetadataUnresolved reason -> reason
+
+-- | Read a listed run's receipt once, at its exact version, and match its
+-- bytes against every accepted revision that writes the listed address. No
+-- archive byte is read.
+checkScheduledReceiptAt ::
+  (Text -> Text -> FilePath -> IO (Either Text StoredObject)) ->
+  [ScheduledReceiptExpectation] ->
+  Text ->
+  ListedRun ->
+  IO (Either ReceiptProblem CheckedReceipt)
+checkScheduledReceiptAt readAt expectations signingKey listed' =
   withSystemTempDirectory "nagare-scheduled-receipt" $ \scratch -> do
-    let objectAddress = scheduledObjectPrefix expectation <> backupId <> "." <> scheduledFormat expectation
-        receiptAddress = objectAddress <> ".receipt.json"
-        receiptFile = scratch <> "/receipt"
-        objectFile = scratch <> "/object"
-    receiptRead <- readAt receiptAddress receiptVersion receiptFile
+    let path = scratch <> "/receipt"
+    receiptRead <- readAt receiptAddress (listed' ^. #receiptVersion) path
     case receiptRead of
-      Left reason -> pure (Left reason)
-      Right receiptInfo -> do
-        receiptBytes <- BS.readFile receiptFile
-        let receiptLength = toInteger (BS.length receiptBytes)
-        if storedVersion receiptInfo /= receiptVersion || storedLength receiptInfo /= receiptLength
-          then pure (Left "scheduled receipt version or length differs from the listing")
-          else case parseScheduledBackupReceipt expectation receiptAddress signingKey receiptBytes of
-            Left reason -> pure (Left reason)
-            Right checked
-              | scheduledObjectAddress checked /= objectAddress -> pure (Left "scheduled receipt addresses another backup object")
-              | otherwise -> do
-                  objectRead <- readAt objectAddress objectVersion objectFile
-                  case objectRead of
-                    Left reason -> pure (Left reason)
-                    Right objectInfo -> do
-                      objectLength <- getFileSize objectFile
-                      objectHash <- sha256File objectFile
-                      pure $
-                        if storedVersion objectInfo /= objectVersion
-                          || storedLength objectInfo /= objectLength
-                          || objectHash /= scheduledSha256 checked
-                          then Left "scheduled backup version, length, or checksum changed"
-                          else
-                            Right
-                              ScheduledReceiptEvidence
-                                { scheduledReceipt = checked
-                                , scheduledObjectVersion = objectVersion
-                                , scheduledReceiptVersion = receiptVersion
-                                , scheduledObjectLength = objectLength
-                                , scheduledReceiptLength = receiptLength
-                                , scheduledReceiptDigest = contentDigest receiptBytes
-                                }
+      Left reason -> pure (Left (ReceiptUnreadable reason))
+      Right info -> do
+        bytes <- BS.readFile path
+        let size = toInteger (BS.length bytes)
+        pure $
+          if storedVersion info /= listed' ^. #receiptVersion || storedLength info /= size
+            then Left (ReceiptRefused "scheduled receipt version or length differs from the listing")
+            else (\found -> CheckedReceipt found listed' size (contentDigest bytes)) <$> match bytes
+  where
+    receiptAddress = listed' ^. #objectAddress <> ".receipt.json"
+    writesHere expectation = scheduledObjectPrefix expectation <> listed' ^. #run <> "." <> scheduledFormat expectation == listed' ^. #objectAddress
+    match bytes = case filter writesHere expectations of
+      [] -> first ReceiptRefused (authenticatedReceiptMetadata signingKey bytes) >>= Left . mismatch
+      candidates -> firstMatch [checkScheduledBackupReceipt expectation receiptAddress signingKey bytes | expectation <- candidates]
+    -- Every check but the metadata's gives the same answer for each revision.
+    firstMatch checks = case ([found | Right found <- checks], [refusal | Left refusal <- checks]) of
+      (found : _, _) -> Right found
+      (_, refusals) -> case ([reason | ReceiptRefusal reason <- refusals], [metadata | MetadataDiffers metadata <- refusals]) of
+        (reason : _, _) -> Left (ReceiptRefused reason)
+        (_, metadata : _) -> Left (mismatch metadata)
+        _ -> Left (MetadataUnresolved "the schedule has no accepted revision")
+    mismatch metadata
+      | [accepted] <- nub [scheduledMetadataDigest expectation | expectation <- expectations, Just (scheduledPolicyRevision expectation) == metadata ^. #asserted]
+      , accepted /= metadata ^. #metadataDigest =
+          MetadataContradicted (receiptRefusalText (MetadataDiffers metadata))
+      | otherwise = MetadataUnresolved (receiptRefusalText (MetadataDiffers metadata))
+
+-- | Why a checked receipt's archive does not verify.
+data ArchiveProblem
+  = -- | The archive could not be read; the store's reason.
+    ArchiveUnreadable !Text
+  | -- | It was read and is not what the receipt signed.
+    ArchiveRefused !Text
+  deriving stock (Eq, Show)
+
+archiveProblemText :: ArchiveProblem -> Text
+archiveProblemText = \case
+  ArchiveUnreadable reason -> reason
+  ArchiveRefused reason -> reason
+
+-- | Stream a checked receipt's archive to a temporary file at its exact
+-- listed version and compare its version, length and checksum. Only this
+-- yields evidence of a run.
+verifyCheckedArchiveAt ::
+  (Text -> Text -> FilePath -> IO (Either Text StoredObject)) ->
+  CheckedReceipt ->
+  IO (Either ArchiveProblem ScheduledReceiptEvidence)
+verifyCheckedArchiveAt readAt checked =
+  withSystemTempDirectory "nagare-scheduled-archive" $ \scratch -> do
+    let path = scratch <> "/object"
+        version = checked ^. #listed . #objectVersion
+    objectRead <- readAt (checked ^. #listed . #objectAddress) version path
+    case objectRead of
+      Left reason -> pure (Left (ArchiveUnreadable reason))
+      Right info -> do
+        size <- getFileSize path
+        hash <- sha256File path
+        pure $
+          if storedVersion info /= version
+            || storedLength info /= size
+            || hash /= scheduledSha256 (checked ^. #receipt)
+            then Left (ArchiveRefused "scheduled backup version, length, or checksum changed")
+            else
+              Right
+                ScheduledReceiptEvidence
+                  { scheduledReceipt = checked ^. #receipt
+                  , scheduledObjectVersion = version
+                  , scheduledReceiptVersion = checked ^. #listed . #receiptVersion
+                  , scheduledObjectLength = size
+                  , scheduledReceiptLength = checked ^. #receiptLength
+                  , scheduledReceiptDigest = checked ^. #receiptDigest
+                  }
 
 -- | Accepted history already bound the signing and source proof at ingestion.
 -- Recheck its exact current provider versions and bytes without requiring an

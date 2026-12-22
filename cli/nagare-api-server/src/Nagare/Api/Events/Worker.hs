@@ -7,7 +7,9 @@
 -- only the lifecycle prefix. Each loop records its last iteration, which
 -- the probes and metrics report; a probe never touches a store. One loop's
 -- failure is its own: it is reported and retried on the loop's next cycle,
--- and the others keep running.
+-- and the others keep running. EP-297: a receipt loop whose cycles succeed but
+-- keep deferring runs without verifying any is reported as stalled; it stays
+-- ready, since a restart would not help it.
 module Nagare.Api.Events.Worker
   ( WorkerConfig (..)
   , Intervals (..)
@@ -16,6 +18,9 @@ module Nagare.Api.Events.Worker
   , LoopStatus (..)
   , WorkerStatus (..)
   , newWorkerStatus
+  , ReceiptStall (..)
+  , ReceiptReport (..)
+  , recordReceipts
   , activate
   , sourceCycle
   , receiptCycle
@@ -37,7 +42,7 @@ import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Text qualified as Text
 import Data.Text.Encoding qualified as TE
-import Data.Time (UTCTime, diffUTCTime)
+import Data.Time (NominalDiffTime, UTCTime, diffUTCTime)
 import Data.Time.Clock.POSIX (utcTimeToPOSIXSeconds)
 import Data.Time.Format (defaultTimeLocale, formatTime)
 import Nagare.Cluster.GcsJob (StoreBackend)
@@ -88,6 +93,7 @@ data WorkerConfig = WorkerConfig
   , sleep :: !(Int -> IO ())
   , stopping :: !(MVar ())
   -- ^ Full when the process is asked to stop: no new cycle starts.
+  , logLine :: !(Text -> IO ())
   }
   deriving stock (Generic)
 
@@ -107,11 +113,29 @@ data WorkerStatus = WorkerStatus
   , deliveryStatus :: !(IORef LoopStatus)
   , schedules :: !(IORef (Maybe (Integer, [BackupSchedule])))
   -- ^ The schedules resolved at an inventory head sequence.
+  , receiptStall :: !(IORef ReceiptStall)
   }
   deriving stock (Generic)
 
+-- | How long the receipt loop has deferred runs without verifying any.
+data ReceiptStall = ReceiptStall
+  { since :: !(Maybe UTCTime)
+  -- ^ The first such cycle, with no progress after it.
+  , reported :: !(Maybe Text)
+  -- ^ The diagnosis last logged; set exactly while the loop is stalled.
+  }
+  deriving stock (Eq, Show, Generic)
+
+-- | What one successful receipt cycle did.
+data ReceiptReport = ReceiptReport
+  { gauges :: !(Map Text Integer)
+  , blocking :: !(Maybe (Text, Text))
+  -- ^ The schedule and reason holding back the runs it deferred.
+  }
+  deriving stock (Eq, Show, Generic)
+
 newWorkerStatus :: IO WorkerStatus
-newWorkerStatus = WorkerStatus <$> fresh <*> fresh <*> fresh <*> newIORef Nothing
+newWorkerStatus = WorkerStatus <$> fresh <*> fresh <*> fresh <*> newIORef Nothing <*> newIORef (ReceiptStall Nothing Nothing)
   where
     fresh = newIORef (LoopStatus 0 Nothing Nothing Nothing Map.empty)
 
@@ -182,9 +206,9 @@ sourceCycle config = do
     Right o -> Right (Map.fromList [("published", toInteger (o ^. #published)), ("feed_events", o ^. #count), ("behind", if o ^. #behind then 1 else 0)])
 
 -- | One receipt collection cycle, if the worker reads backups.
-receiptCycle :: WorkerConfig -> WorkerStatus -> IO (Either Text (Map Text Integer))
+receiptCycle :: WorkerConfig -> WorkerStatus -> IO (Either Text ReceiptReport)
 receiptCycle config status = case config ^. #backups of
-  Nothing -> pure (Right Map.empty)
+  Nothing -> pure (Right (ReceiptReport Map.empty Nothing))
   Just access -> do
     loaded <- currentSchedules config access (Just status)
     case loaded of
@@ -196,15 +220,51 @@ receiptCycle config status = case config ^. #backups of
           Left err -> Left (showText err)
           Right o ->
             Right
-              ( Map.fromList
-                  [ ("schedules", toInteger (length schedules'))
-                  , ("verified", toInteger (o ^. #verified))
-                  , ("observed", toInteger (o ^. #published))
-                  , ("deferred", toInteger (o ^. #deferred))
-                  , ("pending", toInteger (o ^. #pendingRuns))
-                  , ("oldest_pending_seconds", maybe 0 (\at -> floor (diffUTCTime now at)) (o ^. #oldestPending))
-                  ]
-              )
+              ReceiptReport
+                { gauges =
+                    Map.fromList
+                      [ ("schedules", toInteger (length schedules'))
+                      , ("verified", toInteger (o ^. #verified))
+                      , ("observed", toInteger (o ^. #published))
+                      , ("deferred", toInteger (o ^. #deferred))
+                      , ("pending", toInteger (o ^. #pendingRuns))
+                      , ("waiting", toInteger (o ^. #waitingRuns))
+                      , ("oldest_pending_seconds", maybe 0 (\at -> floor (diffUTCTime now at)) (o ^. #oldestPending))
+                      ]
+                , blocking = o ^. #blocking
+                }
+
+-- | The deferred work without a verification that makes a stall: the hourly
+-- recovery-point objective's warning age.
+stallSeconds :: NominalDiffTime
+stallSeconds = 1800
+
+-- | Record a receipt cycle that started at a time and has just ended. One that
+-- failed keeps the stall's clock running, as it verified nothing either.
+recordReceipts :: WorkerConfig -> WorkerStatus -> UTCTime -> Either Text ReceiptReport -> IO ()
+recordReceipts config status started result = do
+  done <- config ^. #clock
+  recordCycle (status ^. #receiptStatus) started done ((^. #gauges) <$> result)
+  case result of
+    Left _ -> pure ()
+    Right report -> do
+      before <- readIORef (status ^. #receiptStall)
+      let gauge name = Map.findWithDefault 0 name (report ^. #gauges)
+          since' = fromMaybe done (before ^. #since)
+          diagnosis = case report ^. #blocking of
+            Just (schedule, reason) -> schedule <> ": " <> reason
+            Nothing -> "no schedule was named"
+          (after', line)
+            | gauge "deferred" == 0 || gauge "verified" > 0 =
+                (ReceiptStall Nothing Nothing, "nagare-events: backup receipt collection advances again" <$ before ^. #reported)
+            | diffUTCTime done since' < stallSeconds = (before & #since ?~ since', Nothing)
+            | before ^. #reported == Just diagnosis = (before, Nothing)
+            | otherwise =
+                ( ReceiptStall (Just since') (Just diagnosis)
+                , Just ("nagare-events: backup receipt collection is stalled: " <> showText (gauge "deferred") <> " runs deferred and none verified since " <> stamp since' <> "; " <> diagnosis)
+                )
+      writeIORef (status ^. #receiptStall) after'
+      traverse_ (config ^. #logLine) line
 
 -- | One delivery cycle, if the worker sends.
 deliveryCycle :: WorkerConfig -> IO (Either Text (Map Text Integer))
@@ -238,23 +298,33 @@ runWorker :: WorkerConfig -> WorkerStatus -> IO ()
 runWorker config status =
   mapConcurrently_
     id
-    [ loop (config ^. #intervals . #source) (status ^. #sourceStatus) (sourceCycle config)
-    , loop (config ^. #intervals . #receipts) (status ^. #receiptStatus) (receiptCycle config status)
-    , loop (config ^. #intervals . #delivery) (status ^. #deliveryStatus) (deliveryCycle config)
+    [ loop (config ^. #intervals . #source) (recordNow (status ^. #sourceStatus)) (sourceCycle config)
+    , loop (config ^. #intervals . #receipts) (recordReceipts config status) (receiptCycle config status)
+    , loop (config ^. #intervals . #delivery) (recordNow (status ^. #deliveryStatus)) (deliveryCycle config)
     ]
   where
-    loop seconds ref step = do
+    loop :: Int -> (UTCTime -> Either Text a -> IO ()) -> IO (Either Text a) -> IO ()
+    loop seconds record step = do
       running <- isEmptyMVar (config ^. #stopping)
       when running $ do
         started <- config ^. #clock
         result <- try step
-        done <- config ^. #clock
-        modifyIORef' ref $ \s -> case result of
-          Right (Right gauges') -> s & #cycles %~ (+ 1) & #lastRun ?~ started & #lastSuccess ?~ done & #lastError .~ Nothing & #gauges .~ gauges'
-          Right (Left err) -> s & #cycles %~ (+ 1) & #lastRun ?~ started & #lastError ?~ err
-          Left (e :: SomeException) -> s & #cycles %~ (+ 1) & #lastRun ?~ started & #lastError ?~ ("the cycle failed: " <> Text.pack (takeWhile (/= '\n') (show e)))
+        record started $ case result of
+          Right finished -> finished
+          Left (e :: SomeException) -> Left ("the cycle failed: " <> Text.pack (takeWhile (/= '\n') (show e)))
         (config ^. #sleep) seconds
-        loop seconds ref step
+        loop seconds record step
+    recordNow ref started result = do
+      done <- config ^. #clock
+      recordCycle ref started done result
+
+-- | A loop's status after one iteration. A failed one keeps the gauges of the
+-- last that succeeded.
+recordCycle :: IORef LoopStatus -> UTCTime -> UTCTime -> Either Text (Map Text Integer) -> IO ()
+recordCycle ref started done result =
+  modifyIORef' ref $ \s -> case result of
+    Right gauges' -> s & #cycles %~ (+ 1) & #lastRun ?~ started & #lastSuccess ?~ done & #lastError .~ Nothing & #gauges .~ gauges'
+    Left err -> s & #cycles %~ (+ 1) & #lastRun ?~ started & #lastError ?~ err
 
 -- | Ready when every loop's last cycle succeeded. A receiver's failure is a
 -- delivery outcome, never a readiness failure: it would only restart the
@@ -270,9 +340,11 @@ ready status = do
 renderMetrics :: WorkerStatus -> IO LBS.ByteString
 renderMetrics status = do
   loops <- traverse (\(name, ref) -> (,) name <$> readIORef ref) [("source", status ^. #sourceStatus), ("receipts", status ^. #receiptStatus), ("delivery", status ^. #deliveryStatus)]
-  pure . LBS.fromStrict . TE.encodeUtf8 . Text.unlines . concat $
+  stalled <- isJust . (^. #reported) <$> readIORef (status ^. #receiptStall)
+  let isFailing name s = isJust (s ^. #lastError) || (name == "receipts" && stalled)
+  pure . LBS.fromStrict . TE.encodeUtf8 . Text.unlines . (<> ["nagare_events_receipts_stalled " <> (if stalled then "1" else "0")]) . concat $
     [ [ "nagare_events_cycles_total{loop=\"" <> name <> "\"} " <> showText (s ^. #cycles)
-      , "nagare_events_cycle_failing{loop=\"" <> name <> "\"} " <> (if isJust (s ^. #lastError) then "1" else "0")
+      , "nagare_events_cycle_failing{loop=\"" <> name <> "\"} " <> (if isFailing name s then "1" else "0")
       , "nagare_events_last_success_seconds{loop=\"" <> name <> "\"} " <> maybe "0" (showText . (floor :: Double -> Integer) . realToFrac . utcTimeToPOSIXSeconds) (s ^. #lastSuccess)
       ]
         <> [ "nagare_events_" <> name <> "_" <> labelled gauge <> " " <> showText value

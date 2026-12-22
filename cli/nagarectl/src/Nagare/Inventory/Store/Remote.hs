@@ -161,7 +161,7 @@ remoteBackupReader project bucket = do
         owned <- provenOwnership numbers ownershipReadPause (sessionCapture auth) bucket project
         case owned of
           Left reason -> pure (Left reason)
-          Right () -> Right <$> newGogolVersionedReaderWithToken (sessionToken auth) configureEnv bucket (quotaProjectFor project (sessionAccount auth))
+          Right () -> Right <$> newGogolVersionedReaderWithToken mediaStallLimit (sessionToken auth) configureEnv bucket (quotaProjectFor project (sessionAccount auth))
 
 -- | EP-221: the bucket's owning project number and the project's own number
 -- are independent reads, so both run at once, each with its own retries.

@@ -13,6 +13,11 @@ module Nagare.Inventory.BackupReceipt
   , parseBackupReceipt
   , parseManualBackupReceipt
   , parseScheduledBackupReceipt
+  , ReceiptRefusal (..)
+  , ReceiptMetadata (..)
+  , receiptRefusalText
+  , checkScheduledBackupReceipt
+  , authenticatedReceiptMetadata
   , authenticatedReceiptChain
   )
 where
@@ -27,6 +32,7 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BC
 import Data.Char (digitToInt)
+import Data.Generics.Labels ()
 import Data.Map.Strict qualified as Map
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
@@ -466,7 +472,99 @@ parseScheduledBackupReceipt ::
   T.Text ->
   ByteString ->
   Either T.Text ScheduledBackupReceipt
-parseScheduledBackupReceipt expectation receiptAddress signingKeyHex bytes = do
+parseScheduledBackupReceipt expectation receiptAddress signingKeyHex bytes =
+  first receiptRefusalText (checkScheduledBackupReceipt expectation receiptAddress signingKeyHex bytes)
+
+-- | Why a receipt does not match one expectation. Only a metadata mismatch
+-- depends on which schedule revision was expected, so it carries what a
+-- caller needs to compare the receipt with the others.
+data ReceiptRefusal
+  = ReceiptRefusal !T.Text
+  | MetadataDiffers !ReceiptMetadata
+  deriving stock (Eq, Show)
+
+-- | The schedule revision an authenticated receipt asserts and the digest of
+-- its canonical metadata. The revision is the digest of the producer's CronJob
+-- rendered with a zero revision, metadata included, so one revision has one
+-- metadata digest.
+data ReceiptMetadata = ReceiptMetadata
+  { asserted :: !(Maybe ContentDigest)
+  , metadataDigest :: !ContentDigest
+  }
+  deriving stock (Eq, Show, Generic)
+
+receiptRefusalText :: ReceiptRefusal -> T.Text
+receiptRefusalText = \case
+  ReceiptRefusal reason -> reason
+  MetadataDiffers _ -> "scheduled receipt schedule metadata differs from accepted native evidence"
+
+-- | 'parseScheduledBackupReceipt' with its refusal typed.
+checkScheduledBackupReceipt ::
+  ScheduledReceiptExpectation ->
+  T.Text ->
+  T.Text ->
+  ByteString ->
+  Either ReceiptRefusal ScheduledBackupReceipt
+checkScheduledBackupReceipt expectation receiptAddress signingKeyHex bytes = do
+  signed <- first ReceiptRefusal (signedRun expectation receiptAddress signingKeyHex bytes)
+  found <- first ReceiptRefusal (metadataOf (signed ^. #metadata))
+  unless
+    (found ^. #metadataDigest == scheduledMetadataDigest expectation)
+    (Left (MetadataDiffers found))
+  first ReceiptRefusal $ do
+    scheduleRevision <- maybe (Left "scheduled receipt lacks a schedule revision") Right (found ^. #asserted)
+    recoveryPoint <-
+      if signed ^. #version == 4
+        then pure Nothing
+        else case signed ^. #payload of
+          Object fields
+            | Just (String stamp) <- KM.lookup "recoveryPoint" fields ->
+                Just
+                  <$> maybe
+                    (Left "scheduled receipt recovery point is invalid")
+                    Right
+                    (parseTimeM True defaultTimeLocale "%Y-%m-%dT%H:%M:%SZ" (T.unpack stamp))
+          _ -> Left "scheduled receipt lacks its recovery point"
+    chain <- payloadChain (signed ^. #version) (physicalIdentityText (signed ^. #jobUid)) (signed ^. #payload)
+    pure (ScheduledBackupReceipt (signed ^. #jobUid) (signed ^. #objectAddress) (signed ^. #checksum) scheduleRevision recoveryPoint chain)
+
+metadataOf :: Value -> Either T.Text ReceiptMetadata
+metadataOf metadata = ReceiptMetadata revision . contentDigest <$> canonicalValue metadata
+  where
+    revision = case metadata of
+      Object fields | Just (String digest) <- KM.lookup "scheduleRevision" fields -> either (const Nothing) Just (mkContentDigest digest)
+      _ -> Nothing
+
+-- | A receipt's metadata after authenticating its envelope, for a run whose
+-- listed address no accepted revision writes.
+authenticatedReceiptMetadata :: T.Text -> ByteString -> Either T.Text ReceiptMetadata
+authenticatedReceiptMetadata signingKeyHex bytes = do
+  (_, payload) <- authenticatedPayload signingKeyHex bytes
+  case payload of
+    Object fields | Just metadata <- KM.lookup "backup" fields -> metadataOf metadata
+    _ -> Left "scheduled receipt payload has an invalid shape"
+
+-- | An authenticated receipt whose run, address and source are the expected
+-- ones.
+data SignedRun = SignedRun
+  { version :: !Int
+  , payload :: !Value
+  , metadata :: !Value
+  , jobUid :: !PhysicalIdentity
+  , objectAddress :: !T.Text
+  , checksum :: !T.Text
+  }
+  deriving stock (Generic)
+
+-- | Authenticate a receipt and check everything in it that no schedule
+-- revision changes.
+signedRun ::
+  ScheduledReceiptExpectation ->
+  T.Text ->
+  T.Text ->
+  ByteString ->
+  Either T.Text SignedRun
+signedRun expectation receiptAddress signingKeyHex bytes = do
   (version, payload) <- authenticatedPayload signingKeyHex bytes
   (checksum, jobUidText, objectAddress, source, metadata) <- case payload of
     Object fields
@@ -509,29 +607,7 @@ parseScheduledBackupReceipt expectation receiptAddress signingKeyHex bytes = do
         && pvcUid == scheduledPvcUid expectation
     )
     (Left "scheduled receipt source incarnation differs from accepted evidence")
-  metadataBytes <- canonicalValue metadata
-  unless
-    (contentDigest metadataBytes == scheduledMetadataDigest expectation)
-    (Left "scheduled receipt schedule metadata differs from accepted native evidence")
-  scheduleRevision <- case metadata of
-    Object fields
-      | Just (String revision) <- KM.lookup "scheduleRevision" fields ->
-          mkContentDigest revision
-    _ -> Left "scheduled receipt lacks a schedule revision"
-  recoveryPoint <-
-    if version == 4
-      then pure Nothing
-      else case payload of
-        Object fields
-          | Just (String stamp) <- KM.lookup "recoveryPoint" fields ->
-              Just
-                <$> maybe
-                  (Left "scheduled receipt recovery point is invalid")
-                  Right
-                  (parseTimeM True defaultTimeLocale "%Y-%m-%dT%H:%M:%SZ" (T.unpack stamp))
-        _ -> Left "scheduled receipt lacks its recovery point"
-  chain <- payloadChain version jobUidText payload
-  pure (ScheduledBackupReceipt jobUid objectAddress checksum scheduleRevision recoveryPoint chain)
+  pure SignedRun {version, payload, metadata, jobUid, objectAddress, checksum}
 
 -- | A receipt's run id and chain link, after authenticating its envelope with
 -- the schedule's key (EP-288). It does not check the receipt against a

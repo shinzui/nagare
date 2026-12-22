@@ -9,6 +9,7 @@ module BackupReaderStreamSpec (backupReaderStreamTests) where
 import Control.Concurrent (threadDelay)
 import Data.ByteString qualified as BS
 import Data.ByteString.Builder (byteString)
+import Data.Foldable (for_)
 import Data.IORef
 import Data.Text qualified as T
 import Gogol qualified as G
@@ -16,7 +17,7 @@ import Gogol.Env qualified as Env
 import Gogol.Storage qualified as S
 import Nagare.Dsl.Prelude
 import Nagare.Inventory.ScheduledStore (StoredObject (..), VersionedReader (..))
-import Nagare.Inventory.Store.Gogol (newGogolVersionedReaderWithToken)
+import Nagare.Inventory.Store.Gogol (mediaStallLimit, newGogolVersionedReaderWithToken)
 import Nagare.Inventory.Store.S3 (S3Credentials (..), s3HttpDownload, s3HttpTransport, s3VersionedReader)
 import Network.HTTP.Types (status200)
 import Network.Wai qualified as Wai
@@ -34,9 +35,17 @@ backupReaderStreamTests =
     "Events.BackupReaderStream"
     [ testCase "the GCS reader writes an archive's first half before its second half is sent" $
         streamed $ \port scratch -> do
-          let configure = Env.override (S.storageService & G.serviceHost .~ "127.0.0.1" & G.servicePort .~ port & G.serviceSecure .~ False)
-          reader <- newGogolVersionedReaderWithToken (pure "fixture-token") configure "fixture-bucket" Nothing
+          reader <- gcsReader mediaStallLimit port
           readVersionToFile reader "databases/mydb/run.sql.gz" "7" scratch
+    , testCase "a GCS download may outlast the stall limit while bytes arrive, and fails once they stop (IR-68)" $
+        withSystemTempDirectory "nagare-reader" $ \dir -> do
+          let limit = 1000000
+              serving parts rest port = do
+                reader <- gcsReader limit port
+                result <- timeout 30000000 (readVersionToFile reader "databases/mydb/run.sql.gz" "7" (dir </> "archive"))
+                result @?= Just (if rest then Left "backup object generation could not be downloaded" else Right (StoredObject "7" (parts * 1000)))
+          testWithApplication (pure (trickle 12 False)) (serving 12 False)
+          testWithApplication (pure (trickle 3 True)) (serving 3 True)
     , testCase "the S3 reader writes an archive's first half before its second half is sent" $
         streamed $ \port scratch -> do
           reader <- s3Reader port
@@ -79,6 +88,18 @@ archive scratch landed _ respond =
       exists <- doesFileExist scratch
       size <- if exists then getFileSize scratch else pure 0
       unless (size >= toInteger (half - 65536)) (threadDelay 20000 >> waitForHalf)
+
+-- | Parts of 1,000 bytes a quarter of a second apart, then the end or silence.
+trickle :: Int -> Bool -> Wai.Application
+trickle parts silent _ respond =
+  respond . Wai.responseStream status200 [("Content-Type", "application/octet-stream")] $ \write flush -> do
+    for_ [1 .. parts] $ \_ -> write (byteString (BS.replicate 1000 97)) >> flush >> threadDelay 250000
+    when silent (threadDelay 20000000)
+
+gcsReader :: Int -> Int -> IO VersionedReader
+gcsReader limit port = newGogolVersionedReaderWithToken limit (pure "fixture-token") configure "fixture-bucket" Nothing
+  where
+    configure = Env.override (S.storageService & G.serviceHost .~ "127.0.0.1" & G.servicePort .~ port & G.serviceSecure .~ False)
 
 s3Reader :: Int -> IO VersionedReader
 s3Reader port = do

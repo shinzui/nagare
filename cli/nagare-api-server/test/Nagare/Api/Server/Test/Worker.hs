@@ -18,7 +18,7 @@ import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
 import Data.Text qualified as Text
 import Data.Text.Encoding qualified as TE
-import Data.Time (UTCTime (..), fromGregorian)
+import Data.Time (UTCTime (..), addUTCTime, fromGregorian)
 import Nagare.Api.Events.Worker
 import Nagare.Api.Server.Test.Fixture (fixtureBinding)
 import Nagare.Cluster.GcsJob (MinioRef (..), StoreBackend (..))
@@ -52,7 +52,7 @@ workerTests =
         Map.lookup "feed_events" source @?= Just 1
         status <- newWorkerStatus
         receipts <- receiptCycle config status
-        receipts @?= Right Map.empty
+        receipts @?= Right (ReceiptReport Map.empty Nothing)
         delivered <- deliveryCycle config >>= either (assertFailure . Text.unpack) pure
         Map.lookup "acknowledged{subscription=\"rec\"}" delivered @?= Just 1
         published <- readIORef (world ^. #published)
@@ -154,7 +154,101 @@ workerTests =
         _ <- sourceCycle restarted >>= either (assertFailure . Text.unpack) pure
         page <- readFeedHead (world ^. #feed) fixtureBinding >>= either (assertFailure . show) pure
         page ^. #count @?= 1
+    , testCase "deferred runs with none verified for 30 minutes are a stall, named and cleared by progress (IR-68)" $ do
+        stall <- newStall
+        for_ [0, 1799] $ \seconds -> do
+          cycleAt stall seconds (blocked 0 "personal/kotei-pg" unreadable)
+          stallMetrics stall >>= (@?= (0, 0))
+        readIORef (stall ^. #logged) >>= (@?= [])
+        cycleAt stall 1800 (blocked 0 "personal/kotei-pg" unreadable)
+        metrics <- metricsOf stall
+        for_
+          [ "nagare_events_cycle_failing{loop=\"receipts\"} 1"
+          , "nagare_events_receipts_stalled 1"
+          , "nagare_events_receipts_deferred 22951"
+          , "nagare_events_receipts_verified 0"
+          , "nagare_events_cycle_failing{loop=\"source\"} 0"
+          , "nagare_events_last_success_seconds{loop=\"receipts\"} 1794875400"
+          ]
+          $ \line -> assertBool (Text.unpack (line <> " is not in\n" <> metrics)) (line `elem` Text.lines metrics)
+        assertBool "the schedule is in a metric" (not ("kotei" `Text.isInfixOf` metrics))
+        ready (stall ^. #status) >>= (@?= Right ())
+        readIORef (stall ^. #logged) >>= (@?= [stalledLine unreadable])
+        -- The same diagnosis is logged once, another one again.
+        cycleAt stall 2160 (blocked 0 "personal/kotei-pg" unreadable)
+        cycleAt stall 2520 (blocked 0 "personal/kotei-pg" "the signing key cannot be read")
+        readIORef (stall ^. #logged) >>= (@?= [stalledLine unreadable, stalledLine "the signing key cannot be read"])
+        cycleAt stall 2880 (blocked 1 "personal/kotei-pg" unreadable)
+        stallMetrics stall >>= (@?= (0, 0))
+        recovered <- readIORef (stall ^. #logged)
+        drop 2 recovered @?= ["nagare-events: backup receipt collection advances again"]
+        -- Nothing carries over: the next stall needs its own 30 minutes.
+        cycleAt stall 3240 (blocked 0 "personal/kotei-pg" unreadable)
+        stallMetrics stall >>= (@?= (0, 0))
+    , testCase "an idle, waiting or disabled collector is not stalled, and a failed cycle keeps the stall's clock (IR-68)" $ do
+        stall <- newStall
+        let quiet = Right (ReceiptReport (Map.fromList [("deferred", 0), ("verified", 0), ("pending", 3), ("waiting", 64)]) Nothing)
+        for_ [0, 3600, 7200] $ \seconds -> cycleAt stall seconds quiet >> stallMetrics stall >>= (@?= (0, 0))
+        cycleAt stall 10000 (blocked 0 "personal/pg" unreadable)
+        cycleAt stall 11000 (Left "CollectListing \"databases/\" \"injected\"")
+        stallMetrics stall >>= (@?= (1, 0))
+        ready (stall ^. #status) >>= assertBool "a failed cycle is not ready" . either (const True) (const False)
+        cycleAt stall 11800 (blocked 0 "personal/pg" unreadable)
+        stallMetrics stall >>= (@?= (1, 1))
+        ready (stall ^. #status) >>= (@?= Right ())
+        -- Each of the ways out clears it: an empty cycle, and collection off.
+        cycleAt stall 12000 quiet
+        stallMetrics stall >>= (@?= (0, 0))
+        for_ [13000, 14800] $ \seconds -> cycleAt stall seconds (blocked 0 "personal/pg" unreadable)
+        stallMetrics stall >>= (@?= (1, 1))
+        cycleAt stall 15000 (Right (ReceiptReport Map.empty Nothing))
+        stallMetrics stall >>= (@?= (0, 0))
     ]
+
+-- * A receipt loop that does not advance
+
+data Stall = Stall
+  { config :: !WorkerConfig
+  , status :: !WorkerStatus
+  , time :: !(IORef UTCTime)
+  , logged :: !(IORef [Text])
+  }
+  deriving stock (Generic)
+
+newStall :: IO Stall
+newStall = do
+  world <- newWorld
+  time' <- newIORef at0
+  logged' <- newIORef []
+  base <- configOf world Nothing
+  status' <- newWorkerStatus
+  pure (Stall (base & #clock .~ readIORef time' & #logLine .~ (\line -> modifyIORef' logged' (<> [line]))) status' time' logged')
+
+-- | One receipt cycle's outcome, recorded as 'runWorker' records it.
+cycleAt :: Stall -> Integer -> Either Text ReceiptReport -> IO ()
+cycleAt stall seconds outcome = do
+  let now = addUTCTime (fromIntegral seconds) at0
+  writeIORef (stall ^. #time) now
+  recordReceipts (stall ^. #config) (stall ^. #status) now outcome
+
+blocked :: Integer -> Text -> Text -> Either Text ReceiptReport
+blocked verified schedule reason = Right (ReceiptReport (Map.fromList [("deferred", 22951), ("verified", verified)]) (Just (schedule, reason)))
+
+unreadable :: Text
+unreadable = "the archive cannot be read"
+
+stalledLine :: Text -> Text
+stalledLine reason = "nagare-events: backup receipt collection is stalled: 22951 runs deferred and none verified since 2026-11-17T00:00:00Z; personal/kotei-pg: " <> reason
+
+metricsOf :: Stall -> IO Text
+metricsOf stall = TE.decodeUtf8 . LBS.toStrict <$> renderMetrics (stall ^. #status)
+
+-- | The receipt loop's failing and stalled metrics.
+stallMetrics :: Stall -> IO (Int, Int)
+stallMetrics stall = do
+  found <- Text.lines <$> metricsOf stall
+  let value name = length [() | line <- found, line == name <> " 1"]
+  pure (value "nagare_events_cycle_failing{loop=\"receipts\"}", value "nagare_events_receipts_stalled")
 
 activateFresh :: WorkerConfig -> IO (Either Text ())
 activateFresh config = newWorkerStatus >>= activate config
@@ -226,6 +320,7 @@ configOf world access = do
       , clock = pure at0
       , sleep = \_ -> pure ()
       , stopping = stopping'
+      , logLine = \_ -> pure ()
       }
   where
     policy = RetryPolicy (PolicyRef "recording" 1) 3 3600 1 10 0 1

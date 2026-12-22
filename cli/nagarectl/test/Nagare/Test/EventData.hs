@@ -10,6 +10,7 @@ where
 
 import Data.Aeson (FromJSON, Result (..), ToJSON, Value, fromJSON, toJSON)
 import Data.ByteString (ByteString)
+import Data.Foldable (for_)
 import Data.Generics.Labels ()
 import Data.OpenApi (ToSchema (declareNamedSchema))
 import Data.OpenApi qualified as OpenApi
@@ -35,12 +36,17 @@ eventDataTests :: TestTree
 eventDataTests =
   testGroup
     "event data"
-    [ testCase (show (eventKindText kind) <> " data matches its schema") $ do
-        let payload = samplePayload kind
-        payloadKind payload @?= kind
-        conforms (eventKindText kind) payload
-    | kind <- [minBound .. maxBound]
-    ]
+    ( [ testCase (show (eventKindText kind) <> " data matches its schema") $ do
+          let payload = samplePayload kind
+          payloadKind payload @?= kind
+          conforms (eventKindText kind) payload
+      | kind <- [minBound .. maxBound]
+      ]
+        <> [ testCase "every backup failure reason is in the contract" $ case samplePayload DatabaseBackupFailed of
+               BackupFailedPayload failure -> for_ [minBound .. maxBound] $ \reason' -> conforms "database.backup.failed" (BackupFailedPayload (failure & #reason .~ reason'))
+               other -> assertFailure (show other)
+           ]
+    )
 
 conforms :: Text -> EventPayload -> Assertion
 conforms eventType = \case

@@ -121,6 +121,10 @@ library
     Nagare.Storage.Snapshot
     Nagare.Target.AuthIssuer
 
+  other-modules:
+    Nagare.Events.BackupCollector.Selection
+    Nagare.Events.BackupCollector.State
+
   build-depends:
     aeson,
     async,

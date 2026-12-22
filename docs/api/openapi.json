@@ -251,7 +251,7 @@
         "type": "object"
       },
       "BackupFailedData": {
-        "description": "The data of database.backup.failed: a scheduled run failed verification for good (bad-signature, wrong-source or changed-bytes). It may still verify later, for example after its signing Secret is rebound, and then publishes database.backup.completed.",
+        "description": "The data of database.backup.failed: a scheduled run failed verification for good (bad-signature, wrong-source, changed-bytes or schedule-metadata-mismatch). It may still verify later, for example after its signing Secret is rebound, and then publishes database.backup.completed.",
         "properties": {
           "archive": {
             "oneOf": [
@@ -293,7 +293,8 @@
         "enum": [
           "bad-signature",
           "wrong-source",
-          "changed-bytes"
+          "changed-bytes",
+          "schedule-metadata-mismatch"
         ],
         "type": "string"
       },
