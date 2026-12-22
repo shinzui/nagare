@@ -5,7 +5,7 @@
   "minimumInventorySchemaVersion": 1,
   "minimumUpgradeTransactionSchemaVersion": 1,
   "payloadId": "source-development",
-  "platformVersion": "0.33.0",
+  "platformVersion": "0.34.0",
   "sourceRevision": null,
   "supportedSystems": [
     "x86_64-linux",
@@ -64,7 +64,8 @@
     "0.29.0",
     "0.30.0",
     "0.31.0",
-    "0.32.0"
+    "0.32.0",
+    "0.33.0"
   ],
   "releaseImages": {
     "images": {
@@ -83,19 +84,19 @@
         "storePath": "/nix/store/rj8k6h51i7h84rba83mq5rlbw42vw1kj-nagare-en-oci"
       },
       "nagare-access": {
-        "digest": "sha256:2d6b51fea931f64c61741b72f50d26cee49f5757fbea5675a4e7d7f8f066cf74",
+        "digest": "sha256:8cfe6f16c11e5527765d711298b5146abdbc8630ccf68731d3e2a5d6a9bac6ba",
         "platform": "linux/amd64",
         "sources": {
           "en": "5bb3f80d2bd54854c2d875bd89183d08d59b2106",
           "shomei": "4d41e8c213f70cd4aa3790cf57fe8b3d18d3b2e1"
         },
-        "storePath": "/nix/store/liqf225d493ikfvnlqqxd8jk9ycmxcwi-nagare-nagare-access-oci"
+        "storePath": "/nix/store/knyb9ph19ws5sics2lhahvhh7z9ladsy-nagare-nagare-access-oci"
       },
       "nagare-admin-api": {
-        "digest": "sha256:d26ce7ec9e62012d278d27c1c7a9bed788226da689b8af1997e918bd376738c9",
+        "digest": "sha256:051030f8c4a19585305f8339dd154dbd28cd7965d83a0cdb7ef962e65c8453f3",
         "platform": "linux/amd64",
         "sources": {},
-        "storePath": "/nix/store/zii0xpppr2nwy70gv42idlkwmddyxan0-nagare-nagare-admin-api-oci"
+        "storePath": "/nix/store/panxxjy2fhlmzlc9qmcmzh15iqwpm4wc-nagare-nagare-admin-api-oci"
       },
       "shomei": {
         "digest": "sha256:05236208ac05ae07caafe03285fc8b451490962ec10678f340d4f744768e87e7",
