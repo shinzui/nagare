@@ -486,13 +486,15 @@ analogue of `emitDeployment`). It is provisioned and operated with the
 data Engine = Postgres | Redis | ClickHouse
 
 data Database = Database
-  { dbName    :: DatabaseName       -- DNS-label name, unique in the namespace
+  { name      :: DatabaseName       -- DNS-label name, unique in the namespace
+  , logicalKey :: Maybe LogicalKey  -- stable identity across a rename; usually Nothing
   , engine    :: Engine             -- Postgres | Redis | ClickHouse
   , version   :: EngineVersion      -- pinned image tag (mkEngineVersion eng "18"); no "latest"
   , namespace :: Namespace          -- reuses the Deployment namespace type ("personal" default)
   , size      :: Quantity           -- data PVC size, e.g. mkQuantity "10Gi"
   , resources :: Maybe Resources    -- container CPU/memory; set a memory limit for ClickHouse
   , retention :: RetentionPolicy    -- Retain (keep the disk on delete) | Delete
+  , clickhouse :: ClickHouseServer  -- defaultClickHouseServer, unless a ClickHouse server needs more
   }
 ```
 
@@ -501,6 +503,7 @@ data Database = Database
 | `DatabaseName` | `mkDatabaseName :: Text -> Either Text DatabaseName` | DNS-1123 label (same rules as `ServiceName`). Exported from `Nagare.Dsl.Database` (and re-exported there from `Nagare.Dsl.Types`). |
 | `Engine` | constructors `Postgres`/`Redis`/`ClickHouse` | `defaultEngineVersion` gives the modern major per engine (Postgres `18`, Redis `8`, ClickHouse `26.8`, the supported LTS line). A declaration that names a version keeps it. |
 | `EngineVersion` | `mkEngineVersion :: Engine -> Text -> Either Text EngineVersion` | Rejects empty, `latest`, and `:`-bearing tags; ClickHouse's `YY.M` form is accepted. |
+| `ClickHouseServer` | `defaultClickHouseServer` | The memory cap (`maxServerMemory`, from `mkClickHouseMemoryMiB`, at least 512) and the kept diagnostics (`logs`: `metricLog`, `traceLog`, `level`). Only a ClickHouse database may change it. See [ClickHouse server settings](managed-databases.md#clickhouse-server-settings). |
 
 `namespace`, `size`, `resources`, and `retention` reuse the same types as the
 app model (above). The generated password is **not** in this config — it is

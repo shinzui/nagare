@@ -70,7 +70,7 @@ only in a Kubernetes Secret and is delivered to the app by reference.
 >   single-node design the whole PaaS accepts.
 > - **ClickHouse needs explicit memory limits** on the small `e2-standard-2` VM,
 >   or it will destabilize the node. The renderer caps it (a `config.d`
->   `max_server_memory_usage` of ~1.5 GiB) and you should also set a container
+>   `max_server_memory_usage`, 1.5 GiB by default) and you should also set a container
 >   memory limit in `resources`.
 > - **Databases are ClusterIP-only** — reachable in-cluster, never on the public
 >   internet. To reach one from your workstation, `kubectl port-forward`; do not
@@ -90,7 +90,7 @@ module Main (main) where
 
 import Data.Bifunctor (first)
 import Nagare.Dsl.Config (emitDatabase)
-import Nagare.Dsl.Database (Database (..), Engine (..), mkDatabaseName, mkEngineVersion)
+import Nagare.Dsl.Database (Database (..), Engine (..), defaultClickHouseServer, mkDatabaseName, mkEngineVersion)
 import Nagare.Dsl.Types (RetentionPolicy (..), defaultNamespace, mkQuantity)
 
 database :: Either String Database
@@ -100,13 +100,15 @@ database = do
   size' <- first show (mkQuantity "10Gi")
   pure
     Database
-      { dbName    = name'
+      { name      = name'
+      , logicalKey = Nothing
       , engine    = Postgres
       , version   = ver'
       , namespace = defaultNamespace          -- "personal"
       , size      = size'
       , resources = Nothing                   -- set memory limits for ClickHouse
       , retention = Retain                     -- keep the data disk through reviewed retirement
+      , clickhouse = defaultClickHouseServer   -- read only for a ClickHouse server
       }
 
 main :: IO ()
@@ -120,6 +122,46 @@ builds and validates the same `Database` from the command line, with per-engine
 defaults (modern major version, `10Gi` size, `Retain`). Use a `Database.hs` +
 `db create <engine> <name> --config nagare/Database.hs` when you want the
 declaration checked into the repo.
+
+### ClickHouse server settings
+
+`clickhouse` holds the settings only a ClickHouse server has: its memory cap and
+which of its own diagnostic logs it keeps. `defaultClickHouseServer` suits a small
+shared node: a 1.5 GiB cap and [bounded logs](#constraints-and-limits). A
+declaration for another engine takes the default; the loader refuses any other
+value there. A larger server can raise the cap and take the diagnostics back:
+
+```haskell
+{-# LANGUAGE OverloadedLabels #-}
+
+import Control.Lens ((&), (.~))
+import Data.Generics.Labels ()
+import Nagare.Dsl.Database
+  ( ClickHouseLogLevel (..), ClickHouseLogs (..), ClickHouseServer (..), Database (..), Engine (..)
+  , defaultClickHouseServer, mkClickHouseMemoryMiB, mkDatabaseName, mkEngineVersion )
+
+  -- in the same do block as the other fields
+  cap <- first show (mkClickHouseMemoryMiB 4096)       -- MiB, at least 512
+
+      , clickhouse =
+          defaultClickHouseServer
+            & #maxServerMemory .~ cap
+            & #logs . #metricLog .~ True               -- keep system.metric_log
+            & #logs . #traceLog .~ True                -- keep system.trace_log
+            & #logs . #level .~ LogDebug               -- text_log and the file log
+```
+
+- `maxServerMemory` is the server's `max_server_memory_usage`; its mark cache is one
+  sixth of it. Keep the container's `memoryLimit` above it. Nagare does not compare
+  the two.
+- `metricLog` and `traceLog` bring back a log the default removes. It still has daily
+  partitions and expires after 7 days. Do not keep `metric_log` under the default
+  1.5 GiB cap: merging its roughly 2,100 columns uses up the cap, and the server then
+  refuses application queries.
+- `level` is `LogWarning`, `LogInformation` (the default), `LogDebug` or `LogTrace`.
+
+`db create` has no flag for these settings. Always update a server declared in a
+config file with the same `--config`; without it, the server goes back to the default.
 
 
 ## Choosing an engine, version, size, and retention
@@ -149,6 +191,9 @@ The platform defaults to **modern engine majors**, all verified on the cluster:
   `nagarectl db create postgres NAME --save-plan DIR` then `inventory apply`,
   which adds the ConfigMap and updates the StatefulSet; the pod restarts once.
   A server before 17 renders as it did.
+- A ClickHouse server created before its logs were bounded takes them through one
+  reviewed update; see
+  [Bound the logs of an existing ClickHouse server](#bound-the-logs-of-an-existing-clickhouse-server).
 - `size` is the data PVC (e.g. `"10Gi"`), reusing the `Quantity` convention; it
   becomes a `local-path` `ReadWriteOnce` volume on the node's data disk.
 - `resources` (optional) sets CPU/memory requests and limits on the engine
@@ -1439,13 +1484,62 @@ drill and procedure.
   data survives the restart. This is the same single-node trade-off apps accept.
 - **ClickHouse memory.** ClickHouse assumes it owns most of the host RAM; on the
   shared `e2-standard-2` it must be capped. The renderer mounts a `config.d`
-  `max_server_memory_usage` cap (~1.5 GiB) and you should also set a container
-  memory limit via `resources` (see the ClickHouse example).
+  `max_server_memory_usage` cap (1.5 GiB by default; `clickhouse.maxServerMemory`
+  changes it) and you should also set a container memory limit via `resources` (see
+  the ClickHouse example).
+- **ClickHouse's own logs.** By default a server keeps no `system.metric_log` or
+  `system.trace_log`, and writes `system.text_log` and its file log at information
+  level. Every other system log expires after 7 days (`asynchronous_metric_log` after
+  3). The file log, `/var/log/clickhouse-server/clickhouse-server.log` in the
+  container, is at most four files of 100M. See
+  [ClickHouse server settings](#clickhouse-server-settings) to keep more.
 - **ClusterIP-only.** Databases are never exposed to the public internet. Reach
   one from your workstation with `kubectl port-forward`, not a DomainMapping.
 - **Out of scope:** in-place major-version upgrades and engine changes (planning
   refuses both; see [Upgrade PostgreSQL to a new major version](#upgrade-postgresql-to-a-new-major-version)), connection
   pooling as a managed feature (run your own pooler).
+
+
+## Bound the logs of an existing ClickHouse server
+
+A server created by an earlier `nagarectl` keeps the image's unbounded logs until you
+update it. Run a reviewed `db create` for it, with the same `--config` it was declared
+with if it has one:
+
+```bash
+nagarectl db create clickhouse events \
+  --config nagare/Database.hs \
+  --recovery-backup clickhouse-backup \
+  --recovery-key-version v1 \
+  --save-plan ./events-review
+nagarectl inventory apply ./events-review --yes
+```
+
+The review changes the server's ConfigMap and StatefulSet, and the pod restarts once.
+Application databases are untouched.
+
+The update frees no disk space by itself. ClickHouse renames each old log table to
+`<name>_0` and starts a new, bounded one; the old `metric_log` and `trace_log` stay
+where they are, unwritten. List those tables as the server's administrator:
+
+```bash
+kubectl -n personal exec events-0 -- sh -c \
+  'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD" --query "$1"' sh \
+  "SELECT name FROM system.tables
+   WHERE database = 'system' AND engine LIKE '%MergeTree'
+     AND (match(name, '_log_[0-9]+\$')
+          OR (name LIKE '%\_log' AND engine_full NOT LIKE '% TTL %'))"
+```
+
+The query lists only renamed tables and logs that never expire, so it never names a
+log the server still bounds. Then drop each table it printed, in the same way:
+
+```sql
+DROP TABLE system.`<name>` SYNC
+```
+
+Dropping them deletes that diagnostic history and nothing else. Until you do, they
+keep their disk space.
 
 
 ## Worked examples

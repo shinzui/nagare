@@ -6,7 +6,7 @@ generated:
   by: process:claude-code/claude-opus-5-5
   at: "2026-12-04T06:05:00Z"
 requestId: IR-63
-status: accepted
+status: in-progress
 targetPlan: mori://shinzui/nagare/plans/294-bound-clickhouse-system-logs-and-profilers-on-managed-servers
 origin: mori://tan/tan-ng-labs/plans/30-enable-kansoku-view-analytics-for-hanmoto-and-its-console-on-labs
 reviews:
