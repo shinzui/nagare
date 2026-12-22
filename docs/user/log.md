@@ -1,6 +1,7 @@
 # Bundle Update Log
 
 ## 2026-12-21
+* **Update**: DOC-45: read the newest lifecycle events with `events list --last` and walk back with `--before` (IR-67).
 * **Update**: DOC-12: a converged deploy deletes the finished Pods of a task's superseded pre-deploy hook Jobs and keeps the Jobs (IR-66).
 * **Update**: DOC-5, DOC-45: the backup collector verifies current runs before its backlog, fails a contradicted receipt as `schedule-metadata-mismatch`, and reports a stalled collection in its metrics and log (IR-68).
 

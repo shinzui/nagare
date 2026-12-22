@@ -10,6 +10,12 @@ provenance:
     model: "gpt-6.3-astra"
     harness: "codex-cli"
     at: 2026-12-22T04:19:23Z
+  revisions:
+    - model: "claude-opus-5-6"
+      harness: "claude-code"
+      at: 2026-12-22T05:31:10Z
+      mode: "implement"
+      note: "Milestones 1 to 3 implemented and verified"
 ---
 
 # Read lifecycle events newest first
@@ -32,9 +38,9 @@ with its saved cursor.
 
 ## Progress
 
-- [ ] M1. The shared reader can seek to the newest page, stop after four segments and resume at the next older position even when a filter matched nothing.
-- [ ] M2. The admin API walks a fixed publication range backward across concurrent publication, honors filters and accepts existing forward cursors.
-- [ ] M3. The documented CLI command prints the last publication in a 130-event context, and text and versioned JSON both support continuing backward.
+- [x] M1 (2026-12-21). The shared reader can seek to the newest page, stop after four segments and resume at the next older position even when a filter matched nothing. Evidence: the `Events` group passes; the newest 50 of 10,000 events cost four object reads, and a sparse scan of 320 reads four segments.
+- [x] M2 (2026-12-21). The admin API walks a fixed publication range backward across concurrent publication, honors filters and accepts existing forward cursors. Evidence: all 50 `nagare-api-server-test` cases pass, covering AC-1 to AC-3 with the v0.33.0 cursor literal, and `just api-hurl` passes 35 requests.
+- [x] M3 (2026-12-21). The documented CLI command prints the last publication in a 130-event context, and text and versioned JSON both support continuing backward. Evidence: the isolated run below printed position 129 and all its JSON checks were true; the forward samples are unchanged; `just gate-commit` is green.
 
 
 ## Surprises & Discoveries
@@ -54,6 +60,14 @@ with its saved cursor.
 
 
 ## Outcomes & Retrospective
+
+Operators and API clients can open the feed at its newest event in one request and walk back over a
+fixed range while events arrive, with exact filters and bounded reads; forward reads, refresh and
+cursors issued by v0.33.0 are unchanged. All four of IR-67's criteria are proved locally. What
+remains is a release that carries it, and the Labs portal opening on `last`, which is that project's
+change. No ADR changed: ADR 33 and ADR 39 still describe the feed, and the cursor rules are in
+`docs/api/README.md`. [FRIC-29](../friction-log/29-accepting-a-golden-sample-exits-1-because-most-suite-shards-reject-accept.md),
+the documented sample command exiting 1, is resolved by correcting that command.
 
 
 ## Context and Orientation
@@ -228,7 +242,7 @@ and a passing document comparison, contract tests and CLI build.
 
 ```bash
 cabal run --project-dir=cli/nagarectl nagare-api-openapi
-(cd cli/nagarectl && cabal test nagarectl-test --test-options='-p /event-list-backward/ --accept')
+(cd cli/nagarectl && NAGARE_SUITE_SHARDS=1 cabal test nagarectl-test --test-options='-p /event-list-backward/ --accept')
 git diff -- docs/api/openapi.json docs/api/samples
 cat docs/api/samples/event-list-backward.json
 jq '.components.schemas.EventPageInfo' docs/api/openapi.json
@@ -252,7 +266,8 @@ uses the same local file layout as the HTTP fixture and selects the newly built 
   work=$(mktemp -d)
   echo "$work"
   export XDG_CONFIG_HOME="$work/config" XDG_STATE_HOME="$work/state" XDG_CACHE_HOME="$work/cache"
-  unset NAGARE_CONTEXT
+  # The environment outranks the context, and `.envrc` exports the operator's target.
+  unset $(env | sed -n 's/^\(\(NAGARE\|CLOUDSDK\)_[A-Z_]*\)=.*/\1/p')
   "$cli" context create fixture --mode local --project project --inventory-store local \
     --registry-host k3d-registry.localhost:5000 --base-domain 127-0-0-1.sslip.io --use
   NAGARE_API_FIXTURE="$work/state/nagare/fixture/inventory" NAGARE_API_FIXTURE_EVENTS=130 "$seed"

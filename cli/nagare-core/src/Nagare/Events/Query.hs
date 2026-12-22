@@ -5,11 +5,13 @@
 -- filter set and the publication bound the traversal pinned. So a traversal
 -- finishes while new events arrive. Refreshing a cursor keeps its position and
 -- checks and takes the feed's current bound, which is how a tailing client
--- polls.
+-- polls. A cursor's position is an exclusive boundary in either direction, so
+-- the same cursor continues forward as @after@ and backward as @before@.
 module Nagare.Events.Query
   ( EventQuery (..)
   , eventQuery
   , QueryRefusal (..)
+  , Direction (..)
   , EventPage (..)
   , queryEvents
   , queryEventsAt
@@ -30,6 +32,7 @@ import Data.Aeson.KeyMap qualified as KM
 import Data.ByteArray.Encoding (Base (Base64URLUnpadded), convertFromBase, convertToBase)
 import Data.ByteString (ByteString)
 import Data.Generics.Labels ()
+import Data.Maybe (listToMaybe)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text qualified as T
@@ -47,7 +50,11 @@ import Nagare.Resource.Wire (canonicalValue)
 
 data EventQuery = EventQuery
   { size :: !(Maybe Int)
+  -- ^ The forward page size, @first@.
   , after :: !(Maybe Text)
+  , lastSize :: !(Maybe Int)
+  -- ^ The backward page size, @last@.
+  , before :: !(Maybe Text)
   , refresh :: !Bool
   , kinds :: !(Set EventKind)
   , resource :: !(Maybe ResourceFilter)
@@ -56,7 +63,7 @@ data EventQuery = EventQuery
 
 -- | The first page of every event.
 eventQuery :: EventQuery
-eventQuery = EventQuery Nothing Nothing False Set.empty Nothing
+eventQuery = EventQuery Nothing Nothing Nothing Nothing False Set.empty Nothing
 
 data QueryRefusal
   = InvalidPage !Text
@@ -64,10 +71,21 @@ data QueryRefusal
   | QueryFeed !FeedError
   deriving stock (Eq, Show)
 
+data Direction = Forward | Backward
+  deriving stock (Eq, Show, Generic)
+
 data EventPage = EventPage
-  { entries :: ![FeedEntry]
+  { direction :: !Direction
+  , entries :: ![FeedEntry]
+  -- ^ In ascending publication order, whichever the direction.
   , cursors :: ![Text]
-  -- ^ Each entry's own cursor, to resume right after it.
+  -- ^ Each entry's own cursor, to resume right after or before it.
+  , hasPrevious :: !Bool
+  -- ^ A backward read has older positions left to examine; always 'False' on
+  -- a forward page.
+  , startCursor :: !(Maybe Text)
+  -- ^ Where a backward read continues: the lowest position examined, even
+  -- when nothing matched. On a forward page, the first entry's cursor.
   , hasNext :: !Bool
   , endCursor :: !Text
   , feed :: !FeedHead
@@ -90,33 +108,45 @@ queryEvents store binding query =
 
 -- | The page as @headValue@ names the feed.
 queryEventsAt :: FeedStore -> ContextBinding -> FeedHead -> EventQuery -> IO (Either QueryRefusal EventPage)
-queryEventsAt store binding headValue query = case pageSize of
+queryEventsAt store binding headValue query = case pageArguments query >>= \page -> (page,) <$> resume page of
   Left refusal -> pure (Left refusal)
-  Right size -> case resume of
-    Left refusal -> pure (Left refusal)
-    Right (from, bound) -> do
-      page <- readPageAt store headValue (ReadRequest from size (Just bound) (query ^. #kinds) (query ^. #resource) 4)
-      pure $ case page of
-        Left err -> Left (QueryFeed err)
-        Right found ->
-          let reached = (found ^. #scannedTo) <|> from
-           in Right
-                ( EventPage
-                    (found ^. #entries)
-                    [encodeCursor (cursorAt headValue bound (Just (entry ^. #position))) | entry <- found ^. #entries]
-                    (found ^. #more)
-                    (encodeCursor (cursorAt headValue bound reached))
-                    (found ^. #feed)
-                )
+  Right (page, (from, bound)) -> do
+    let request = readRequest {limit = page ^. #size, upper = Just bound, kinds = query ^. #kinds, resource = query ^. #resource}
+    first QueryFeed <$> case page ^. #direction of
+      Forward -> fmap (forwardPage bound from) <$> readPageAt store headValue (request & #after .~ from)
+      Backward -> fmap (backwardPage bound (fromMaybe bound from)) <$> readPageBefore store headValue from request
   where
-    pageSize = case query ^. #size of
-      Nothing -> Right 50
-      Just size
-        | size >= 1 && size <= 100 -> Right size
-        | otherwise -> Left (InvalidPage "first must be between 1 and 100")
     fingerprint = filterFingerprint (query ^. #kinds) (query ^. #resource)
-    cursorAt _ bound = EventCursor (contextIdText (binding ^. #identity)) (headValue ^. #epoch) fingerprint bound
-    resume = case query ^. #after of
+    cursorAt bound = encodeCursor . EventCursor (contextIdText (binding ^. #identity)) (headValue ^. #epoch) fingerprint bound
+    entryCursors bound found = [cursorAt bound (Just (entry ^. #position)) | entry <- found ^. #entries]
+    forwardPage bound from found =
+      let cursors = entryCursors bound found
+       in EventPage
+            { direction = Forward
+            , entries = found ^. #entries
+            , cursors
+            , hasPrevious = False
+            , startCursor = listToMaybe cursors
+            , hasNext = found ^. #more
+            , endCursor = cursorAt bound ((found ^. #scannedTo) <|> from)
+            , feed = found ^. #feed
+            }
+    -- @end@ is the exclusive boundary the read started below, so @end - 1@ is
+    -- the highest position it examined, if it examined any.
+    backwardPage bound end found =
+      let cursors = entryCursors bound found
+       in EventPage
+            { direction = Backward
+            , entries = found ^. #entries
+            , cursors
+            , hasPrevious = found ^. #more
+            , startCursor = cursorAt bound . Just <$> found ^. #scannedTo
+            , hasNext = end < bound
+            , endCursor = fromMaybe (cursorAt bound (end - 1 <$ found ^. #scannedTo)) (listToMaybe (reverse cursors))
+            , feed = found ^. #feed
+            }
+    -- The exclusive boundary to read from and the bound the traversal pins.
+    resume page = case page ^. #cursor of
       Nothing -> Right (Nothing, headValue ^. #count)
       Just text -> do
         cursor <- first InvalidCursor (decodeCursor text)
@@ -124,7 +154,34 @@ queryEventsAt store binding headValue query = case pageSize of
         unless (cursor ^. #epoch == headValue ^. #epoch) (Left (InvalidCursor "the cursor belongs to another feed epoch"))
         unless (cursor ^. #filters == fingerprint) (Left (InvalidCursor "the cursor was issued for other filters"))
         unless (cursor ^. #upper <= headValue ^. #count) (Left (InvalidCursor "the cursor is ahead of the feed"))
-        pure (cursor ^. #position, if query ^. #refresh then headValue ^. #count else cursor ^. #upper)
+        case page ^. #direction of
+          Forward -> pure (cursor ^. #position, if query ^. #refresh then headValue ^. #count else cursor ^. #upper)
+          Backward -> do
+            unless (maybe True (< cursor ^. #upper) (cursor ^. #position)) (Left (InvalidCursor "the cursor's position is outside its traversal"))
+            -- A forward read of an empty range has no position; nothing is older.
+            pure (Just (fromMaybe 0 (cursor ^. #position)), cursor ^. #upper)
+
+-- | The page arguments as one direction, size and cursor.
+data PageArguments = PageArguments
+  { direction :: !Direction
+  , size :: !Int
+  , cursor :: !(Maybe Text)
+  }
+  deriving stock (Generic)
+
+pageArguments :: EventQuery -> Either QueryRefusal PageArguments
+pageArguments query
+  | backward && (isJust (query ^. #size) || isJust (query ^. #after)) = Left (InvalidPage "first and after page forward, last and before backward; use one pair")
+  | backward && query ^. #refresh = Left (InvalidPage "refresh continues a forward read; use it with after")
+  | backward = (\size -> PageArguments Backward size (query ^. #before)) <$> pageSize "last" (query ^. #lastSize)
+  | otherwise = (\size -> PageArguments Forward size (query ^. #after)) <$> pageSize "first" (query ^. #size)
+  where
+    backward = isJust (query ^. #lastSize) || isJust (query ^. #before)
+    pageSize name = \case
+      Nothing -> Right 50
+      Just size
+        | size >= 1 && size <= 100 -> Right size
+        | otherwise -> Left (InvalidPage (name <> " must be between 1 and 100, not " <> T.pack (show size)))
 
 -- | One event by its ID text. Text that is no event ID names no event.
 lookupEvent :: FeedStore -> ContextBinding -> Text -> IO (Either QueryRefusal (Maybe FeedEntry, FeedHead))
@@ -207,4 +264,6 @@ eventList binding page =
     (contextIdText (binding ^. #identity))
     (feedRevision (page ^. #feed))
     (map feedEntry (page ^. #entries))
-    (EventPageInfo (page ^. #hasNext) (Nullable (Just (page ^. #endCursor))))
+    (EventPageInfo (page ^. #hasNext) (Nullable (Just (page ^. #endCursor))) (page ^. #hasPrevious <$ backward) (backward *> page ^. #startCursor))
+  where
+    backward = guard (page ^. #direction == Backward) :: Maybe ()

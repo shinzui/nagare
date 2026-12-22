@@ -1337,6 +1337,72 @@
         ],
         "type": "object"
       },
+      "EventList": {
+        "description": "One page of a context's published lifecycle events, in publication order whichever way it was read.",
+        "properties": {
+          "context": {
+            "type": "string"
+          },
+          "contractVersion": {
+            "enum": [
+              1
+            ],
+            "type": "integer"
+          },
+          "document": {
+            "enum": [
+              "event-list"
+            ],
+            "type": "string"
+          },
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/LifecycleFeedEntry"
+            },
+            "type": "array"
+          },
+          "pageInfo": {
+            "$ref": "#/components/schemas/EventPageInfo"
+          },
+          "revision": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "contractVersion",
+          "document",
+          "context",
+          "revision",
+          "events",
+          "pageInfo"
+        ],
+        "type": "object"
+      },
+      "EventPageInfo": {
+        "description": "Whether events remain on either side of the page within the traversal's pinned bound, and the cursors to continue from: endCursor forward with --after, startCursor backward with --before. hasPreviousPage and startCursor are present only on a page read with --last or --before; startCursor is absent when no position was examined. A filtered page can hold no events and still continue.",
+        "properties": {
+          "endCursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "hasNextPage": {
+            "type": "boolean"
+          },
+          "hasPreviousPage": {
+            "type": "boolean"
+          },
+          "startCursor": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "hasNextPage",
+          "endCursor"
+        ],
+        "type": "object"
+      },
       "EventScopeChange": {
         "description": "One scope a converged change created, updated or retired.",
         "properties": {

@@ -19,7 +19,8 @@ git diff docs/api/openapi.json
 
 `nagare-api-server-test` fails while the checked-in document differs from the generated one, and
 `nagarectl-test` while a sample differs from what the code produces. Accept changed samples with tasty-golden's `--accept`
-(`cabal test nagarectl-test --test-options='-p /Contract/ --accept'` from `cli/nagarectl`), then
+(`NAGARE_SUITE_SHARDS=1 cabal test nagarectl-test --test-options='-p /Contract/ --accept'` from
+`cli/nagarectl`; without the variable, shards holding no sample refuse `--accept`), then
 review `git diff docs/api/samples`.
 
 ## Documents
@@ -222,12 +223,19 @@ serving, see [Platform versions](#platform-versions)), carry no `Nagare-Head-Rev
 
 `/v1/events` and `/v1/events/{eventId}` read the context's lifecycle event feed, never the
 inventory (EP-231). They carry the feed's `Nagare-Events-Revision` instead of
-`Nagare-Head-Revision`; the two are not one snapshot. Events are oldest first and page forward
-only, so `last` and `before` are `invalid_page`. A cursor binds the context, the feed epoch, the
-filters (`type`, repeatable, and `scope` with optional `member`, all exact) and the publication
-bound its traversal began with, so a walk finishes while events arrive; `refresh=true` with
-`after` keeps the cursor's position and reads up to the current bound, which is how a tailing
-client polls. An event's `id` is stable across retries and restarts, and its position is feed
+`Nagare-Head-Revision`; the two are not one snapshot. `/v1/events?last=1` is the newest event:
+`last` selects from the newest end and `first` from the oldest, 1 to 100 (50 by default), and
+either way a page lists its events in publication order. Walk back by sending each page's
+`startCursor` as `before` until `hasPreviousPage` is false, or forward by sending `endCursor` as
+`after` until `hasNextPage` is false. `first` or `after` with `last` or `before` is
+`invalid_page`. A cursor binds the context, the feed epoch, the filters (`type`, repeatable, and
+`scope` with optional `member`, all exact) and the publication bound its traversal began with, so
+a walk in either direction finishes while events arrive; it is not bound to a direction.
+`refresh=true` with `after` keeps the cursor's position and reads up to the current bound, which
+is how a tailing client polls; a backward read refuses `refresh`, so start again with `last`. One
+request examines at most four segments of 64 events, so a filtered page can be short or empty and
+still continue: follow the flags and cursors, not the number of edges. The `event-list` document
+carries `hasPreviousPage` and `startCursor` only on a page read with `--last` or `--before`. An event's `id` is stable across retries and restarts, and its position is feed
 metadata beside it, not part of the event. A context whose feed was never enabled answers
 `events_not_enabled`, never an empty list.
 

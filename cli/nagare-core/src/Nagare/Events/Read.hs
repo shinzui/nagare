@@ -13,6 +13,7 @@ module Nagare.Events.Read
   , FeedPage (..)
   , readPage
   , readPageAt
+  , readPageBefore
   , readEvent
   , readEventAt
   )
@@ -64,10 +65,12 @@ data FeedEntry = FeedEntry
 data FeedPage = FeedPage
   { entries :: ![FeedEntry]
   , scannedTo :: !(Maybe Integer)
-  -- ^ The last position this page examined; a continuation resumes after it.
+  -- ^ The last position this page examined, the lowest of a backward page; a
+  -- continuation resumes past it.
   , upper :: !Integer
   , more :: !Bool
-  -- ^ Positions remain between 'scannedTo' and 'upper'.
+  -- ^ Positions remain between 'scannedTo' and 'upper' or, for a backward
+  -- page, below 'scannedTo'.
   , feed :: !FeedHead
   }
   deriving stock (Eq, Show, Generic)
@@ -77,43 +80,74 @@ readPage store binding request = readFeedHead store binding >>= either (pure . L
 
 -- | A page of the feed as @headValue@ names it.
 readPageAt :: FeedStore -> FeedHead -> ReadRequest -> IO (Either FeedError FeedPage)
-readPageAt store headValue request = do
-  let bound = maybe (headValue ^. #count) (min (headValue ^. #count)) (request ^. #upper)
-      start = maybe 0 (+ 1) (request ^. #after)
-      wanted = max 1 (min 100 (request ^. #limit))
+readPageAt store headValue request
+  | start >= bound = pure (Right (FeedPage [] Nothing bound False headValue))
+  | otherwise = do
+      scanned <- scanFeed store headValue request [start `div` segmentCapacity .. (bound - 1) `div` segmentCapacity] (dropWhile ((< start) . (^. #position)) . takeWhile ((< bound) . (^. #position)))
+      pure $ do
+        (found, lastSeen) <- scanned
+        pure (FeedPage found lastSeen bound (maybe False (\seen -> seen + 1 < bound) lastSeen) headValue)
+  where
+    bound = visibleBound headValue request
+    start = maybe 0 (+ 1) (request ^. #after)
+
+-- | The newest matching events below an exclusive position, or below the bound
+-- without one, in ascending order. The request's @after@ is not read. It
+-- starts at the segment holding the highest eligible position, so the newest
+-- page of a long feed costs as little as its first.
+readPageBefore :: FeedStore -> FeedHead -> Maybe Integer -> ReadRequest -> IO (Either FeedError FeedPage)
+readPageBefore store headValue before request
+  | end <= 0 = pure (Right (FeedPage [] Nothing bound False headValue))
+  | otherwise = do
+      scanned <- scanFeed store headValue request [lastSegment, lastSegment - 1 .. 0] (reverse . takeWhile ((< end) . (^. #position)))
+      pure $ do
+        (found, lastSeen) <- scanned
+        pure (FeedPage (reverse found) lastSeen bound (maybe False (> 0) lastSeen) headValue)
+  where
+    bound = visibleBound headValue request
+    end = maybe bound (min bound) before
+    lastSegment = (end - 1) `div` segmentCapacity
+
+-- | The publication bound a request reads below.
+visibleBound :: FeedHead -> ReadRequest -> Integer
+visibleBound headValue request = maybe (headValue ^. #count) (min (headValue ^. #count)) (request ^. #upper)
+
+-- | Visit segments in the order given until the page is full or the segment
+-- budget is spent. @eligible@ selects and orders the positions of a segment to
+-- examine. The matches come back in the order visited, with the last position
+-- examined, matching or not.
+scanFeed :: FeedStore -> FeedHead -> ReadRequest -> [Integer] -> ([FeedEntry] -> [FeedEntry]) -> IO (Either FeedError ([FeedEntry], Maybe Integer))
+scanFeed store headValue request visited eligible = do
   locator <- newLocator store headValue
-  let scan k remaining found lastSeen
-        | remaining <= 0 || k * segmentCapacity >= bound || length found >= wanted = pure (Right (found, lastSeen))
+  let scan [] found lastSeen = pure (Right (found, lastSeen))
+      scan (k : rest) found lastSeen
+        | length found >= wanted = pure (Right (found, lastSeen))
         | otherwise = do
             digest <- locateSegment locator k
             segment <- either (pure . Left) (loadSegment store k) digest
             case segment of
               Left err -> pure (Left err)
               Right loadedSegment -> do
-                let inRange = [FeedEntry position envelope | (position, envelope) <- zip [k * segmentCapacity ..] (loadedSegment ^. #entries), position >= start, position < bound]
-                    (taken, lastExamined) = takeMatches (wanted - length found) inRange
-                scan (k + 1) (remaining - 1) (found <> taken) (lastExamined <|> lastSeen)
-      takeMatches n = go n [] Nothing
-        where
-          go _ kept seen [] = (reverse kept, seen)
-          go 0 kept seen _ = (reverse kept, seen)
-          go remaining kept _ (entry : rest)
-            | matches (entry ^. #envelope) = go (remaining - 1) (entry : kept) (Just (entry ^. #position)) rest
-            | otherwise = go remaining kept (Just (entry ^. #position)) rest
-  if start >= bound
-    then pure (Right (FeedPage [] Nothing bound False headValue))
-    else do
-      scanned <- scan (start `div` segmentCapacity) (max 1 (request ^. #scanSegments)) [] Nothing
-      pure $ do
-        (found, lastSeen) <- scanned
-        pure (FeedPage found lastSeen bound (maybe False (\seen -> seen + 1 < bound) lastSeen) headValue)
+                let positioned = zipWith FeedEntry [k * segmentCapacity ..] (loadedSegment ^. #entries)
+                    (taken, lastExamined) = takeMatches (wanted - length found) (eligible positioned)
+                scan rest (found <> taken) (lastExamined <|> lastSeen)
+  scan (take (max 1 (request ^. #scanSegments)) visited) [] Nothing
   where
+    wanted = max 1 (min 100 (request ^. #limit))
+    takeMatches n = go n [] Nothing
+      where
+        go :: Int -> [FeedEntry] -> Maybe Integer -> [FeedEntry] -> ([FeedEntry], Maybe Integer)
+        go _ kept seen [] = (reverse kept, seen)
+        go 0 kept seen _ = (reverse kept, seen)
+        go remaining kept _ (entry : rest)
+          | matches (entry ^. #envelope) = go (remaining - 1) (entry : kept) (Just (entry ^. #position)) rest
+          | otherwise = go remaining kept (Just (entry ^. #position)) rest
     matches envelope =
       (Set.null (request ^. #kinds) || Set.member (payloadKind (envelope ^. #payload)) (request ^. #kinds))
         && maybe True (resourceMatches (envelope ^. #resource)) (request ^. #resource)
-    resourceMatches reference wanted =
-      reference ^. #scope == wanted ^. #scope
-        && maybe True (\resourceId -> reference ^. #member == Just resourceId) (wanted ^. #member)
+    resourceMatches reference wantedResource =
+      reference ^. #scope == wantedResource ^. #scope
+        && maybe True (\resourceId -> reference ^. #member == Just resourceId) (wantedResource ^. #member)
 
 -- | One event by ID: the head, the ID index path and its segment.
 readEvent :: FeedStore -> ContextBinding -> EventId -> IO (Either FeedError (Maybe FeedEntry, FeedHead))

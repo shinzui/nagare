@@ -36,7 +36,9 @@ main =
       feedOps <- filesystemObjectOps (Text.unpack (feedLocation (Text.pack directory)))
       feed <- newFeedStore feedOps
       inventoryOps <- memoryObjectOps
-      seedFeed inventoryOps feed seededKeys
+      -- NAGARE_API_FIXTURE_EVENTS sizes it for a longer walk.
+      sized <- lookupEnv "NAGARE_API_FIXTURE_EVENTS"
+      seedFeed inventoryOps feed (maybe seededKeys (\count -> ["fixture-" <> Text.pack (show n) | n <- [0 .. read count - 1 :: Int]]) sized)
     Nothing -> tests
 
 tests :: IO ()

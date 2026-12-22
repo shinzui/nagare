@@ -30,12 +30,41 @@ A context records what Nagare did as immutable lifecycle events:
 | `platform.upgraded` | The context finished moving to a new Nagare release. |
 
 An event's `id` never changes across retries, restarts or replays. Read them
-with `nagarectl events list` or `GET /v1/events`. Backup events are described
+with `nagarectl events list` or `GET /v1/events`; see
+[Read the newest events](#read-the-newest-events). Backup events are described
 in [Backups and disaster recovery](backups-and-disaster-recovery.md#backup-lifecycle-events).
 Each type's `data` has its own schema in [`docs/api/openapi.json`](../api/openapi.json),
 named in the `LifecycleEvent` schema's description (`change.applied` is
 `ChangeAppliedData`), and [`docs/api/samples/event-types.json`](../api/samples/event-types.json)
 holds one event of every type.
+
+## Read the newest events
+
+Print the event published last:
+
+```bash
+nagarectl events list --last 1
+```
+
+`--last N` prints the newest N events, 1 to 100, in publication order, so the newest is
+the last row. While older events remain, the output ends with `more: --before CURSOR`;
+pass that to read the page before it:
+
+```bash
+nagarectl events list --last 50 --before CURSOR
+```
+
+Repeat until there is no `more:` line. The walk covers the events that existed when it
+began, whatever is published meanwhile; run `--last` alone again to see newer ones. With
+`--type`, `--scope` or `--member`, which match exactly, keep the same filters on every
+page. A filtered page can print no rows and still end with `more:`, because one read
+examines a bounded part of the history. `--json` prints the same continuation as
+`pageInfo.hasPreviousPage` and `pageInfo.startCursor`.
+
+To read from the beginning, or to follow the feed, use `--first` and `--after` instead;
+`--after CURSOR --refresh` also returns events published since the cursor was issued. The two
+pairs cannot be mixed. `GET /v1/events` takes the same arguments: `last` and `before`, or
+`first`, `after` and `refresh`.
 
 ## Changes
 

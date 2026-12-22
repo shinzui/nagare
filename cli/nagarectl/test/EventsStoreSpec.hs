@@ -153,6 +153,19 @@ eventsStoreTests =
             map (^. #position) (page ^. #entries) @?= [9940 .. 9989]
             -- 9940..9983 and 9984..9989 lie in two segments.
             countOf RemoteGet counts @?= 4
+            -- The newest page costs the same, whatever the history before it.
+            backward <- newFeedStore ops
+            newest <- readPageBefore backward headValue Nothing readRequest >>= either (assertFailure . show) pure
+            backwardCounts <- snapshotCounters (feedStoreCounters backward)
+            map (^. #position) (newest ^. #entries) @?= [9950 .. 9999]
+            newest ^. #scannedTo @?= Just 9950
+            -- The head was read above, so one index node and two segments.
+            countOf RemoteGet backwardCounts @?= 3
+            queried <- newFeedStore ops
+            latest <- queryEvents queried fixtureBinding (eventQuery & #lastSize .~ Just 50) >>= either (assertFailure . show) pure
+            queriedCounts <- snapshotCounters (feedStoreCounters queried)
+            map (^. #position) (latest ^. #entries) @?= [9950 .. 9999]
+            countOf RemoteGet queriedCounts @?= 4
         , testCase "one more source reads the inventory head, its journal event and facts, not the history" $ withObjectStore $ \feed -> do
             (inventory, extend) <- growingInventory [[candidate (T.pack ("e" <> show s <> "-" <> show n)) | n <- [1 .. 50 :: Int]] | s <- [1 .. 40 :: Int]]
             _ <- enable feed
@@ -252,6 +265,100 @@ eventsStoreTests =
                 _ -> assertFailure "a page size outside 1 to 100 is refused"
             missing <- memoryObjectOps >>= newFeedStore >>= \empty -> queryEvents empty fixtureBinding eventQuery
             fmap (^. #entries) missing @?= Left (QueryFeed FeedNotEnabled)
+        , testCase "a backward page ends below its exclusive position, in ascending order" $ withMemory $ \feed -> do
+            headValue <- feedOf feed [candidate (T.pack ("b" <> show n)) | n <- [0 .. 129 :: Int]]
+            let back before limit = readPageBefore feed headValue before (readRequest & #limit .~ limit) >>= either (assertFailure . show) pure
+                positions page = map (^. #position) (page ^. #entries)
+                shape page = (positions page, page ^. #scannedTo, page ^. #more)
+            (shape <$> back Nothing 100) >>= (@?= ([30 .. 129], Just 30, True))
+            (shape <$> back (Just 0) 50) >>= (@?= ([], Nothing, False))
+            (shape <$> back (Just 1) 50) >>= (@?= ([0], Just 0, False))
+            (shape <$> back (Just 64) 100) >>= (@?= ([0 .. 63], Just 0, False))
+            (shape <$> back (Just 65) 100) >>= (@?= ([0 .. 64], Just 0, False))
+            (shape <$> back (Just 65) 1) >>= (@?= ([64], Just 64, True))
+            (shape <$> back (Just 100) 5) >>= (@?= ([95 .. 99], Just 95, True))
+            (shape <$> back (Just 1000) 1) >>= (@?= ([129], Just 129, True))
+            pinned <- readPageBefore feed headValue Nothing (readRequest & #upper .~ Just 64 & #limit .~ 2) >>= either (assertFailure . show) pure
+            shape pinned @?= ([62, 63], Just 62, True)
+        , testCase "exact segment counts and one event read backward to the start" $
+            for_ [1, 64, 128] $ \size -> withMemory $ \feed -> do
+              headValue <- feedOf feed [candidate (T.pack ("x" <> show n)) | n <- [1 .. size :: Int]]
+              page <- readPageBefore feed headValue Nothing (readRequest & #limit .~ 100) >>= either (assertFailure . show) pure
+              let count = fromIntegral size
+              map (^. #position) (page ^. #entries) @?= [max 0 (count - 100) .. count - 1]
+              page ^. #more @?= (size > 100)
+        , testCase "an enabled empty feed has an exhausted backward page and a cursor to follow it forward" $ withMemory $ \feed -> do
+            (inventory, extend) <- growingInventory []
+            _ <- enable feed
+            page <- ask feed (eventQuery & #lastSize .~ Just 10)
+            (page ^. #entries, page ^. #hasPrevious, page ^. #startCursor, page ^. #hasNext) @?= ([], False, Nothing, False)
+            positionOf (page ^. #endCursor) @?= Nothing
+            -- The null position is the beginning of history in either direction.
+            older <- ask feed (eventQuery & #before .~ Just (page ^. #endCursor))
+            (older ^. #entries, older ^. #hasPrevious) @?= ([], False)
+            extend [candidate "a"]
+            _ <- materialize inventory feed >>= either (assertFailure . show) pure
+            followed <- ask feed (eventQuery & #after .~ Just (page ^. #endCursor) & #refresh .~ True)
+            map keyOf (followed ^. #entries) @?= ["a"]
+        , testCase "a sparse backward read stops after four segments and resumes below the lowest position it examined" $ do
+            ops <- fakeObjectOps
+            feed <- newFeedStore ops
+            _ <- feedOf feed [candidateIn (if n `elem` [0, 310] then "rare" else "common") (T.pack ("s" <> show n)) | n <- [0 .. 319 :: Int]]
+            let rare = eventQuery & #lastSize .~ Just 10 & #resource .~ Just (ResourceFilter (scopeNamed "rare") Nothing)
+            reader <- newFeedStore ops
+            page <- ask reader rare
+            counts <- snapshotCounters (feedStoreCounters reader)
+            -- The head, the index node and segments 4 to 1.
+            countOf RemoteGet counts @?= 6
+            map (^. #position) (page ^. #entries) @?= [310]
+            (page ^. #hasPrevious, page ^. #hasNext) @?= (True, False)
+            -- Not 310: that would examine 64 to 309 again.
+            (positionOf =<< page ^. #startCursor) @?= Just 64
+            positionOf (page ^. #endCursor) @?= Just 310
+            rest <- ask feed (rare & #before .~ page ^. #startCursor)
+            map (^. #position) (rest ^. #entries) @?= [0]
+            (rest ^. #hasPrevious, rest ^. #hasNext) @?= (False, True)
+        , testCase "an empty backward scan continues backward from its lowest position and forward from its highest" $ withMemory $ \feed -> do
+            _ <- feedOf feed [candidateIn (if n == 0 then "rare" else "common") (T.pack ("s" <> show n)) | n <- [0 .. 319 :: Int]]
+            page <- ask feed (eventQuery & #lastSize .~ Just 10 & #resource .~ Just (ResourceFilter (scopeNamed "rare") Nothing))
+            (page ^. #entries, page ^. #hasPrevious) @?= ([], True)
+            (positionOf =<< page ^. #startCursor, positionOf (page ^. #endCursor)) @?= (Just 64, Just 319)
+        , testCase "a backward walk keeps its bound while events arrive, and before alone takes up to 50" $ withMemory $ \feed -> do
+            (inventory, extend) <- growingInventory [[candidate (T.pack ("w" <> show n)) | n <- [0 .. 69 :: Int]]]
+            _ <- enable feed
+            _ <- materialize inventory feed >>= either (assertFailure . show) pure
+            newest <- ask feed (eventQuery & #lastSize .~ Just 5)
+            map (^. #position) (newest ^. #entries) @?= [65 .. 69]
+            extend [candidate "late"]
+            _ <- materialize inventory feed >>= either (assertFailure . show) pure
+            older <- ask feed (eventQuery & #before .~ newest ^. #startCursor)
+            map (^. #position) (older ^. #entries) @?= [15 .. 64]
+            (older ^. #hasPrevious, older ^. #hasNext) @?= (True, True)
+            let bounds page = map (fmap (^. #upper) . decodeCursor) (page ^. #endCursor : page ^. #cursors)
+            assertBool "every cursor keeps the original bound" (all (== Right 70) (bounds newest <> bounds older))
+        , testCase "mixed directions, a backward refresh, a bad size and a position outside the traversal refuse" $ withMemory $ \feed -> do
+            _ <- feedOf feed [candidate "a", candidate "b"]
+            page <- ask feed (eventQuery & #size .~ Just 1)
+            let cursor = Just (page ^. #endCursor)
+                invalidPage query =
+                  queryEvents feed fixtureBinding query >>= \case
+                    Left (InvalidPage reason) -> pure reason
+                    other -> assertFailure ("expected an invalid page, got " <> show (fmap (^. #entries) other))
+            for_
+              [ eventQuery & #size .~ Just 1 & #lastSize .~ Just 1
+              , eventQuery & #size .~ Just 1 & #before .~ cursor
+              , eventQuery & #after .~ cursor & #lastSize .~ Just 1
+              , eventQuery & #after .~ cursor & #before .~ cursor
+              , eventQuery & #lastSize .~ Just 1 & #refresh .~ True
+              , eventQuery & #before .~ cursor & #refresh .~ True
+              ]
+              (void . invalidPage)
+            invalidPage (eventQuery & #lastSize .~ Just 101) >>= (@?= "last must be between 1 and 100, not 101")
+            invalidPage (eventQuery & #lastSize .~ Just 0) >>= (@?= "last must be between 1 and 100, not 0")
+            let outside = encodeCursor (either (error . T.unpack) id (decodeCursor (page ^. #endCursor)) & #position .~ Just 2)
+            queryEvents feed fixtureBinding (eventQuery & #before .~ Just outside) >>= \case
+              Left (InvalidCursor _) -> pure ()
+              _ -> assertFailure "a position at or past the bound is refused"
         , testCase "an unenabled feed is not an empty history" $ withMemory $ \feed -> do
             page <- readPage feed fixtureBinding readRequest
             fmap (^. #entries) page @?= Left FeedNotEnabled
@@ -324,6 +431,22 @@ clock = pure "2026-11-17T00:00:00Z"
 
 pageOf :: FeedStore -> ReadRequest -> IO FeedPage
 pageOf feed request = readPage feed fixtureBinding request >>= either (assertFailure . show) pure
+
+-- | Publish the candidates in one transaction and return the feed's head.
+feedOf :: FeedStore -> [EventCandidate] -> IO FeedHead
+feedOf feed candidates = do
+  inventory <- inventoryWith [candidates]
+  _ <- enable feed
+  _ <- materialize inventory feed >>= either (assertFailure . show) pure
+  headValue <- readFeedHead feed fixtureBinding >>= either (assertFailure . show) pure
+  headValue ^. #count @?= fromIntegral (length candidates)
+  pure headValue
+
+ask :: FeedStore -> EventQuery -> IO EventPage
+ask feed query = queryEvents feed fixtureBinding query >>= either (assertFailure . show) pure
+
+positionOf :: Text -> Maybe Integer
+positionOf = either (error . T.unpack) (^. #position) . decodeCursor
 
 collect :: FeedStore -> Maybe Integer -> IO [FeedEntry]
 collect feed from = do

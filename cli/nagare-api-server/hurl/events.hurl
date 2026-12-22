@@ -1,4 +1,4 @@
-# Lifecycle events (EP-231): the feed's own history, oldest first, never the
+# Lifecycle events (EP-231): the feed's own history, in publication order, never the
 # inventory head. The fixture feed holds three app.deployed events.
 GET {{base_url}}/v1/events?first=2
 HTTP 200
@@ -42,7 +42,27 @@ HTTP 400
 [Asserts]
 jsonpath "$.code" == "invalid_cursor"
 
+# The newest event, then the page before it, still in publication order.
 GET {{base_url}}/v1/events?last=1
+HTTP 200
+[Asserts]
+jsonpath "$.edges" count == 1
+jsonpath "$.edges[0].node.position" == 2
+jsonpath "$.pageInfo.hasPreviousPage" == true
+jsonpath "$.pageInfo.hasNextPage" == false
+[Captures]
+start_cursor: jsonpath "$.pageInfo.startCursor"
+
+GET {{base_url}}/v1/events?last=2&before={{start_cursor}}
+HTTP 200
+[Asserts]
+jsonpath "$.edges" count == 2
+jsonpath "$.edges[0].node.position" == 0
+jsonpath "$.edges[1].node.position" == 1
+jsonpath "$.pageInfo.hasPreviousPage" == false
+jsonpath "$.pageInfo.hasNextPage" == true
+
+GET {{base_url}}/v1/events?first=1&last=1
 HTTP 400
 [Asserts]
 jsonpath "$.code" == "invalid_page"

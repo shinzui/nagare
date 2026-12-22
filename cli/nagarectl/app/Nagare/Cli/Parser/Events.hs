@@ -36,6 +36,8 @@ eventsListCmd =
         <$> ( EventsListOpts
                 <$> optional (option auto (long "first" <> metavar "N" <> help "Events per page, 1 to 100 (default 50)"))
                 <*> optional (strOption (long "after" <> metavar "CURSOR" <> help "Continue after this cursor, the previous page's endCursor"))
+                <*> optional (option auto (long "last" <> metavar "N" <> help "The newest N events, 1 to 100 (default 50 with --before), or with --before the N before it; not with --first or --after"))
+                <*> optional (strOption (long "before" <> metavar "CURSOR" <> help "Continue backward before this cursor, the previous page's startCursor"))
                 <*> switch (long "refresh" <> help "With --after, also read events published since the cursor's traversal began")
                 <*> many (strOption (long "type" <> metavar "TYPE" <> help ("Only events of this type (" <> eventTypes <> "); repeatable")))
                 <*> optional (strOption (long "scope" <> metavar "KIND:NAME" <> help "Only events about this scope, for example application:notes"))
@@ -45,7 +47,10 @@ eventsListCmd =
             )
           <**> helper
     )
-    (fullDesc <> progDesc "List published lifecycle events, oldest first, from the context's feed; it never publishes or initializes the feed")
+    ( fullDesc
+        <> progDesc "List published lifecycle events from the context's feed, from the oldest or, with --last, the newest; it never publishes or initializes the feed"
+        <> footer "Examples: nagarectl events list --last 1 prints the newest event; nagarectl events list --last 50 --before CURSOR prints the 50 before that cursor. A page is always in publication order."
+    )
 
 eventsCollectBackupsCmd :: ParserInfo Command
 eventsCollectBackupsCmd =

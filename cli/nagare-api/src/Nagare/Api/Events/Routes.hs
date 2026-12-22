@@ -1,7 +1,7 @@
 {-# LANGUAGE DataKinds #-}
 
--- | The lifecycle event feed (EP-231): published events, oldest first, and
--- one event by ID; and, transport-neutral (EP-234, ADR 33), the
+-- | The lifecycle event feed (EP-231): published events in publication order,
+-- paged from either end, and one event by ID; and, transport-neutral (EP-234, ADR 33), the
 -- subscriptions the sender applies and their deliveries. They read only the
 -- lifecycle state beside the inventory, never the inventory itself, and
 -- carry that state's own revision; they are not an atomic snapshot with the

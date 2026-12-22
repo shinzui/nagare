@@ -56,7 +56,16 @@ queryFrom options = do
       scopeId <- parseScope (T.pack scopeText)
       memberId <- traverse (mkResourceId . T.pack) memberText
       pure (Just (ResourceFilter scopeId memberId))
-  pure (EventQuery (options ^. #first) (T.pack <$> options ^. #after) (options ^. #refresh) (Set.fromList kinds) resource)
+  pure
+    eventQuery
+      { size = options ^. #first
+      , after = T.pack <$> options ^. #after
+      , lastSize = options ^. #lastSize
+      , before = T.pack <$> options ^. #before
+      , refresh = options ^. #refresh
+      , kinds = Set.fromList kinds
+      , resource
+      }
   where
     parseScope text = case T.breakOn ":" text of
       (kindText, rest)
@@ -68,8 +77,12 @@ queryFrom options = do
 renderEvents :: EventPage -> Text
 renderEvents page =
   T.unlines (map row (page ^. #entries))
-    <> (if page ^. #hasNext then "more: --after " <> page ^. #endCursor <> "\n" else "")
+    <> maybe "" (\hint -> "more: " <> hint <> "\n") more
   where
+    -- How to continue in the page's own direction.
+    more = case page ^. #direction of
+      Forward -> ("--after " <> page ^. #endCursor) <$ guard (page ^. #hasNext)
+      Backward -> guard (page ^. #hasPrevious) *> (("--before " <>) <$> page ^. #startCursor)
     row :: FeedEntry -> Text
     row entry =
       T.intercalate

@@ -15,10 +15,12 @@ where
 import Nagare.Dsl.Prelude
 
 -- | @events list@: one page of the active context's published lifecycle
--- events, oldest first (EP-231).
+-- events, in publication order (EP-231).
 data EventsListOpts = EventsListOpts
   { first :: !(Maybe Int)
   , after :: !(Maybe String)
+  , lastSize :: !(Maybe Int)
+  , before :: !(Maybe String)
   , refresh :: !Bool
   , types :: ![String]
   , scope :: !(Maybe String)

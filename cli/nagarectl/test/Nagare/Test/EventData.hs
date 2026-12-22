@@ -212,7 +212,7 @@ eventTypesSample =
     [ Events.LifecycleFeedEntry position (lifecycleEvent (envelopeFor context "2026-11-22T04:00:05Z" "2026-11-22T04:00:07Z" (candidate kind)))
     | (position, kind) <- zip [0 ..] [minBound .. maxBound]
     ]
-    (Events.EventPageInfo False (Nullable (Just "eyJ2IjoxfQ")))
+    (Events.EventPageInfo False (Nullable (Just "eyJ2IjoxfQ")) Nothing Nothing)
   where
     context = either (error . show) id (mkContextId "context-1")
     candidate kind =

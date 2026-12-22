@@ -1,5 +1,11 @@
 # Bundle Update Log
 
+## 2026-12-22
+
+* **Update**: FRIC-29 resolved: Resolved by correcting the documented command
+
+* **Addition**: FRIC-29 records nuisance tooling friction with mori://shinzui/nagare: Accepting a golden sample exits 1 because most suite shards reject --accept
+
 ## 2026-11-30
 * **Addition**: FRIC-28 records detour environment friction with mori://shinzui/nagare: Aliased ls, cat and du in the agent shell
 

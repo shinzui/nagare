@@ -17,7 +17,7 @@ where
 
 import Data.Aeson
   ( FromJSON (..)
-  , Options (fieldLabelModifier)
+  , Options (fieldLabelModifier, omitNothingFields)
   , ToJSON (..)
   , Value
   , genericParseJSON
@@ -77,11 +77,15 @@ data LifecycleFeedEntry = LifecycleFeedEntry
 data EventPageInfo = EventPageInfo
   { hasNextPage :: !Bool
   , endCursor :: !(Nullable Text)
+  , hasPreviousPage :: !(Maybe Bool)
+  -- ^ Only on a page read with @--last@ or @--before@.
+  , startCursor :: !(Maybe Text)
+  -- ^ Only on a backward page that examined a position; @--before@ takes it.
   }
   deriving stock (Eq, Show, Generic)
 
 -- | @nagarectl events list@: one page of the context's published events,
--- oldest first. @revision@ names the feed head the page was read at.
+-- in publication order. @revision@ names the feed head the page was read at.
 data EventList = EventList
   { contractVersion :: !ContractVersion
   , document :: !(DocumentName "event-list")
@@ -141,16 +145,24 @@ instance FromJSON LifecycleFeedEntry where parseJSON = genericParseJSON recordOp
 instance ToSchema LifecycleFeedEntry where
   declareNamedSchema proxy = recordSchema proxy <&> schema . description ?~ "An event and its position in the context's feed, which orders publication, not real-world causality."
 
-instance ToJSON EventPageInfo where toJSON = genericToJSON recordOptions
+-- | The backward members are absent, not null, on a forward page.
+pageInfoOptions :: Options
+pageInfoOptions = recordOptions {omitNothingFields = True}
 
-instance FromJSON EventPageInfo where parseJSON = genericParseJSON recordOptions
+instance ToJSON EventPageInfo where toJSON = genericToJSON pageInfoOptions
+
+instance FromJSON EventPageInfo where parseJSON = genericParseJSON pageInfoOptions
 
 instance ToSchema EventPageInfo where
-  declareNamedSchema proxy = recordSchema proxy <&> schema . description ?~ "Whether events remain below the traversal's pinned bound, and the cursor to continue from."
+  declareNamedSchema proxy =
+    genericDeclareNamedSchema (fromAesonOptions pageInfoOptions) proxy
+      <&> schema
+      . description
+      ?~ "Whether events remain on either side of the page within the traversal's pinned bound, and the cursors to continue from: endCursor forward with --after, startCursor backward with --before. hasPreviousPage and startCursor are present only on a page read with --last or --before; startCursor is absent when no position was examined. A filtered page can hold no events and still continue."
 
 instance ToJSON EventList where toJSON = genericToJSON recordOptions
 
 instance FromJSON EventList where parseJSON = genericParseJSON recordOptions
 
 instance ToSchema EventList where
-  declareNamedSchema proxy = recordSchema proxy <&> schema . description ?~ "One page of a context's published lifecycle events, oldest first."
+  declareNamedSchema proxy = recordSchema proxy <&> schema . description ?~ "One page of a context's published lifecycle events, in publication order whichever way it was read."

@@ -24,6 +24,7 @@ import Data.OpenApi
 import Data.OpenApi.Declare (Declare, execDeclare)
 import Nagare.Contract.Delegation (DelegationDocument, DeployerCredentials, TransactionHistory)
 import Nagare.Contract.EventData (AppDeletedData, AppDeployedData, AppRestartedData, AppStoppedData, BackupAcceptedData, BackupCompletedData, BackupFailedData, BackupFreshnessChangedData, ChangeAppliedData, ChangeClosedData, ChangeFailedData, DatabaseRestoredData, PlatformUpgradedData)
+import Nagare.Contract.Events (EventList)
 import Nagare.Contract.Prelude
 import Nagare.Contract.Problem (ProblemDetails)
 import Nagare.Contract.Rendered (RenderedConfiguration)
@@ -76,6 +77,7 @@ contractSchemas = do
   void (declareSchemaRef (Proxy @TransactionHistory))
   void (declareSchemaRef (Proxy @DeployerCredentials))
   void (declareSchemaRef (Proxy @RenderedConfiguration))
+  void (declareSchemaRef (Proxy @EventList))
   -- EP-276: the data of each lifecycle event type.
   void (declareSchemaRef (Proxy @AppDeployedData))
   void (declareSchemaRef (Proxy @BackupCompletedData))

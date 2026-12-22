@@ -209,6 +209,7 @@ samples =
   , Sample "deploy-preview-site.json" deployPreviewSiteSample
   , Sample "site-list.json" (siteList sampleHead [sampleSite])
   , Sample "event-list.json" eventListSample
+  , Sample "event-list-backward.json" (eventListSample & #pageInfo .~ Events.EventPageInfo False (Nullable (Just "eyJ2IjoxfQ")) (Just True) (Just "eyJ2IjoxfQ"))
   , Sample "event-types.json" eventTypesSample
   , Sample "subscription-list.json" subscriptionListSample
   , Sample "delivery-list.json" deliveryListSample
@@ -326,7 +327,7 @@ eventListSample =
     "context-1"
     "4b7a5f0c0d9d4f3f8a2f61e5c9d1c2b3a4f5e6d7c8b9a0f1e2d3c4b5a6978899"
     [Events.LifecycleFeedEntry 0 (lifecycleEvent envelope)]
-    (Events.EventPageInfo False (Nullable (Just "eyJ2IjoxfQ")))
+    (Events.EventPageInfo False (Nullable (Just "eyJ2IjoxfQ")) Nothing Nothing)
   where
     context = ok (mkContextId "context-1")
     review = contentDigest "review"

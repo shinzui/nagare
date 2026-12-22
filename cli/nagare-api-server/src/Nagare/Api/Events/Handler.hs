@@ -31,8 +31,7 @@ eventsServer env =
   EventsRoutes
     { list = \firstArg afterArg lastArg beforeArg refreshFlag types scopeArg memberArg match ->
         serveFeed env match $ \store binding headValue -> do
-          when (isJust lastArg || isJust beforeArg) (Left (problemFor invalidPage "the event feed pages forward only; use first and after"))
-          query <- validated (fmap (\(PageSize size) -> size) firstArg) afterArg refreshFlag types scopeArg memberArg
+          query <- validated (sizeOf <$> firstArg) afterArg (sizeOf <$> lastArg) beforeArg refreshFlag types scopeArg memberArg
           pure
             Plan
               { key = Text.intercalate "|" ["events", Text.pack (show query), feedRevision headValue]
@@ -54,9 +53,11 @@ eventsServer env =
                     Right (Just entry, _) -> Right (feedEntry entry)
               }
     }
+  where
+    sizeOf (PageSize size) = size
 
-validated :: Maybe Int -> Maybe Text -> Bool -> [Text] -> Maybe Text -> Maybe Text -> Either ProblemDetails EventQuery
-validated size after refreshFlag types scopeArg memberArg = do
+validated :: Maybe Int -> Maybe Text -> Maybe Int -> Maybe Text -> Bool -> [Text] -> Maybe Text -> Maybe Text -> Either ProblemDetails EventQuery
+validated size after lastSize before refreshFlag types scopeArg memberArg = do
   kinds <- traverse (\text -> maybe (Left (problemFor badRequest ("unknown event type " <> text))) Right (parseEventKind text)) types
   resource <- case (scopeArg, memberArg) of
     (Nothing, Nothing) -> Right Nothing
@@ -65,7 +66,7 @@ validated size after refreshFlag types scopeArg memberArg = do
       scopeId <- first (problemFor badRequest) (parseScope scopeText)
       memberId <- traverse (first (problemFor badRequest) . mkResourceId) memberText
       pure (Just (ResourceFilter scopeId memberId))
-  pure (EventQuery size after refreshFlag (Set.fromList kinds) resource)
+  pure eventQuery {size, after, lastSize, before, refresh = refreshFlag, kinds = Set.fromList kinds, resource}
   where
     parseScope text = case Text.breakOn ":" text of
       (kindText, rest)
@@ -87,12 +88,9 @@ paged page =
   Paged
     ( Connection
         [Edge (feedEntry entry) (relay cursor) | (entry, cursor) <- zip (page ^. #entries) (page ^. #cursors)]
-        (PageInfo (page ^. #hasNext) False (relay <$> listToMaybe (page ^. #cursors)) (Just (relay (page ^. #endCursor))))
+        (PageInfo (page ^. #hasNext) (page ^. #hasPrevious) (relay <$> page ^. #startCursor) (Just (relay (page ^. #endCursor))))
     )
   where
     -- An event cursor is unpadded base64url, which is all a Relay cursor is.
     relay :: Text -> Cursor
     relay = either (error . Text.unpack . ("an event cursor is not a Relay cursor: " <>) . Text.pack . show) id . cursorFromText
-    listToMaybe = \case
-      cursor : _ -> Just cursor
-      [] -> Nothing
