@@ -1,6 +1,8 @@
 # Bundle Update Log
 
 ## 2026-12-21
+* **Addition**: Filed [IR-67](read-lifecycle-events-newest-first.md) from mori://tan/tan-ng-labs. The event feed pages forward only, so the Labs portal opens on the oldest of 9,191 events and looked as if publication had stopped on 2026-11-23.
+* **Addition**: Filed [IR-68](keep-failing-backup-receipts-from-starving-the-collector.md) from mori://tan/tan-ng-labs. 64 failing `kotei-pg` receipts with 3.7 to 5.0 GiB archives take every cycle of the backup collector, and the intranet has published no `database.backup.completed` event since 2026-12-07.
 * **Update**: [IR-66](retire-the-pods-of-superseded-pre-deploy-hooks.md) moved from proposed to in-progress and its targetPlan set to mori://shinzui/nagare/plans/295-retire-the-pods-of-superseded-pre-deploy-hooks-after-a-converged-deploy. The deletion is implemented and tested; AC-1 and AC-3 still need a run through the CLI on a disposable context.
 * **Addition**: Filed [IR-66](retire-the-pods-of-superseded-pre-deploy-hooks.md) from mori://tan/tan-ng-labs. Succeeded Pods of completed pre-deploy hook Jobs pin every past release image against both image prunes; on the intranet 53 of them held 51 images (32.8G), which the operator recovered by deleting the Pods by hand.
 
