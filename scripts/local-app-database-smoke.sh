@@ -3,7 +3,8 @@
 #
 # On a bootstrapped LOCAL context (mode=local, a k3d cluster), with the packaged nagarectl:
 #   1. servers smoke-pg and smoke-ch; a smoke-ch from an earlier nagarectl is updated to the
-#      rendering with enable_read_write_grants (BUG-7) and restarts once;
+#      rendering with enable_read_write_grants (BUG-7) and bounded logs (IR-63) and restarts
+#      once;
 #   2. app databases alpha-pg, alpha-ch, beta-pg and beta-ch, planned and applied;
 #   3. a re-plan has no operations;
 #   4. four probe Workers, each binding one app database, on the servers' own images;
@@ -31,6 +32,9 @@
 #      second run is a full of its own and tries no increment (EP-291);
 #   8b. BUG-7: a reviewed restart of smoke-ch keeps the migration users' FILE grant
 #      write-only and the re-plan empty;
+#   8c. IR-63: the log tables an update left behind are dropped as the user guide says; every
+#      system log expires, metric_log and trace_log do not exist, text_log and the file log
+#      hold no debug or trace line, and nothing hit the memory cap;
 #   9. app-database smoke: PASS.
 #
 # Usage (from an empty environment; the context names the cluster, never the ambient shell):
@@ -40,7 +44,7 @@
 # $XDG_STATE_HOME/nagare/app-database-smoke/NAME), so a rerun reuses the publications. A run
 # that stopped continues on a rerun (scripts/lib/drill.sh): a review it applied is not planned
 # again, and NAGARE_DRILL_FROM names the step to resume at (1, 2, 3, 4, 5, 5a, 5b, 5c, 5d, 6,
-# 7, 7b, 7c, 8, 8a or 8b); after a PASS the next invocation is a new run.
+# 7, 7b, 7c, 8, 8a, 8b or 8c); after a PASS the next invocation is a new run.
 set -euo pipefail
 
 CTX="${NAGARE_SMOKE_CONTEXT:?name a mode=local context in NAGARE_SMOKE_CONTEXT}"
@@ -54,7 +58,7 @@ fail() { echo "app-database smoke: FAIL: $*" >&2; exit 1; }
 N() { "$NAGARECTL" --context "$CTX" "$@"; }
 # Every command that saves a review runs once per review on this run.
 n() { drill_saved N "$@"; }
-DRILL_STEPS="1 2 3 4 5 5a 5b 5c 5d 6 7 7b 7c 8 8a 8b"
+DRILL_STEPS="1 2 3 4 5 5a 5b 5c 5d 6 7 7b 7c 8 8a 8b 8c"
 # shellcheck source=scripts/lib/drill.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib/drill.sh"
 drill_init "$ROOT/drill"
@@ -88,6 +92,10 @@ done
 if [ -z "$(kubectl -n "$NS" get statefulset smoke-ch -o jsonpath='{.spec.template.metadata.annotations.nagare\.dev/config-digest}')" ]; then
   n db create clickhouse smoke-ch -n "$NS" --recovery-backup clickhouse-backup --recovery-key-version v1 | tail -1
   log "BUG-7: smoke-ch updated to the rendering with enable_read_write_grants"
+# IR-63: a smoke-ch rendered before the bounded logs has no <logger> section; the same update.
+elif ! kubectl -n "$NS" get configmap nagare-db-smoke-ch-mem -o jsonpath='{.data.low-memory\.xml}' | grep -q '<logger>'; then
+  n db create clickhouse smoke-ch -n "$NS" --recovery-backup clickhouse-backup --recovery-key-version v1 | tail -1
+  log "IR-63: smoke-ch updated to the rendering with bounded logs"
 fi
 kubectl -n "$NS" rollout status statefulset/smoke-pg --timeout=300s >/dev/null
 kubectl -n "$NS" rollout status statefulset/smoke-ch --timeout=300s >/dev/null
@@ -897,6 +905,33 @@ if read_out="$(ch_as alpha-ch-migration "SELECT * FROM file('bug7.csv', 'CSV', '
 fi
 grep -q 'READ ON FILE' <<<"$read_out" || { echo "$read_out" >&2; fail "BUG-7: the file read was refused for another reason"; }
 log "BUG-7: a reviewed restart of smoke-ch leaves the migration grant write-only; re-plan: no operations"
+fi
+
+# --- 8c. IR-63: the system logs and the file log are bounded ---
+if step_on 8c; then
+ch_admin "SYSTEM FLUSH LOGS"
+# The user guide's listing query: tables an update renamed, and logs that never expire.
+stale_logs() {
+  ch_admin "SELECT name FROM system.tables WHERE database = 'system' AND engine LIKE '%MergeTree'
+    AND (match(name, '_log_[0-9]+\$') OR (name LIKE '%\\_log' AND engine_full NOT LIKE '% TTL %')) ORDER BY name"
+}
+stale="$(stale_logs)"
+log "IR-63: $(grep -c . <<<"$stale" || true) stale log tables on smoke-ch"
+while read -r table; do
+  [ -z "$table" ] || ch_admin "DROP TABLE system.\`$table\` SYNC" </dev/null
+done <<<"$stale"
+expect "IR-63: stale log tables after the cleanup" "$(stale_logs)" ""
+expect "IR-63: system logs without a TTL" "$(ch_admin "SELECT groupArray(name) FROM system.tables
+  WHERE database = 'system' AND engine LIKE '%MergeTree' AND name LIKE '%\\_log' AND engine_full NOT LIKE '% TTL %'")" "[]"
+expect "IR-63: metric_log and trace_log" "$(ch_admin "SELECT count() FROM system.tables WHERE database = 'system' AND name IN ('metric_log', 'trace_log')")" "0"
+expect "IR-63: text_log rows below information" "$(ch_admin "SELECT count() FROM system.text_log WHERE level > 'Information'")" "0"
+[ "$(ch_admin "SELECT count() FROM system.text_log")" -gt 0 ] || fail "IR-63: text_log is empty"
+file_log=/var/log/clickhouse-server/clickhouse-server.log
+kubectl -n "$NS" exec smoke-ch-0 -- test -s "$file_log" || fail "IR-63: the file log is empty"
+expect "IR-63: debug and trace lines in the file log" \
+  "$(kubectl -n "$NS" exec smoke-ch-0 -- sh -c "grep -cE '<(Debug|Trace)>' $file_log || true")" "0"
+expect "IR-63: refusals at the memory cap" "$(ch_admin "SELECT count() FROM system.errors WHERE name = 'MEMORY_LIMIT_EXCEEDED'")" "0"
+log "IR-63: system logs and the file log are bounded on smoke-ch"
 fi
 
 drill_passed
