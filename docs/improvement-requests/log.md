@@ -1,5 +1,8 @@
 # Bundle Update Log
 
+## 2026-12-24
+* **Addition**: Filed [IR-69](make-managed-redpanda-brokers-durable.md) from mori://tan/tan-ng-labs. Every managed Redpanda starts in dev-container mode, with `--unsafe-bypass-fsync=true` and write caching on, so the intranet's `labs-events` acknowledges `meibo.v1` records it never writes to disk.
+
 ## 2026-12-22
 * **Update**: [IR-63](bound-clickhouse-system-logs-on-small-servers.md) moved from in-progress to completed. v0.34.0 carries it, and `labs-clickhouse` ran an hour on the bounded logs with no new memory refusal.
 * **Update**: [IR-67](read-lifecycle-events-newest-first.md) is released in v0.34.0, and the Labs portal opens on the newest events.
