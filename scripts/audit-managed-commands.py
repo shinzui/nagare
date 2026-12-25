@@ -149,6 +149,7 @@ ENTRYPOINTS = {
     "cli/nagarectl/nagared/Main.hs": ("reviewedSiteArgs", "submitReviewedSite"),
     "scripts/local-smoke.sh": ("nagarectl app image-plan", "--image-resource", "nagarectl storage snapshot", "--snapshot-id", "nagarectl storage restore", "--restore-id", "drill_apply", "verify_restored_sentinel"),
     "scripts/live-smoke.sh": ("nagarectl app image-plan", "--image-resource", "nagarectl storage snapshot", "--snapshot-id", "nagarectl storage restore", "--restore-id", "nagarectl inventory apply", "verify_restored_sentinel"),
+    "scripts/local-broker-durability-smoke.sh": ("broker create", "drill_reviewed", "drill_apply", "--durability durable", "broker durability smoke: PASS"),
     "scripts/local-secret-scope-smoke.sh": ("secret sync", "app image-plan", "--image-resource", "app deploy", "--env-secret-resource", "secret set", "inventory apply", "secret-scope smoke: PASS"),
     "scripts/local-app-database-smoke.sh": ("db app-database plan", "app image-plan", "--image-resource", "worker deploy", "db app-database restore", "--restore-id", "drill_apply", "app-database smoke: PASS"),
     "scripts/lib/drill.sh": ("inventory apply", "inventory resume", "--save-plan"),
@@ -172,7 +173,7 @@ ENTRYPOINTS = {
     "scripts/inventory-host-transport.sh": ("NAGARE_INVENTORY",),
     "scripts/inventory-artifact-transport.sh": ("NAGARE_INVENTORY",),
     "scripts/inventory-cache-transport.sh": ("NAGARE_INVENTORY",),
-    "justfile": ("vm-stop *args:", "vm-start *args:", 'host-switch review="":', "cluster-bootstrap:", "local-bootstrap:", "smoke:", "local-smoke:", "local-app-database-smoke context:", "local-secret-scope-smoke context:", "nagarectl inventory guard-legacy local-down"),
+    "justfile": ("vm-stop *args:", "vm-start *args:", 'host-switch review="":', "cluster-bootstrap:", "local-bootstrap:", "smoke:", "local-smoke:", "local-app-database-smoke context:", "local-secret-scope-smoke context:", "local-broker-durability-smoke context:", "nagarectl inventory guard-legacy local-down"),
 }
 
 SMOKE_BYPASS_PATTERNS = (
@@ -193,6 +194,7 @@ RECIPE_SCRIPTS = {
     "scripts/local-smoke.sh",
     "scripts/local-app-database-smoke.sh",
     "scripts/local-secret-scope-smoke.sh",
+    "scripts/local-broker-durability-smoke.sh",
     "scripts/release-rehearse.sh",
     "scripts/run-reviewed-bootstrap.sh",
     "scripts/release-candidate.sh",
@@ -265,7 +267,7 @@ def family_assignments() -> dict[str, str]:
 
 RECIPES = {
     "read": "default docs-validate terminology-validate reviews-validate user-documentation-validate nixos-registry-host nix-cache-status job-runs-status context-show status live-test test-inventory-effects haskell-style-check gate-commit gate-fast gate-deep deep-tier-required gate gate-verify gate-landable test-remote mutation-check mutation-sweep",
-    "reviewed": "infra-up infra-preview infra-destroy cluster-bootstrap nix-cache-publish nix-cache-bootstrap job-runs-bootstrap cluster-enable-tls local-bootstrap local-minio observability deploy-hello host-switch host-image vm-start vm-stop smoke local-smoke local-app-database-smoke local-secret-scope-smoke release-publish",
+    "reviewed": "infra-up infra-preview infra-destroy cluster-bootstrap nix-cache-publish nix-cache-bootstrap job-runs-bootstrap cluster-enable-tls local-bootstrap local-minio observability deploy-hello host-switch host-image vm-start vm-stop smoke local-smoke local-app-database-smoke local-secret-scope-smoke local-broker-durability-smoke release-publish",
     "bounded": "iap-ssh",
     "local": "local-up local-down nix-cache-secret-init install-hooks fixture-smoke land gate-post-land release-candidate release-rehearse api-hurl access-browser-test",
     "pending": "",
@@ -292,6 +294,7 @@ RECIPE_FAMILY = {
     "smoke": "Application volume snapshot and restore",
     "local-smoke": "Application volume snapshot and restore",
     "local-app-database-smoke": "App databases on shared servers: users, databases and grants",
+    "local-broker-durability-smoke": "Standalone Redpanda broker and logical topics",
     "local-secret-scope-smoke": "Application environment and Secret stores",
     "release-publish": "Global release payload publication",
 }
@@ -353,7 +356,7 @@ def audit(source: str, dispatch_source: str, cli_root: Path) -> tuple[list[str],
         for marker in markers:
             if marker not in body:
                 errors.append(f"registered entrypoint changed: {relative}: {marker}")
-        if relative in {"scripts/local-smoke.sh", "scripts/live-smoke.sh", "scripts/local-app-database-smoke.sh", "scripts/local-secret-scope-smoke.sh"}:
+        if relative in {"scripts/local-smoke.sh", "scripts/live-smoke.sh", "scripts/local-app-database-smoke.sh", "scripts/local-secret-scope-smoke.sh", "scripts/local-broker-durability-smoke.sh"}:
             for pattern in SMOKE_BYPASS_PATTERNS:
                 if re.search(pattern, body):
                     errors.append(f"smoke consumer has direct cleanup bypass: {relative}: {pattern}")

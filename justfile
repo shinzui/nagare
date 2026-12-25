@@ -586,6 +586,11 @@ local-app-database-smoke context:
 local-secret-scope-smoke context:
     NAGARE_SMOKE_CONTEXT='{{context}}' scripts/local-secret-scope-smoke.sh
 
+# Verify fresh and upgraded single-node Redpanda on a disposable local context.
+[group('local')]
+local-broker-durability-smoke context:
+    NAGARE_SMOKE_CONTEXT='{{context}}' scripts/local-broker-durability-smoke.sh
+
 # MP-26 item 11: a release is two commands (docs/runbooks/releases.md). This one
 # runs everything up to the tag: the landing check (the landed commit's green
 # full gate, or that gate run here), the release images, the transition rehearsal

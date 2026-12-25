@@ -44,16 +44,9 @@ one pod replacement, the same disk and topic positions, and the same records in 
 ## Progress
 
 - [x] M1 (2026-12-25). All 597 DSL tests passed, including the unchanged legacy fixture and goldens. Old declarations still render identically, and a typed durable broker round-trips through configuration and renders a tested, fail-closed startup sequence.
-- [ ] M2. Operators can request durability by flag or typed config, and changing an accepted broker requires a saved review showing one in-place rollout and preserved data.
-- [ ] M3. A guarded local smoke test proves fresh creation and the v0.34.0 transition at the requested size, including effective settings, offsets, record readback and an unchanged replan.
+- [x] M2 (2026-12-25). All 36 nagarectl shards passed. Help, invalid options, flags and typed previews passed. Planner and adapter tests cover a pinned key, both topic shapes, missing evidence, lost reply, failed readiness and a replacement UID. The commit gate passed.
+- [x] M3 (2026-12-25). Two local runs passed, including `s1225171949` with packaged v0.34.0 and `f07add0f`. Both histories ran v26.1.8 with one core, 1G broker memory and a 1536Mi limit. The final drill also refused an omitted-mode downgrade and an owned preview. The command audit passed.
 - [ ] M4. Operators can follow the validated guide to select a mode, migrate safely and verify exactly which acknowledgements they can rely on.
-
-
-2026-12-25. M2 implementations passed all 36 nagarectl test shards and the public
-help and invalid flag checks. The planner and adapter regression covers both topic
-shapes, a pinned key, lost reply, failed readiness and a replacement UID.
-The commit gate is running. Use the packaged candidate and v0.34.0 on the dedicated
-loopback `ep40` drill context for confirmation.
 
 ## Surprises & Discoveries
 
@@ -61,10 +54,22 @@ loopback `ep40` drill context for confirmation.
 `durable request started dev-container`. The pinned image runs as UID 101, includes
 `timeout` and can write its default configuration. Setting developer mode false with
 `rpk` omits the false field on disk. Require explicit false from the loaded node
-configuration and Admin API in the drill.
+configuration and Admin API in the drill. On v26.1.8 the startup log reports
+`redpanda.developer_mode:0` and the node API reports a JSON boolean. The cluster
+query returns `Bad Request, Unknown property {developer_mode}`. The cache
+query emits a quoted string and the topic uses `DEFAULT_CONFIG`.
 
+
+2026-12-25. Both packaged CLIs refused a combined first broker and topic review
+with `observation-unavailable` because topic inspection runs inside the pod.
+See [FRIC-31](../friction-log/31-fresh-broker-review-cannot-observe-a-topic-before-its-pod-exists.md).
 
 ## Decision Log
+
+2026-12-25. Create each standalone broker without topics first and add the topic
+after readiness in a second saved review with the same binary. This preserves
+topic observation and ownership checks on both versions. The transition itself
+must still have exactly one write.
 
 2026-12-25. Keep development as the default for new and legacy declarations. A silent default
 change would restart existing installations on an ordinary replan, and the small-node production
@@ -80,6 +85,20 @@ topic shape and the retention-only update protocol intact.
 
 
 ## Outcomes & Retrospective
+
+2026-12-25. Fresh and migrated brokers reported developer mode off, no bypass
+in the running process, cache default false and inherited `write.caching false`
+on `jobs`. The v0.34.0 baseline had bypass enabled and both settings true.
+The local `ep40` drill recorded one StatefulSet update, generation 1 to 2, one
+pod replacement and zero container restarts. Controller, Service and claim UIDs
+and volume `pvc-22697839-c0b0-4389-85de-c2f5330607bb` were unchanged.
+Partition 0 retained high watermark 3 and identical records at offsets 0–2.
+The next `acks=all` write landed at 3. Both unchanged plans had zero operations.
+Private evidence is under the drill's state home in
+`nagare/broker-durability-smoke/ep40/drill/runs/s1225171949`.
+
+[FRIC-31](../friction-log/31-fresh-broker-review-cannot-observe-a-topic-before-its-pod-exists.md)
+was accepted. The two-stage setup keeps the live topic ownership check.
 
 
 ## Context and Orientation
@@ -369,8 +388,15 @@ kube() { kubectl --context "$CTX" -n personal "$@"; }
 broker_rpk() {
   kube exec -i "pod/$name-0" -- rpk "$@" -X "brokers=$name.personal.svc.cluster.local:9092"
 }
-old_cli "${args[@]}" --save-plan "$reviews/before"
+# Omit the two topic options only for the initial empty broker.
+base=(broker create redpanda "$name" --namespace personal --version v26.1.8
+      --size 5Gi --redpanda-smp 1 --redpanda-memory 1G --memory 1536Mi
+      --recovery-backup redpanda-backup --recovery-key broker-key --recovery-key-version v1)
+old_cli "${base[@]}" --save-plan "$reviews/before"
 old_cli inventory apply "$reviews/before" --yes
+kube rollout status "statefulset/$name" --timeout=5m
+old_cli "${args[@]}" --save-plan "$reviews/before-topic"
+old_cli inventory apply "$reviews/before-topic" --yes
 printf '%s\n' "$name-one" "$name-two" "$name-three" | broker_rpk topic produce jobs --acks=-1
 # Capture the before-state, check the unchanged plan and assert the unsaved change refuses.
 new_cli "${args[@]}" --durability durable --save-plan "$reviews/change"
@@ -381,6 +407,7 @@ kube rollout status "statefulset/$name" --timeout=5m
 new_cli "${args[@]}" --durability durable --save-plan "$reviews/again"
 ```
 
+For the fresh path use the same two reviews with the candidate and durable mode on both.
 Use these read-only checks inside the script before and after the transition. Bound the
 consume command with a deadline so missing records fail. Compare parsed partition numbers
 and high watermarks, ignoring changing leader metadata. Record offsets alongside values.
@@ -389,8 +416,9 @@ and high watermarks, ignoring changing leader metadata. Record offsets alongside
 kube get "sts/$name" "pvc/nagare-broker-$name-data" "svc/$name" "pod/$name-0" -o json
 kube exec "pod/$name-0" -- cat /proc/1/cmdline | tr '\000' '\n'
 kube exec "pod/$name-0" -- cat /etc/redpanda/redpanda.yaml
+kube logs "pod/$name-0" | grep -E 'redpanda\.developer_mode:[01][[:space:]]'
 if ! broker_rpk cluster config get developer_mode > "$DRILL_RUN_DIR/$name.developer" 2>&1; then
-  grep -F "property 'developer_mode' not found" "$DRILL_RUN_DIR/$name.developer" || exit 1
+  grep -F "Bad Request, Unknown property {developer_mode}" "$DRILL_RUN_DIR/$name.developer" || exit 1
   kube get --raw "/api/v1/namespaces/personal/pods/$name-0:9644/proxy/v1/node_config" |
     jq -er 'if (.developer_mode | type) == "boolean" then (.developer_mode | tostring) else error("no developer_mode") end'
 else
@@ -503,3 +531,7 @@ Redpanda image and its own tools, Kubernetes, the local test cluster, and the cu
 Haskell dependencies. No new provider, image upgrade, storage format or independent
 configuration writer is needed. Record any change to the proposed startup mechanism with
 its evidence here before accepting it.
+
+Revision (2026-12-25). Split initial provisioning into two reviews to allow in-pod
+topic inspection and use the observed v26.1.8 startup log and node API for the
+node-only developer setting. The mode transition remains a single reviewed update.

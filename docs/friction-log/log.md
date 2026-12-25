@@ -1,5 +1,11 @@
 # Bundle Update Log
 
+## 2026-12-25
+
+* **Update**: FRIC-31 accepted: Keep inspection on the running broker and document the two-stage creation sequence.
+
+* **Addition**: FRIC-31 records detour interface friction with mori://shinzui/nagare: Fresh broker review cannot observe a topic before its pod exists
+
 ## 2026-12-22
 
 * **Addition**: FRIC-30 records detour tooling friction with mori://shinzui/nagare: Backup receipts are unreadable on a local context past 1,000 objects
