@@ -49,6 +49,12 @@ one pod replacement, the same disk and topic positions, and the same records in 
 - [ ] M4. Operators can follow the validated guide to select a mode, migrate safely and verify exactly which acknowledgements they can rely on.
 
 
+2026-12-25. M2 implementations passed all 36 nagarectl test shards and the public
+help and invalid flag checks. The planner and adapter regression covers both topic
+shapes, a pinned key, lost reply, failed readiness and a replacement UID.
+The commit gate is running. Use the packaged candidate and v0.34.0 on the dedicated
+loopback `ep40` drill context for confirmation.
+
 ## Surprises & Discoveries
 
 2026-12-25. Before the change the durable JSON regression failed with

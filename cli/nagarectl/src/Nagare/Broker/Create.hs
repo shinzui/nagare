@@ -37,6 +37,7 @@ data BrokerCreateParams = BrokerCreateParams
   , memory :: !(Maybe Text)
   , config :: !(Maybe FilePath)
   , dryRun :: !Bool
+  , durability :: !(Maybe BrokerDurability)
   , redpandaSmp :: !(Maybe Int)
   , redpandaMemory :: !(Maybe Text)
   , topics :: ![Text]
@@ -60,17 +61,18 @@ buildBroker provider nameT params = do
   redpandaMemory' <- traverse mkQuantity (params ^. #redpandaMemory)
   sizing' <- mkBrokerSizing (Just size') resources' (params ^. #redpandaSmp) redpandaMemory'
   topics' <- traverse (buildTopic params) (params ^. #topics)
-  Right
-    Broker
-      { name = name'
-      , logicalKey = Nothing
-      , provider = provider
-      , version = version'
-      , namespace = namespace'
-      , storageSize = size'
-      , sizing = sizing'
-      , topics = topics'
-      }
+  Right $
+    withBrokerDurability (fromMaybe BrokerDevelopment (params ^. #durability)) $
+      Broker
+        { name = name'
+        , logicalKey = Nothing
+        , provider = provider
+        , version = version'
+        , namespace = namespace'
+        , storageSize = size'
+        , sizing = sizing'
+        , topics = topics'
+        }
 
 buildResources :: Maybe Text -> Maybe Text -> Either Text (Maybe Resources)
 buildResources Nothing Nothing = Right Nothing
@@ -107,16 +109,20 @@ runBrokerCreateWithGuard provider nameT params checkOwnership = do
   mapM_ printManifest manifests
   TIO.putStr (renderTopicPlan broker)
   TIO.putStrLn ("Would create broker " <> name <> " (" <> brokerProviderToken (broker ^. #provider) <> ")")
+  TIO.putStrLn ("Durability: " <> brokerDurabilityToken (brokerDurability broker))
   TIO.putStrLn ("Bootstrap servers: " <> bootstrap)
   TIO.putStrLn "No cluster changes were applied."
 
 resolveBroker :: BrokerProvider -> Text -> BrokerCreateParams -> IO Broker
 resolveBroker provider nameT params = case params ^. #config of
+  Just _ | isJust (params ^. #durability) -> dieT "--durability cannot be combined with --config"
   Just path -> do
     eBroker <- loadBroker path
     case eBroker of
       Left err -> dieT (renderLoadError err)
-      Right b -> pure b
+      Right b
+        | brokerNameText (b ^. #name) == nameT && b ^. #provider == provider -> pure b
+        | otherwise -> dieT "broker config must match the command's provider and name"
   Nothing -> orDie (buildBroker provider nameT params)
 
 printManifest :: ByteString -> IO ()

@@ -30,6 +30,7 @@ import Nagare.Broker.Topic
 import Nagare.Dsl.Broker
   ( Broker (..)
   , BrokerBinding (..)
+  , BrokerDurability (..)
   , BrokerProvider (..)
   , BrokerSizing (..)
   , BrokerTopic (..)
@@ -38,6 +39,7 @@ import Nagare.Dsl.Broker
   , defaultBrokerVersion
   , mkBrokerName
   , mkTopicName
+  , parseBrokerDurability
   , topicNameText
   )
 import Nagare.Dsl.Prelude hiding ((<.>))
@@ -97,14 +99,18 @@ brokerTests =
               brokerVersion @?= defaultBrokerVersion Redpanda
               smp @?= defaultSmp
               memory @?= defaultMemory
+            Right _ -> assertFailure "default changed"
             Left e -> assertFailure (T.unpack e)
+      , testCase "durability tokens are exact" $
+          map parseBrokerDurability ["durable", "development", "Durable", "unsafe"] @?= [Just BrokerDurable, Just BrokerDevelopment, Nothing, Nothing]
       , testCase "rejects latest version" $
           assertBool "should reject" (isLeft (buildBroker Redpanda "events" (mkParams (Just "latest") Nothing Nothing)))
       , testCase "honors Redpanda sizing flags" $
-          case buildBroker Redpanda "events" (mkParams Nothing (Just 2) (Just "4Gi")) of
-            Right Broker {sizing = BrokerSizing {smp, memory}} -> do
+          case buildBroker Redpanda "events" (mkParams Nothing (Just 2) (Just "4Gi") & #durability .~ Just BrokerDurable) of
+            Right DurableBroker {sizing = BrokerSizing {smp, memory}} -> do
               smp @?= 2
               quantityText memory @?= "4Gi"
+            Right _ -> assertFailure "durable option ignored"
             Left e -> assertFailure (T.unpack e)
       , testCase "builds topics from CLI flags" $
           case buildBroker Redpanda "events" (mkParams Nothing Nothing Nothing) {topics = ["jobs"], topicPartitions = Just 3, topicRetentionMs = Just 86400000} of
@@ -195,6 +201,7 @@ brokerTests =
         , memory = Nothing
         , config = Nothing
         , dryRun = True
+        , durability = Nothing
         , redpandaSmp = smp'
         , redpandaMemory = memory'
         , topics = []

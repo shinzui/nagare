@@ -768,6 +768,7 @@ test-suite nagarectl-test
     InventoryAuthSpec
     InventoryAuthTenantsSpec
     InventoryBaseMoveRoutesSpec
+    InventoryBrokerDurabilitySpec
     InventoryCacheSpec
     InventoryCdnCollectionSpec
     InventoryCdnPurgeSpec

@@ -10,6 +10,8 @@ module Nagare.Inventory.DataService
   , dataCommandNativeOwned
   , databaseNativeOwned
   , brokerNativeOwned
+  , brokerStatefulSetId
+  , reviewBrokerDurability
   , brokerTopicChangeRequiresReview
   , RestartDecision (..)
   , compileStatefulSetRestart
@@ -33,8 +35,8 @@ import Data.Text qualified as T
 import Data.Yaml qualified as Yaml
 import Nagare.Cluster.GcsJob (StoreBackend)
 import Nagare.Database.Backup (renderDbBackupCronJob, renderInventoryDbBackupCronJob, renderPreviousInventoryDbBackupCronJob, renderPreviousSignedInventoryDbBackupCronJob, renderUnpinnedInventoryDbBackupCronJob, renderUnstaggeredInventoryDbBackupCronJob)
-import Nagare.Dsl.Broker (Broker (..), BrokerProvider (Redpanda), brokerNameText)
-import Nagare.Dsl.Broker.Render (brokerPvcName, renderBroker)
+import Nagare.Dsl.Broker (Broker (..), BrokerDurability (..), BrokerProvider (Redpanda), brokerDurability, brokerDurabilityToken, brokerNameText)
+import Nagare.Dsl.Broker.Render (brokerPvcName, renderBroker, renderedBrokerDurability)
 import Nagare.Dsl.Database (Database (..), dbSecretName, parseEngine)
 import Nagare.Dsl.Database.Render (dbConfigMapName, dbPvcName)
 import Nagare.Dsl.Prelude
@@ -443,8 +445,7 @@ compileStandaloneBroker broker owner cluster namespaceId recovery source = do
     (length objects == length roles)
     (Left (invalid "broker renderer membership differs from the declared roles"))
   members <- traverse bindOne (zip roles objects)
-  statefulRole <- first invalid (mkName "statefulset")
-  stateful <- first invalid (brokerResourceId owner statefulRole broker)
+  stateful <- first invalid (brokerStatefulSetId broker owner)
   topics <- compileBrokerTopics owner broker stateful recovery source
   let bundle = ResourceBundle (map (Managed . fst) members <> topics) [] [] [] [] []
       native = Map.fromList [(member ^. #identity, pair) | pair@(member, _) <- members]
@@ -542,6 +543,52 @@ standaloneRetirementScope kind name namespaceName pinnedKey snapshot = do
     (length statefulSets == 1)
     (Left "accepted standalone scope has no unique StatefulSet for that name and namespace")
   pure owner
+
+brokerStatefulSetId :: Broker -> ScopeId -> Either Text ResourceId
+brokerStatefulSetId broker owner = do
+  role <- mkName "statefulset"
+  brokerResourceId owner role broker
+
+-- | An omitted option and a legacy configuration both mean development
+-- on create, but neither authorizes weakening an accepted broker.
+reviewBrokerDurability ::
+  Broker ->
+  Maybe BrokerDurability ->
+  Bool ->
+  ScopeDeclaration ->
+  Map ResourceId (ManagedResource, ByteString) ->
+  Either Text (Maybe Text)
+reviewBrokerDurability broker explicit saving accepted native = do
+  target <- brokerStatefulSetId broker (scopeId accepted)
+  let invalid :: Either Text a
+      invalid = Left "cannot establish accepted broker durability from the reviewed StatefulSet"
+      members =
+        [ r
+        | bundle <- scopeBundles accepted
+        , Managed r <- declarations bundle
+        , StatefulSet {} <- [r ^. #spec]
+        ]
+  member <- case members of
+    [r] | r ^. #identity == target -> Right r
+    _ -> invalid
+  (bound, bytes) <- maybe invalid Right (Map.lookup target native)
+  unless (bound == member) invalid
+  value <- either (const invalid) Right (Yaml.decodeEither' bytes)
+  canonical <- canonicalValue value
+  case member ^. #spec of
+    StatefulSet _ _ digest | digest == contentDigest canonical -> pure ()
+    _ -> invalid
+  prior <- maybe invalid Right (renderedBrokerDurability value)
+  let mode = brokerDurability broker
+      change = "broker durability " <> brokerDurabilityToken prior <> " -> " <> brokerDurabilityToken mode
+  if prior == mode
+    then pure Nothing
+    else do
+      when
+        (mode == BrokerDevelopment && explicit /= Just BrokerDevelopment)
+        (Left "downgrading a durable broker requires explicit --durability development and --save-plan using flags that preserve the complete declaration. Legacy --config cannot authorize a downgrade")
+      unless saving (Left (change <> " requires --save-plan and a separate reviewed inventory apply"))
+      pure (Just change)
 
 -- | Data-policy changes need a saved review and a separate apply. Initial
 -- broker creation can still use the single-invocation reviewed path.

@@ -1,0 +1,8 @@
+diff --git a/cli/nagare-dsl/src/Nagare/Dsl/Load/Broker.hs b/cli/nagare-dsl/src/Nagare/Dsl/Load/Broker.hs
+--- a/cli/nagare-dsl/src/Nagare/Dsl/Load/Broker.hs
++++ b/cli/nagare-dsl/src/Nagare/Dsl/Load/Broker.hs
+@@ -94,3 +94,3 @@
+       <$> o .: "name"
+-      <*> pure (KM.lookup "durability" o)
++      <*> pure Nothing
+       <*> o .:? "logicalKey"

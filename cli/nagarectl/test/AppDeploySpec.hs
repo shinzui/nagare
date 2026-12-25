@@ -36,7 +36,7 @@ import Nagare.Cluster.GcsJob (StoreBackend (GcsBackend))
 import Nagare.Deploy (serviceUrl)
 import Nagare.Dsl.Access (authPortal, requireLogin)
 import Nagare.Dsl.Application (Application)
-import Nagare.Dsl.Broker (BrokerBinding (..), mkTopicName)
+import Nagare.Dsl.Broker (BrokerBinding (..), BrokerDurability (..), mkTopicName, withBrokerDurability)
 import Nagare.Dsl.Cdn.Types (cloudflareCdn, gcpCloudCdn)
 import Nagare.Dsl.Database (dbSecretName)
 import Nagare.Dsl.Load (loadApplication, loadBroker)
@@ -126,7 +126,7 @@ reviewedDataRestart = do
       (fail . show)
       pure
       ( compileStandaloneBroker
-          broker
+          (withBrokerDurability BrokerDurable broker)
           owner
           cluster
           namespaceId
@@ -149,6 +149,7 @@ reviewedDataRestart = do
       pure
       (compileStatefulSetRestartScope BrokerObjects "events" "personal" "2026-09-25T00:00:00Z" accepted native)
   Map.delete statefulId changed @?= Map.delete statefulId native
+  assertBool "durable restart lost cache guard" (maybe False (BS.isInfixOf "write_caching_default" . snd) (Map.lookup statefulId changed))
   scopeConfigDigest revised @?= scopeConfigDigest accepted
   Map.lookup "operational.restart.events" (scopeOverrides revised)
     @?= Just "2026-09-25T00:00:00Z"
@@ -2580,7 +2581,7 @@ renderTests =
           (fail . show)
           pure
           ( compileStandaloneBroker
-              fullBroker
+              (withBrokerDurability BrokerDurable fullBroker)
               fullBrokerOwner
               cluster
               namespaceId

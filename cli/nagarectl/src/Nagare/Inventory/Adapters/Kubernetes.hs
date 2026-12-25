@@ -35,6 +35,8 @@ import Data.Maybe (mapMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
+import Nagare.Dsl.Broker (BrokerDurability (..), brokerDurabilityToken)
+import Nagare.Dsl.Broker.Render (renderedBrokerDurability)
 import Nagare.Dsl.Prelude hiding ((.=))
 import Nagare.Inventory.Adapter
 import Nagare.Inventory.Adapters.KubernetesProof
@@ -779,7 +781,17 @@ summary mutation =
     <> "; native digest "
     <> digestText (mutationNativeDigest mutation)
     <> maybe "" (\takeover -> "; takes over fields from " <> T.intercalate ", " (mapMaybe managerName (takeoverManagers takeover))) (mutationTakeover mutation)
-    <> shomeiIssuerClause (TE.encodeUtf8 (mutationNativeJson mutation))
+    <> shomeiIssuerClause native
+    <> brokerClause
   where
+    native = TE.encodeUtf8 (mutationNativeJson mutation)
+    brokerClause
+      | elem (mutationAction mutation) [CreateResource, UpdateResource]
+      , Just mode <- decodeStrict native >>= renderedBrokerDurability =
+          ", broker durability "
+            <> brokerDurabilityToken mode
+            <> (if mode == BrokerDurable then ", enforce write_caching_default=false on startup" else ", no flush guarantee")
+            <> (if mutationAction mutation == UpdateResource then ", single-node rollout interrupts service" else "")
+      | otherwise = ""
     managerName (Object entry) | Just (String manager) <- KM.lookup "manager" entry = Just manager
     managerName _ = Nothing

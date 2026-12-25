@@ -1330,5 +1330,11 @@
     "suite": "nagarectl",
     "pattern": "/restores the point on the full/",
     "expect": "test-fails"
+  },
+  {
+    "record": "EP298-ignore-broker-durability",
+    "suite": "nagare-dsl",
+    "pattern": "/durable JSON cannot select the development command/",
+    "expect": "test-fails"
   }
 ]

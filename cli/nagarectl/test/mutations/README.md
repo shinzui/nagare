@@ -227,6 +227,7 @@ A new record needs its row here and its entry in `records.json`.
 | `EP286-keyset-verifier-holds-secret.diff` | a `Verify` binding mounts only the key set's public ConfigMap | "a verifier mounts only the public file and its manifest never names the key set's Secret" fails: the verifier's projected volume also holds the private Secret, so a verifying workload could sign (ADR 38) (2026-11-25) |
 | `EP285-content-ingress-claim-not-derived.diff` | a content Ingress's `Hostname` claim is derived from its `nagare.dev/content-domain` label | "every member of a routed application rebinds from its own bytes" fails: `app deploy` refuses the route because the rebound Ingress lost its claim, as the first native deploy on `ep285` did (2026-11-25) |
 | `EP286-any-secret-collectable.diff` | collection admits a Secret only when it is a key set's own | "only a key set's own Secret among Secrets" fails: any stateless Secret a review retired could be collected, not only the keys a rebuilt cluster regenerates (2026-11-25) |
+| `EP298-ignore-broker-durability.diff` | the loader honors explicit durable mode | "durable JSON cannot select the development command" fails because a durable request starts dev-container (2026-12-25) |
 
 The two F58 records are caught by focused regressions rather than by the model;
 run them with `-p "application update recovery"`.

@@ -119,7 +119,7 @@ import Nagare.Cli.Options.Site
   , SitePublishOpts (..)
   , SiteRollbackOpts (..)
   )
-import Nagare.Dsl.Broker (BrokerProvider)
+import Nagare.Dsl.Broker (BrokerDurability, BrokerProvider)
 import Nagare.Dsl.Database (Engine)
 import Nagare.Dsl.Prelude
 import Nagare.Init (InitOpts)
@@ -920,6 +920,7 @@ data BrokerCreateOpts = BrokerCreateOpts
   , memory :: !(Maybe String)
   , config :: !(Maybe FilePath)
   , dryRun :: !Bool
+  , durability :: !(Maybe BrokerDurability)
   , redpandaSmp :: !(Maybe Int)
   , redpandaMemory :: !(Maybe String)
   , topics :: ![String]

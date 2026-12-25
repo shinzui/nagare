@@ -7,6 +7,7 @@ module Nagare.Cli.Parser.Data
   )
 where
 
+import Data.Text qualified as T
 import Nagare.Cli.Options
   ( BrokerCommand (..)
   , BrokerCreateOpts (..)
@@ -32,7 +33,7 @@ import Nagare.Cli.Options
 import Nagare.Cli.Parser.AppDatabase (appDatabaseParser)
 import Nagare.Cli.Parser.Common (dryRunOpt, namespaceOpt)
 import Nagare.Cli.Parser.Environment (storeCommonOptsParser)
-import Nagare.Dsl.Broker (BrokerProvider (Redpanda))
+import Nagare.Dsl.Broker (BrokerProvider (Redpanda), parseBrokerDurability)
 import Nagare.Dsl.Database (Engine (..))
 import Nagare.Dsl.Prelude
 import Options.Applicative
@@ -133,6 +134,7 @@ brokerCreateOptsParser =
     <*> optional (strOption (long "memory" <> metavar "QTY" <> help "Memory limit (e.g. 1536Mi)"))
     <*> optional (strOption (long "config" <> metavar "FILE" <> help "Load a typed Broker from a Config.hs instead of building from flags"))
     <*> dryRunOpt
+    <*> optional (option (eitherReader (maybe (Left "expected development or durable") Right . parseBrokerDurability . T.pack)) (long "durability" <> metavar "development|durable" <> help "Redpanda acknowledgement policy (default development, use durable with acks=all)"))
     <*> optional (option auto (long "redpanda-smp" <> metavar "N" <> help "Redpanda core count / --smp"))
     <*> optional (strOption (long "redpanda-memory" <> metavar "QTY" <> help "Redpanda process memory (e.g. 1G)"))
     <*> many (strOption (long "topic" <> metavar "TOPIC" <> help "Topic to create; repeat for multiple topics"))

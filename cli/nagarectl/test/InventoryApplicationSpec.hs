@@ -11,6 +11,7 @@ import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
 import Data.Text qualified as T
 import Data.Yaml qualified as Yaml
+import InventoryBrokerDurabilitySpec (brokerDurabilityTests)
 import Nagare.Dsl.Database (mkDatabaseName)
 import Nagare.Dsl.Load (loadApplication, loadBroker)
 import Nagare.Dsl.Prelude
@@ -45,7 +46,8 @@ inventoryApplicationTests :: TestTree
 inventoryApplicationTests =
   testGroup
     "application inventory compilation"
-    [ testCase "manual task Job compiles from an exact accepted CronJob template" $ do
+    [ brokerDurabilityTests
+    , testCase "manual task Job compiles from an exact accepted CronJob template" $ do
         let checked :: (Show e) => Either e a -> a
             checked = either (error . show) id
             task =
@@ -880,11 +882,7 @@ inventoryApplicationTests =
                     :| []
                 )
             source = SourceLocation "test" "broker"
-        (scope, native) <-
-          either
-            (fail . show)
-            pure
-            (compileStandaloneBroker broker owner cluster namespaceId recovery source)
+        (scope, native) <- either (fail . show) pure (compileStandaloneBroker broker owner cluster namespaceId recovery source)
         length (scopeBundles scope) @?= 1
         Map.size native @?= 3
         [resource ^. #owner | bundle <- scopeBundles scope, Managed resource <- bundle ^. #declarations]
