@@ -5,6 +5,7 @@
 -- brokers without parsing Redpanda-specific details.
 module Nagare.Dsl.Broker.Render
   ( renderBroker
+  , renderedBrokerDurability
   , renderBrokerStatefulSet
   , renderBrokerService
   , renderBrokerPvc
@@ -15,7 +16,8 @@ module Nagare.Dsl.Broker.Render
   )
 where
 
-import Data.Aeson (Value, object, toJSON, (.=))
+import Data.Aeson (Result (Success), Value (..), fromJSON, object, toJSON, (.=))
+import Data.Aeson.KeyMap qualified as KM
 import Data.Aeson.Types (Pair)
 import Data.ByteString (ByteString)
 import Data.Generics.Labels ()
@@ -23,7 +25,8 @@ import Data.Text qualified as Text
 import Data.Yaml.Pretty qualified as YP
 import Nagare.Dsl.Broker
 import Nagare.Dsl.Prelude hiding ((.=))
-import Nagare.Dsl.Types (Resources, namespaceText, quantityText)
+import Nagare.Dsl.Types (Resources, mkQuantity, namespaceText, quantityText)
+import Text.Read (readMaybe)
 
 renderBroker :: Broker -> [ByteString]
 renderBroker broker =
@@ -105,10 +108,12 @@ statefulSetValue broker =
           , "namespace" .= nsText broker
           , "labels" .= brokerLabels broker
           , "annotations"
-              .= object
-                [ "nagare.dev/version" .= brokerVersionText (broker ^. #version)
-                , "nagare.dev/size" .= quantityText (broker ^. #storageSize)
-                ]
+              .= ( object $
+                     [ "nagare.dev/version" .= brokerVersionText (broker ^. #version)
+                     , "nagare.dev/size" .= quantityText (broker ^. #storageSize)
+                     ]
+                       <> ["nagare.dev/broker-durability" .= brokerDurabilityToken mode | mode == BrokerDurable]
+                 )
           ]
     , "spec"
         .= object
@@ -139,6 +144,8 @@ statefulSetValue broker =
                 ]
           ]
     ]
+  where
+    mode = brokerDurability broker
 
 redpandaContainer :: Broker -> Value
 redpandaContainer broker =
@@ -149,6 +156,7 @@ redpandaContainer broker =
       , "command" .= toJSON redpandaCommand
       , "ports" .= toJSON redpandaPorts
       ]
+        <> ["lifecycle" .= durableLifecycle | brokerDurability broker == BrokerDurable]
         <> resourcesPairs (broker ^. #sizing . #resources)
         <> [ "startupProbe" .= readinessProbe 60
            , "readinessProbe" .= readinessProbe 6
@@ -164,43 +172,115 @@ redpandaContainer broker =
   where
     sizing' = broker ^. #sizing
     redpandaCommand =
-      [ "/usr/bin/rpk"
-      , "redpanda"
-      , "start"
-      , "--mode"
-      , "dev-container"
-      , "--smp"
-      , tshow (sizing' ^. #smp)
-      , "--memory"
-      , quantityText (sizing' ^. #memory)
-      , "--reserve-memory"
-      , "0M"
-      , "--overprovisioned"
-      , "--node-id"
-      , "0"
-      , "--kafka-addr"
-      , "internal://0.0.0.0:9092"
-      , "--advertise-kafka-addr"
-      , "internal://" <> brokerBootstrapServers broker
-      , "--rpc-addr"
-      , "0.0.0.0:33145"
-      , "--advertise-rpc-addr"
-      , nameText broker
-          <> "-0."
-          <> brokerServiceName (nameText broker)
-          <> "."
-          <> nsText broker
-          <> ".svc.cluster.local:33145"
-      , "--set"
-      , "redpanda.empty_seed_starts_cluster=true"
-      , "--set"
-      , "redpanda.auto_create_topics_enabled=false"
-      ]
+      startPrefix (brokerDurability broker)
+        <> startArgs (nameText broker) (nsText broker) (tshow (sizing' ^. #smp)) (quantityText (sizing' ^. #memory))
     redpandaPorts =
       [ object ["name" .= txt "kafka", "containerPort" .= (9092 :: Int)]
       , object ["name" .= txt "admin", "containerPort" .= (9644 :: Int)]
       , object ["name" .= txt "rpc", "containerPort" .= (33145 :: Int)]
       ]
+
+startPrefix :: BrokerDurability -> [Text]
+startPrefix BrokerDevelopment = ["/usr/bin/rpk", "redpanda", "start", "--mode", "dev-container"]
+startPrefix BrokerDurable = ["/bin/sh", "-ec", durableStart, "nagare-redpanda"]
+
+startArgs :: Text -> Text -> Text -> Text -> [Text]
+startArgs name namespace cores memory =
+  [ "--smp"
+  , cores
+  , "--memory"
+  , memory
+  , "--reserve-memory"
+  , "0M"
+  , "--overprovisioned"
+  , "--node-id"
+  , "0"
+  , "--kafka-addr"
+  , "internal://0.0.0.0:9092"
+  , "--advertise-kafka-addr"
+  , "internal://" <> host <> ":9092"
+  , "--rpc-addr"
+  , "0.0.0.0:33145"
+  , "--advertise-rpc-addr"
+  , name <> "-0." <> host <> ":33145"
+  , "--set"
+  , "redpanda.empty_seed_starts_cluster=true"
+  , "--set"
+  , "redpanda.auto_create_topics_enabled=false"
+  ]
+  where
+    host = brokerServiceName name <> "." <> namespace <> ".svc.cluster.local"
+
+-- | Recognize only the exact managed startup contract. Sizing may differ
+-- from the next request and a reviewed restart may have stamped the template.
+renderedBrokerDurability :: Value -> Maybe BrokerDurability
+renderedBrokerDurability (Object root) = do
+  guard (KM.lookup "kind" root == Just (String "StatefulSet"))
+  Object metadata <- KM.lookup "metadata" root
+  String name <- KM.lookup "name" metadata
+  String namespace <- KM.lookup "namespace" metadata
+  Object labels <- KM.lookup "labels" metadata
+  guard (KM.lookup "nagare.dev/broker" labels == Just (String name))
+  guard (KM.lookup "nagare.dev/broker-provider" labels == Just (String "redpanda"))
+  Object annotations <- KM.lookup "annotations" metadata
+  mode <- case KM.lookup "nagare.dev/broker-durability" annotations of
+    Nothing -> Just BrokerDevelopment
+    Just (String "durable") -> Just BrokerDurable
+    _ -> Nothing
+  Object spec <- KM.lookup "spec" root
+  Object template <- KM.lookup "template" spec
+  Object pod <- KM.lookup "spec" template
+  Array containers <- KM.lookup "containers" pod
+  [Object container] <- pure (foldr (:) [] containers)
+  guard (KM.lookup "name" container == Just (String "redpanda") && not (KM.member "args" container))
+  guard (KM.lookup "lifecycle" container == if mode == BrokerDurable then Just durableLifecycle else Nothing)
+  command <- KM.lookup "command" container
+  Success argv <- pure (fromJSON command)
+  let prefix = startPrefix mode
+  "--smp" : cores : "--memory" : memory : _ <- pure (drop (length prefix) argv)
+  Just n <- pure (readMaybe (Text.unpack cores) :: Maybe Int)
+  guard (n > 0 && tshow n == cores)
+  Right _ <- pure (mkQuantity memory)
+  guard (argv == prefix <> startArgs name namespace cores memory)
+  pure mode
+renderedBrokerDurability _ = Nothing
+
+-- rpk selects dev-container from the loaded config before applying --set.
+durableStart :: Text
+durableStart =
+  Text.unlines
+    [ "set -eu"
+    , "/usr/bin/rpk redpanda config set redpanda.developer_mode false"
+    , "exec /usr/bin/rpk redpanda start \"$@\""
+    ]
+
+-- PostStart gates readiness even on initialized storage. A lost set reply
+-- must be resolved by reading the effective value, never by a second write.
+durableLifecycle :: Value
+durableLifecycle =
+  object ["postStart" .= object ["exec" .= object ["command" .= command]]]
+  where
+    command = ["timeout", "-k", "5", "180", "/bin/sh", "-ec", reconcile]
+    reconcile =
+      Text.unlines
+        [ "set -eu"
+        , "config() { timeout -k 1 5 /usr/bin/rpk cluster config \"$@\" -X admin.hosts=127.0.0.1:9644; }"
+        , "attempted=no"
+        , "while :; do"
+        , "  if value=$(config get write_caching_default); then"
+        , "    case \"$value\" in"
+        , "      false|'\"false\"') exit 0 ;;"
+        , "      true|'\"true\"')"
+        , "        if [ \"$attempted\" = no ]; then"
+        , "          attempted=yes"
+        , "          config set write_caching_default false || echo 'checking uncertain cache write' >&2"
+        , "        fi ;;"
+        , "      *) echo 'unexpected write_caching_default' >&2; exit 1 ;;"
+        , "    esac"
+        , "  fi"
+        , "  sleep 1"
+        , "done"
+        ]
 
 readinessProbe :: Int -> Value
 readinessProbe failureThreshold =

@@ -1,0 +1,122 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: events
+  namespace: personal
+  labels:
+    nagare.dev/managed-by: nagarectl
+    nagare.dev/broker: events
+    nagare.dev/broker-provider: redpanda
+  annotations:
+    nagare.dev/broker-durability: durable
+    nagare.dev/size: 5Gi
+    nagare.dev/version: v26.1.8
+spec:
+  serviceName: events
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: redpanda
+      nagare.dev/broker: events
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: redpanda
+        nagare.dev/managed-by: nagarectl
+        nagare.dev/broker: events
+        nagare.dev/broker-provider: redpanda
+    spec:
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        fsGroup: 101
+        fsGroupChangePolicy: OnRootMismatch
+      containers:
+      - name: redpanda
+        image: docker.redpanda.com/redpandadata/redpanda:v26.1.8
+        imagePullPolicy: IfNotPresent
+        command:
+        - /bin/sh
+        - -ec
+        - |
+          set -eu
+          /usr/bin/rpk redpanda config set redpanda.developer_mode false
+          exec /usr/bin/rpk redpanda start "$@"
+        - nagare-redpanda
+        - --smp
+        - '1'
+        - --memory
+        - 1G
+        - --reserve-memory
+        - 0M
+        - --overprovisioned
+        - --node-id
+        - '0'
+        - --kafka-addr
+        - internal://0.0.0.0:9092
+        - --advertise-kafka-addr
+        - internal://events.personal.svc.cluster.local:9092
+        - --rpc-addr
+        - 0.0.0.0:33145
+        - --advertise-rpc-addr
+        - events-0.events.personal.svc.cluster.local:33145
+        - --set
+        - redpanda.empty_seed_starts_cluster=true
+        - --set
+        - redpanda.auto_create_topics_enabled=false
+        ports:
+        - name: kafka
+          containerPort: 9092
+        - name: admin
+          containerPort: 9644
+        - name: rpc
+          containerPort: 33145
+        resources:
+          limits:
+            memory: 1536Mi
+        startupProbe:
+          httpGet:
+            path: /v1/status/ready
+            port: admin
+          failureThreshold: 60
+          periodSeconds: 5
+        readinessProbe:
+          httpGet:
+            path: /v1/status/ready
+            port: admin
+          failureThreshold: 6
+          periodSeconds: 5
+        volumeMounts:
+        - name: data
+          mountPath: /var/lib/redpanda/data
+        lifecycle:
+          postStart:
+            exec:
+              command:
+              - timeout
+              - -k
+              - '5'
+              - '180'
+              - /bin/sh
+              - -ec
+              - |
+                set -eu
+                config() { timeout -k 1 5 /usr/bin/rpk cluster config "$@" -X admin.hosts=127.0.0.1:9644; }
+                attempted=no
+                while :; do
+                  if value=$(config get write_caching_default); then
+                    case "$value" in
+                      false|'"false"') exit 0 ;;
+                      true|'"true"')
+                        if [ "$attempted" = no ]; then
+                          attempted=yes
+                          config set write_caching_default false || echo 'checking uncertain cache write' >&2
+                        fi ;;
+                      *) echo 'unexpected write_caching_default' >&2; exit 1 ;;
+                    esac
+                  fi
+                  sleep 1
+                done
+      volumes:
+      - name: data
+        persistentVolumeClaim:
+          claimName: nagare-broker-events-data

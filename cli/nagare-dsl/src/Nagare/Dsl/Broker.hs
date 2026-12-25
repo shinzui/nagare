@@ -44,10 +44,16 @@ module Nagare.Dsl.Broker
 
     -- * Broker
   , Broker (..)
+  , BrokerDurability (..)
+  , brokerDurability
+  , withBrokerDurability
+  , brokerDurabilityToken
+  , parseBrokerDurability
   )
 where
 
 import Data.Char (isDigit)
+import Data.Generics.Labels ()
 import Data.Text qualified as Text
 import Nagare.Dsl.Broker.Types
 import Nagare.Dsl.Prelude
@@ -156,17 +162,60 @@ mkBrokerTopic name partitions replicationFactor retentionMs
           , retentionMs = retentionMs
           }
 
-data Broker = Broker
-  { name :: !BrokerName
-  , logicalKey :: !(Maybe LogicalKey)
-  , provider :: !BrokerProvider
-  , version :: !BrokerVersion
-  , namespace :: !Namespace
-  , storageSize :: !Quantity
-  , sizing :: !BrokerSizing
-  , topics :: ![BrokerTopic]
-  }
+data BrokerDurability = BrokerDevelopment | BrokerDurable
   deriving stock (Generic, Eq, Show)
+
+brokerDurabilityToken :: BrokerDurability -> Text
+brokerDurabilityToken BrokerDevelopment = "development"
+brokerDurabilityToken BrokerDurable = "durable"
+
+parseBrokerDurability :: Text -> Maybe BrokerDurability
+parseBrokerDurability "development" = Just BrokerDevelopment
+parseBrokerDurability "durable" = Just BrokerDurable
+parseBrokerDurability _ = Nothing
+
+-- The original constructor remains source-compatible with existing config programs.
+data Broker
+  = Broker
+      { name :: !BrokerName
+      , logicalKey :: !(Maybe LogicalKey)
+      , provider :: !BrokerProvider
+      , version :: !BrokerVersion
+      , namespace :: !Namespace
+      , storageSize :: !Quantity
+      , sizing :: !BrokerSizing
+      , topics :: ![BrokerTopic]
+      }
+  | DurableBroker
+      { name :: !BrokerName
+      , logicalKey :: !(Maybe LogicalKey)
+      , provider :: !BrokerProvider
+      , version :: !BrokerVersion
+      , namespace :: !Namespace
+      , storageSize :: !Quantity
+      , sizing :: !BrokerSizing
+      , topics :: ![BrokerTopic]
+      }
+  deriving stock (Generic, Eq, Show)
+
+brokerDurability :: Broker -> BrokerDurability
+brokerDurability Broker {} = BrokerDevelopment
+brokerDurability DurableBroker {} = BrokerDurable
+
+withBrokerDurability :: BrokerDurability -> Broker -> Broker
+withBrokerDurability mode broker =
+  let constructor = case mode of
+        BrokerDevelopment -> Broker
+        BrokerDurable -> DurableBroker
+   in constructor
+        (broker ^. #name)
+        (broker ^. #logicalKey)
+        (broker ^. #provider)
+        (broker ^. #version)
+        (broker ^. #namespace)
+        (broker ^. #storageSize)
+        (broker ^. #sizing)
+        (broker ^. #topics)
 
 unsafeQuantity :: Text -> Quantity
 unsafeQuantity q =

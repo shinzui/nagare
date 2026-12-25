@@ -8,25 +8,30 @@ where
 
 import Data.Aeson
   ( FromJSON (..)
+  , Value (String)
   , eitherDecodeStrict
   , withObject
   , (.!=)
   , (.:)
   , (.:?)
   )
+import Data.Aeson.KeyMap qualified as KM
 import Data.ByteString (ByteString)
 import Data.Generics.Labels ()
 import Data.Text qualified as Text
 import Nagare.Dsl.Broker
   ( Broker (..)
   , BrokerBinding (..)
+  , BrokerDurability (..)
   , BrokerTopic
   , mkBrokerName
   , mkBrokerSizing
   , mkBrokerTopic
   , mkBrokerVersion
   , mkTopicName
+  , parseBrokerDurability
   , parseBrokerProvider
+  , withBrokerDurability
   )
 import Nagare.Dsl.Load.Error (LoadError (..))
 import Nagare.Dsl.Load.Fields (JsonKindEnvelope (..))
@@ -67,6 +72,7 @@ instance FromJSON JsonBrokerBinding where
 
 data JsonBroker = JsonBroker
   { name :: !Text
+  , durability :: !(Maybe Value)
   , logicalKey :: !(Maybe Text)
   , provider :: !Text
   , version :: !Text
@@ -86,6 +92,7 @@ instance FromJSON JsonBroker where
   parseJSON = withObject "Broker" $ \o ->
     JsonBroker
       <$> o .: "name"
+      <*> pure (KM.lookup "durability" o)
       <*> o .:? "logicalKey"
       <*> o .: "provider"
       <*> o .: "version"
@@ -102,6 +109,10 @@ instance FromJSON JsonBroker where
 toBroker :: JsonBroker -> Either LoadError Broker
 toBroker j = do
   name' <- first (MarshalError "name") $ mkBrokerName (j ^. #name)
+  mode <- case j ^. #durability of
+    Nothing -> Right BrokerDevelopment
+    Just (String token) | Just parsed <- parseBrokerDurability token -> Right parsed
+    _ -> Left (MarshalError "durability" "expected development or durable")
   logicalKey' <- traverse (first (MarshalError "logicalKey") . mkLogicalKey) (j ^. #logicalKey)
   provider' <- case parseBrokerProvider (j ^. #provider) of
     Just p -> Right p
@@ -113,17 +124,18 @@ toBroker j = do
   redpandaMemory' <- traverse (first (MarshalError "redpandaMemory") . mkQuantity) (j ^. #redpandaMemory)
   sizing' <- first (MarshalError "sizing") $ mkBrokerSizing (Just storageSize') resources' (j ^. #redpandaSmp) redpandaMemory'
   topics' <- traverse toBrokerTopic (j ^. #topics)
-  Right
-    Broker
-      { name = name'
-      , logicalKey = logicalKey'
-      , provider = provider'
-      , version = version'
-      , namespace = namespace'
-      , storageSize = storageSize'
-      , sizing = sizing'
-      , topics = topics'
-      }
+  Right $
+    withBrokerDurability mode $
+      Broker
+        { name = name'
+        , logicalKey = logicalKey'
+        , provider = provider'
+        , version = version'
+        , namespace = namespace'
+        , storageSize = storageSize'
+        , sizing = sizing'
+        , topics = topics'
+        }
 
 toBrokerTopic :: JsonBrokerTopic -> Either LoadError BrokerTopic
 toBrokerTopic j = do

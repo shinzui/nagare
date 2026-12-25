@@ -10,6 +10,12 @@ provenance:
     model: "gpt-6.3-astra"
     harness: "codex-cli"
     at: 2026-12-25T15:18:30Z
+  revisions:
+    - model: "gpt-6.3-astra"
+      harness: "codex-cli"
+      at: 2026-12-25T17:04:15Z
+      mode: "implement"
+      note: "Implement and verify opt-in Redpanda durability and reviewed transitions."
 ---
 
 # Make managed Redpanda brokers durable
@@ -37,13 +43,19 @@ one pod replacement, the same disk and topic positions, and the same records in 
 
 ## Progress
 
-- [ ] M1. Old declarations still render identically, and a typed durable broker round-trips through configuration and renders a tested, fail-closed startup sequence.
+- [x] M1 (2026-12-25). All 597 DSL tests passed, including the unchanged legacy fixture and goldens. Old declarations still render identically, and a typed durable broker round-trips through configuration and renders a tested, fail-closed startup sequence.
 - [ ] M2. Operators can request durability by flag or typed config, and changing an accepted broker requires a saved review showing one in-place rollout and preserved data.
 - [ ] M3. A guarded local smoke test proves fresh creation and the v0.34.0 transition at the requested size, including effective settings, offsets, record readback and an unchanged replan.
 - [ ] M4. Operators can follow the validated guide to select a mode, migrate safely and verify exactly which acknowledgements they can rely on.
 
 
 ## Surprises & Discoveries
+
+2026-12-25. Before the change the durable JSON regression failed with
+`durable request started dev-container`. The pinned image runs as UID 101, includes
+`timeout` and can write its default configuration. Setting developer mode false with
+`rpk` omits the false field on disk. Require explicit false from the loaded node
+configuration and Admin API in the drill.
 
 
 ## Decision Log

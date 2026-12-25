@@ -4,6 +4,7 @@ module Main (main) where
 
 import AppDatabaseBindingSpec (appDatabaseBindingTests)
 import ApplicationSpec (applicationTests)
+import BrokerDurabilitySpec (durabilityTests)
 import CdnSpec (cdnTests)
 import ContentRouteSpec (contentRouteTests)
 import Control.Lens ((&), (.~))
@@ -79,6 +80,7 @@ main =
       , testGroup "Nagare.Dsl.Build" buildSpecTests
       , testGroup "Nagare.Dsl.Load" loadGoldenTests
       , testGroup "Nagare.Dsl.Access" accessTests
+      , durabilityTests redpandaBroker
       , testGroup "Nagare.Dsl.Broker (EP-76)" brokerTests
       , testGroup "Nagare.Dsl.Database (EP-44)" databaseTests
       , testGroup "Nagare.Dsl.Task (EP-50)" taskTests
@@ -501,6 +503,10 @@ brokerTests =
       "JSON round-trip and kind discrimination"
       [ testCase "broker survives emit -> decode round-trip" $
           decodeBroker (toStrict (encodeBroker redpandaBroker)) @?= Right redpandaBroker
+      , testCase "durable JSON cannot select the development command" $ do
+          let json = "{\"kind\":\"Broker\",\"name\":\"events\",\"provider\":\"redpanda\",\"version\":\"v26.1.8\",\"namespace\":\"personal\",\"storageSize\":\"5Gi\",\"durability\":\"durable\"}"
+          broker <- either (fail . show) pure (decodeBroker json)
+          assertBool "durable request started dev-container" (not ("dev-container" `BS.isInfixOf` renderBrokerStatefulSet broker))
       , testCase "broker logical key survives a provider name change" $ do
           let keyed = redpandaBroker & #logicalKey .~ Just (unsafe (mkLogicalKey "event-stream"))
               renamed = keyed & #name .~ unsafe (mkBrokerName "events-new")

@@ -99,6 +99,9 @@ brokerJSON broker =
     , "topics" .= map topicJSON (broker ^. #topics)
     ]
       <> maybe [] (\key -> ["logicalKey" .= logicalKeyText key]) (broker ^. #logicalKey)
+      <> case brokerDurability broker of
+        BrokerDevelopment -> []
+        mode -> ["durability" .= brokerDurabilityToken mode]
   where
     res = broker ^. #sizing . #resources
 
