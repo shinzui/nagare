@@ -467,6 +467,12 @@ deployment =
     >>= attachVolume "data" "1Gi" "/data"   -- name size mountPath; Retain, RWO, rw
 ```
 
+On a cloud context with disk snapshots enabled, `attachGcePdVolume` takes the same arguments and gives
+the volume a Compute Engine disk of its own, a `GcePdVolume` record with the fields above. Its size is
+whole GiB, from `10Gi` to `65536Gi`, and is billed in full. A volume cannot change between the two kinds
+after its first deploy. See
+[disk snapshots](persistent-storage.md#disk-snapshots-on-google-cloud).
+
 For a backup-excluded (`Delete`) volume, build the `Volume` record literal
 directly (`Volume(..)`, `mkVolumeName`, `mkQuantity`, `mkMountPath` are exported
 from `Nagare.Dsl.Types`) and set `retention = Delete`, then

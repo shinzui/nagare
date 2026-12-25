@@ -139,6 +139,11 @@ unaccepted. Recover or retire those provider objects through a separate review,
 then restore again with a fresh restore ID and PVC. Do not retry extraction
 into the partial PVC.
 
+On a cloud context a volume with its own disk can also be copied as a
+[disk snapshot](persistent-storage.md#disk-snapshots-on-google-cloud). That is an extra, faster copy, not
+a replacement: scheduled backups, their grading and total-loss recovery use archives only, and a disk
+snapshot cannot be imported into a rebuilt cluster.
+
 ### Managed databases: backed up by default
 
 See **[Managed databases](managed-databases.md)** for the full guide (declaring a

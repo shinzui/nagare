@@ -264,6 +264,12 @@ k3d, the local registry, loopback domains, and MinIO. In that mode the guardrail
 steps aside after checking the local target is genuinely loopback. See
 [Local development](local-development.md) for the local cluster runbook.
 
+A cloud context may also opt in to disk snapshots with `--enable-csi-snapshots` and `--project-number`.
+Bootstrap then creates a Google service account that only the disk controller in `nagare-csi` can use. It
+may change disks and snapshots whose names carry this context's prefix, and attach them to this context's
+VM. The VM's own account and application workloads gain nothing. See
+[disk snapshots](persistent-storage.md#disk-snapshots-on-google-cloud).
+
 ## ACME identity
 
 A cloud cluster serves apps over HTTPS using certificates from **Let's

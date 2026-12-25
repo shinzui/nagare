@@ -32,6 +32,7 @@ wired together so apps get automatic wildcard HTTPS URLs.
 | **`config-domain` / `config-network`** | ConfigMaps wiring the base domain, the Kourier ingress class, and `external-domain-tls`. |
 | **`net-certmanager`** | The latest v1.14 bridge, with Nagare's issuer-isolation patch, that lets Knative request certs from cert-manager. |
 | **Auth plane and admin API** | En, Shōmei and nagare-access (and the opt-in admin API) run the images the release's `release.json` names by digest, published into the context's own registry from the Nix binary cache; an immutable `NAGARE_AUTH_*_IMAGE` or `NAGARE_ADMIN_API_IMAGE` overrides one. See [access](access.md#install-the-optional-auth-plane). |
+| **Persistent Disk CSI driver** (opt-in) | With `--enable-csi-snapshots`, the driver, the snapshot controller and two non-default classes in `nagare-csi`, after a cloud stage that creates the driver's own keyless Google identity. See [disk snapshots](persistent-storage.md#disk-snapshots-on-google-cloud). |
 
 On a single k3s node, Kourier's gateway `Service` is `type: LoadBalancer`, and
 k3s's built-in **ServiceLB** binds host ports `80`/`443` directly to it — which

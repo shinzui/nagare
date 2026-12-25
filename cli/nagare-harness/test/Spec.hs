@@ -3,6 +3,7 @@
 module Main (main) where
 
 import Control.Exception (finally)
+import CsiSnapshotsSpec (csiSnapshotsTests)
 import Data.Aeson (eitherDecode, eitherDecodeFileStrict)
 import Data.Either (isLeft, isRight)
 import Data.Generics.Labels ()
@@ -43,6 +44,7 @@ tests =
   testGroup
     "nagare-harness"
     [ flakeCheckTests
+    , csiSnapshotsTests
     , releaseTransitionTests
     , releaseImagesTests
     , transitionCostTests
@@ -134,7 +136,7 @@ tests =
             let fixtures = "../../fixtures/inventory-release/local"
             manifest <- either fail pure =<< eitherDecodeFileStrict @Manifest (fixtures </> "fixture-smoke.json")
             apps <- listDirectory (fixtures </> "apps")
-            sort (map (^. #directory) (manifest ^. #entries)) @?= sort (map ("apps" </>) apps)
+            sort (map (^. #directory) (manifest ^. #entries)) @?= sort ("../../../cluster/examples/uploads-volume" : map ("apps" </>) apps)
             map (^. #directory) (manifest ^. #negative) @?= ["apps/scenario-b"]
         , testCase "a binding becomes its service URL on the smoke network" $
             bindingEnvironment ("svc-" <>) [Binding {env = "REDIS_URL", service = "redis"}]

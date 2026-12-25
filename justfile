@@ -542,6 +542,14 @@ gate-post-land rev:
 fixture-smoke *args:
     scripts/harness.sh fixture-smoke {{args}}
 
+# EP-299: disk snapshots end to end on a disposable, bootstrapped cloud context.
+# It creates billable disks and copies and leaves the application's own disk;
+# PROJECT must match the context's. `--run DIR` continues a stopped drill.
+# Prove CSI snapshots on a disposable cloud context (billable).
+[group('test')]
+csi-snapshot-drill context project *args:
+    scripts/harness.sh csi-snapshot-drill '{{context}}' '{{project}}' --nagarectl "${NAGARECTL:-nagarectl}" {{args}}
+
 # EP-174: point git at the tracked hooks in .githooks/ (pre-push refuses
 # a push of a commit without a landable record; it runs no gate). Undo with
 # `git config --unset core.hooksPath`.

@@ -198,8 +198,8 @@ nagarectl storage list notes
 ```
 
 ```text
-  VOLUME      PVC                       SIZE    STATUS    NODE-PATH
-  data        nagare-vol-notes-data     1Gi     Bound     /var/lib/nagare/local-path/pvc-...
+  VOLUME      PVC                       SIZE    STATUS    CLASS       CSI-SNAPSHOT  NODE-PATH
+  data        nagare-vol-notes-data     1Gi     Bound     local-path  no            /var/lib/nagare/local-path/pvc-...
 ```
 
 A volume declared in the config but not yet deployed shows `STATUS = MISSING` and
@@ -230,6 +230,83 @@ nagarectl inventory apply ./volume-prune-review --yes
 The prune Job rechecks the completed snapshot receipt, current object and
 receipt hashes, and exact provider versions before deleting. It cannot prune
 a retained or unexpired snapshot. Partial deletion requires explicit recovery.
+
+
+## Disk snapshots on Google Cloud
+
+A cloud context can give a volume a Compute Engine persistent disk of its own and copy it with a disk
+snapshot, which takes seconds whatever the volume holds. It is off by default. File archives stay the
+default backend, and the only source for scheduled backups and for rebuilding a lost cluster.
+
+**Turn it on.** The project's numeric number is needed for the driver's keyless Google identity:
+
+```bash
+nagarectl context create NAME --force --enable-csi-snapshots \
+  --project-number "$(gcloud projects describe PROJECT --format='value(projectNumber)')" \
+  --save-plan ./context-review
+nagarectl context apply ./context-review --yes
+nagarectl platform bootstrap plan --out ./stage-1      # repeat plan and apply until a plan is empty
+nagarectl platform bootstrap apply ./stage-1 --yes
+nagarectl storage csi-status
+```
+
+**Ask for a disk.** Use `attachGcePdVolume "uploads" "10Gi" "/uploads"` in place of `attachVolume`. The
+size is whole GiB, at least 10. The volume must be new: a volume's class cannot change after its first
+deploy, so an existing volume is moved by copying its files into a new one. Site previews cannot use it.
+
+**Copy, restore and prune.** Each command saves a review for `nagarectl inventory apply`:
+
+```bash
+nagarectl storage snapshot APP VOLUME --backend csi --snapshot-id before-upgrade \
+  --expires-at 2027-01-31T00:00:00Z --save-plan ./copy
+nagarectl storage snapshots APP VOLUME --backend csi
+nagarectl storage restore APP VOLUME before-upgrade --backend csi --restore-id check \
+  --save-plan ./restore
+nagarectl storage prune-snapshot APP VOLUME before-upgrade --backend csi --save-plan ./prune
+```
+
+A restore creates a separate claim, `nagare-csi-restore-APP-VOLUME-ID`, on a new disk and never touches
+the live volume. A Job without network access or credentials checks that it mounts. To remove the
+restore, retire its scope, then collect its Job, claim and policy in that order; the restore's scope is
+in the `RESTORES` column of `storage snapshots`:
+
+```bash
+nagarectl inventory retire --scope SCOPE --out ./retire
+nagarectl inventory collect --resource SCOPE/ID/verify --out ./job
+nagarectl inventory collect --resource SCOPE/ID/scratch --out ./claim
+nagarectl inventory collect --resource SCOPE/ID/policy --out ./policy
+```
+
+A copy without `--expires-at` is kept until you decide otherwise and cannot be pruned. Pruning is refused
+before the expiry and while a restore still uses the copy. A pruned ID is never reused.
+
+If the application's repository is gone, add `--namespace NS`; the commands then work from the accepted
+inventory and need no config.
+
+**A copy is crash-consistent.** It holds what had reached the disk, as after a sudden power loss. Data
+an application has not flushed is missing. Stop writers first, or use an application's own backup, when
+several files must agree.
+
+**What it costs.** Google bills the whole provisioned size of every disk, including a scratch restore's,
+and the stored bytes of every copy, until they are deleted. Both count against the project's disk and
+snapshot quotas for the region. Copies are stored in the context's region only.
+
+**What survives.** Copies are in the same project and region as the VM. They survive the loss of the VM
+or its disks. Nagare cannot import them into a rebuilt cluster, and pruning needs the cluster that made
+them, so keep the volume's archives.
+
+**Turning it off.** `--disable-csi-snapshots` is refused while any such claim, volume or copy exists. The
+driver stays installed, and `csi-status` then reads "disabled for new use". `nagarectl infra destroy` is
+refused for the same reason.
+
+| `csi-status` or an error says | Do this |
+| --- | --- |
+| `pending` | Run the remaining bootstrap stages. |
+| `disk controller` not available | Read the `pd-controller` pods in `nagare-csi`. A Google permission error usually means the identity has not propagated; wait a few minutes. |
+| `driver registration` missing | Read the `pd-node` pod in `nagare-csi` on the node. |
+| "Not accounted for by any Kubernetes object" | A Google disk or copy has no owner in the cluster and is still billed. Check its ID in Google Cloud before you delete it. |
+| "has no recorded disk" | The volume is not a `gce-pd` volume, or its application has never run. Deploy it, or use the archive backend. |
+| "has no recorded incarnation" | The process that created the object was interrupted. Record it with a reviewed rebind (`nagarectl inventory adopt`), then retry. |
 
 
 ## Backup ownership and the deploy-time warning

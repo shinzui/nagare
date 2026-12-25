@@ -569,8 +569,10 @@ volume *before* the Service.
 
 | Command | Does |
 | --- | --- |
-| `nagarectl storage list APP` | List the app's volumes: volume name, PVC name, size, bound status, node path (`MISSING` if a declared volume has no PVC yet). |
-| `nagarectl storage csi-status` | Report whether the context's opt-in disk snapshot driver is `disabled`, `pending`, `ready` or `degraded`, with each failed check. Exits 1 when degraded. `doctor` and `server status` show the same result as one line once the context asked for the driver. |
+| `nagarectl storage list APP` | List the app's volumes: volume name, PVC name, size, bound status, storage class, whether it can be copied as a disk snapshot, node path (`MISSING` if a declared volume has no PVC yet). |
+| `nagarectl storage csi-status` | Report whether the context's opt-in disk snapshot driver is `disabled`, `pending`, `ready` or `degraded`, with each failed check. Exits 1 when degraded. `doctor` and `server status` show the same result as one line once the context asked for the driver. Also lists Google disks and copies that no cluster object names. |
+| `nagarectl storage snapshots APP VOLUME --backend csi [--namespace NS]` | List a volume's accepted disk snapshots: ID, status (`ready`, `unfinished`, `pruned`), age, expiry, restore size and the restores that use each. |
+| `nagarectl storage snapshot\|restore\|prune-snapshot … --backend csi [--namespace NS]` | The three commands below for [disk snapshots](persistent-storage.md#disk-snapshots-on-google-cloud) of a `gce-pd` volume, instead of archives. They take no `--bucket` or `--dry-run`. `--namespace` acts on the accepted application without its config. |
 | `nagarectl storage inspect APP VOLUME` | `kubectl describe` the volume's PVC in detail. |
 | `nagarectl storage snapshot APP VOLUME --snapshot-id ID --save-plan DIR [--expires-at UTC] [--bucket B]` | Save a reviewed, create-only archive and checksum receipt Job for an accepted PVC. The default expiry policy is `retain`; `--expires-at` uses `YYYY-MM-DDTHH:MM:SSZ`. Apply with `inventory apply DIR --yes`. `--dry-run` prints a read-only legacy Job preview. |
 | `nagarectl storage restore APP VOLUME BACKUP_ID --restore-id ID --save-plan DIR [--bucket B]` | Save a reviewed scratch PVC and Job from an accepted, unexpired snapshot receipt. Apply with `inventory apply DIR --yes`. Live `--into-live` is unavailable; `--dry-run` prints the older read-only preview. |

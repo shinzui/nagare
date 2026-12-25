@@ -29,6 +29,7 @@ library
   hs-source-dirs: src
   exposed-modules:
     Nagare.Harness.CarryForward
+    Nagare.Harness.CsiSnapshots
     Nagare.Harness.FixtureSmoke
     Nagare.Harness.FlakeCheck
     Nagare.Harness.Gate
@@ -94,6 +95,7 @@ test-suite nagare-harness-test
   main-is: Spec.hs
   hs-source-dirs: test
   other-modules:
+    CsiSnapshotsSpec
     FlakeCheckSpec
     ReleaseCandidateSpec
     ReleaseFake

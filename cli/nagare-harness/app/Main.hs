@@ -4,6 +4,7 @@ import Data.ByteString qualified as BS
 import Data.Generics.Labels ()
 import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
+import Nagare.Harness.CsiSnapshots (CsiDrillOptions (..), csiSnapshotDrill)
 import Nagare.Harness.FixtureSmoke (runFixtureSmoke)
 import Nagare.Harness.Gate (coveredRevision, fastGateAt, fullGateAt, landableRevision, newLogDir, postLandGate, repositoryRoot, verifyRevision)
 import Nagare.Harness.Mutation (Outcome (..), checkPatterns, checkRecords, loadRecords, proveRecords, selectRecords, sweepRecords)
@@ -44,6 +45,7 @@ data Command
   | TransitionPinTag !IntranetOptions
   | TransitionRehearse !RehearseOptions
   | TransitionDrillCommand
+  | CsiSnapshotDrill !CsiDrillOptions
   | CostFixture !FilePath
   | CostCollect !FilePath !FilePath
   | CostCheck !FilePath
@@ -59,6 +61,7 @@ commandParser =
         <> command "route-check" (info routeCheckParser (progDesc "Check a protected route over verified HTTPS: login, grant and revoke (EP-183 M1)"))
         <> command "release" (info releaseParser (progDesc "Prepare a release candidate up to the tag (EP-229)"))
         <> command "transition" (info transitionParser (progDesc "Move the intranet, pin its tag, or rehearse a release transition (EP-229)"))
+        <> command "csi-snapshot-drill" (info csiDrillParser (progDesc "Prove disk snapshots end to end on a disposable cloud context (EP-299); it creates billable resources"))
         <> command "transition-cost" (info costParser (progDesc "Collect, check and list the cost records of release runs (EP-224)"))
     )
 
@@ -147,6 +150,15 @@ transitionParser =
         <*> optional (T.pack <$> strOption (long "context" <> metavar "NAME" <> help "Default: NAGARE_RELEASE_CONTEXT, else intranet"))
         <*> optional (T.pack <$> strOption (long "revision" <> metavar "REV" <> help "Refuse unless the run is for this revision"))
         <*> switch (long "take-over-fields" <> help "Plan the intranet's transition stages with --take-over-fields: the reviews take back fields another writer (a kubectl patch) owns on the objects they update. Without it such a stage is refused before the first stage is applied")
+
+csiDrillParser :: Parser Command
+csiDrillParser =
+  fmap CsiSnapshotDrill $
+    CsiDrillOptions
+      <$> (T.pack <$> strArgument (metavar "CONTEXT" <> help "A bootstrapped disposable cloud context without CSI snapshots"))
+      <*> (T.pack <$> strArgument (metavar "PROJECT" <> help "Its GCP project, which must match the context's"))
+      <*> optional (strOption (long "run" <> metavar "DIR" <> help "The run directory of a drill to continue (default: a fresh /private/tmp/nagare-csi-drill.XXXXXX)"))
+      <*> strOption (long "nagarectl" <> metavar "PATH" <> value "nagarectl" <> showDefault <> help "The packaged nagarectl to test")
 
 versionArgument :: Parser Text
 versionArgument = T.pack <$> strArgument (metavar "VERSION" <> help "major.minor.patch")
@@ -261,6 +273,7 @@ main = do
     TransitionPinTag options -> realRuntime >>= \runtime -> refusing "release-intranet" (transitionPinTag runtime options)
     TransitionRehearse options -> realRuntime >>= \runtime -> refusing "release-rehearse" (transitionRehearse runtime options)
     TransitionDrillCommand -> realRuntime >>= \runtime -> refusing "rehearsal" (transitionDrill runtime)
+    CsiSnapshotDrill options -> realRuntime >>= \runtime -> refusing "csi-snapshot-drill" (csiSnapshotDrill runtime options)
     CostFixture out -> writeFixtureNow out >>= either (failWith "transition-cost fixture") (const (TIO.putStrLn ("transition-cost fixture: wrote " <> T.pack out)))
     CostCollect run out -> do
       record <- collectTo run out >>= either (failWith "transition-cost collect") pure
@@ -349,6 +362,7 @@ harnessMain root parsed =
     TransitionPinTag _ -> pure ()
     TransitionRehearse _ -> pure ()
     TransitionDrillCommand -> pure ()
+    CsiSnapshotDrill _ -> pure ()
     CostFixture _ -> pure ()
     CostCollect _ _ -> pure ()
     CostCheck _ -> pure ()
