@@ -534,6 +534,7 @@ data ContextCreateOpts = ContextCreateOpts
   , adminApiEnabled :: !(Maybe String)
   , lifecycleEventsEnabled :: !(Maybe String)
   , lifecycleDelivery :: !(Maybe String)
+  , csiSnapshotsEnabled :: !(Maybe String)
   , projectNumber :: !(Maybe String)
   , nixCacheBucket :: !(Maybe String)
   , nixCacheNarSizeThreshold :: !(Maybe String)

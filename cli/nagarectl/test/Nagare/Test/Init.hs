@@ -26,6 +26,7 @@ import Nagare.Init
   , seedPulumiConfig
   , seedPulumiConfigWith
   )
+import Nagare.Inventory.CsiCloudAccess (validateCsiSnapshots)
 import Nagare.Platform.Paths
   ( PlatformRootSource (InstalledRoot, SourceRoot)
   )
@@ -46,6 +47,7 @@ import Nagare.Target
   , mkContextName
   , parseAcmeDirectory
   , parseContextEnv
+  , parseCsiSnapshotsEnabled
   , parseIngressMode
   , parseInventoryStoreKind
   , parsePulumiBackendKind
@@ -322,6 +324,22 @@ initTests =
         let declared = profileFromContextMap (parseContextEnv "export CLOUDSDK_CORE_PROJECT=acme-prod\nexport NAGARE_EN_TENANTS=kotei\nexport NAGARE_EN_TENANT_KOTEI_SCHEMA=/etc/en/kotei.yaml\n")
         length (declared ^. #enTenants) @?= 1
         profileFromContextMap (parseContextEnv (renderTargetEnv declared)) ^. #enTenants @?= declared ^. #enTenants
+    , testCase "CSI snapshots are off unless a cloud context with a project number asks for them (EP-299)" $ do
+        let enabled = initProfile & #csiSnapshotsEnabled .~ True & #projectNumber .~ "123456789012"
+            parsed lines' = profileFromContextMap (parseContextEnv ("export CLOUDSDK_CORE_PROJECT=acme-prod\n" <> lines')) ^. #csiSnapshotsEnabled
+        initProfile ^. #csiSnapshotsEnabled @?= False
+        parsed "" @?= False
+        parsed "export NAGARE_CSI_SNAPSHOTS_ENABLED=1\n" @?= True
+        profileFromContextMap (parseContextEnv (renderTargetEnv enabled)) ^. #csiSnapshotsEnabled @?= True
+        parseCsiSnapshotsEnabled (Just "yes") @?= Left "NAGARE_CSI_SNAPSHOTS_ENABLED must be 0 or 1, got yes"
+        validateCsiSnapshots enabled @?= Right ()
+        validateCsiSnapshots initProfile @?= Right ()
+        validateCsiSnapshots (enabled & #mode .~ Local) @?= Left "NAGARE_CSI_SNAPSHOTS_ENABLED=1 is cloud-only; disable it for local contexts"
+        [validateCsiSnapshots (enabled & #projectNumber .~ number) | number <- ["", "acme-prod", "0123"]]
+          @?= replicate 3 (Left "CSI snapshots need the project's numeric number; pass --project-number")
+        -- Its Pulumi key is derived from the accepted cluster, never seeded: a seed is part of
+        -- every cloud entry's intent.
+        seedKeys enabled @?= seedKeys (enabled & #csiSnapshotsEnabled .~ False)
     , testCase "Google CDN is cloud-only, round-trips, and seeds the apex-preserving keys (F43)" $ do
         let enabled = initProfile & #cdnEnabled .~ True
         validateNixCacheMode enabled @?= Right ()

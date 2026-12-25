@@ -232,6 +232,7 @@ library
     Nagare.Inventory.Components.PackagedCache
     Nagare.Inventory.Components.ReleaseImage
     Nagare.Inventory.Components.Upstream
+    Nagare.Inventory.CsiCloudAccess
     Nagare.Inventory.DataFence.CompletedJob
     Nagare.Inventory.DataFence.DatabaseShutdown
     Nagare.Inventory.DataFence.DeploymentWriter
@@ -264,6 +265,7 @@ library
     Nagare.Inventory.EnForward
     Nagare.Inventory.Environment
     Nagare.Inventory.Execute
+    Nagare.Inventory.FederationAccess
     Nagare.Inventory.ForeignOwnerPreflight
     Nagare.Inventory.Foundation
     Nagare.Inventory.HelmReview
@@ -541,6 +543,7 @@ executable nagarectl
     Nagare.Cli.Application.Site
     Nagare.Cli.Bootstrap.Cloud
     Nagare.Cli.Bootstrap.CloudflareZone
+    Nagare.Cli.Bootstrap.CsiIdentity
     Nagare.Cli.Bootstrap.Foundation
     Nagare.Cli.Bootstrap.Host
     Nagare.Cli.Bootstrap.Image
@@ -745,6 +748,7 @@ test-suite nagarectl-test
     ContentDomainContextSpec
     ContentRouteSpec
     ContextReviewSpec
+    CsiCloudAccessSpec
     DataFenceSpec
     DomainBindingSpec
     EventsBackupSpec

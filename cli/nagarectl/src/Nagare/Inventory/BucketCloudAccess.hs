@@ -20,6 +20,7 @@ module Nagare.Inventory.BucketCloudAccess
   , cloudAppBuckets
   , catalogAppBucketGrants
   , appBucketConfigKeys
+  , workloadIdentityConfig
   )
 where
 
@@ -145,13 +146,17 @@ appBucketConfigKeys project context identity entries' = do
           | CloudAppBucket bucket retired <- entries'
           ]
       )
-  federation <- canonicalValue (object ["issuer" .= issuer, "jwks" .= jwks])
-  pure
-    [ ("nagare:appBuckets", TE.decodeUtf8 entries)
-    , ("nagare:workloadIdentity", TE.decodeUtf8 federation)
-    ]
+  federation <- workloadIdentityConfig (issuer, jwks)
+  pure [("nagare:appBuckets", TE.decodeUtf8 entries), federation]
   where
     nubText = foldr (\x acc -> if x `elem` acc then acc else x : acc) []
+
+-- | @nagare:workloadIdentity@, which the pool's provider trusts. App buckets and the
+-- disk CSI controller (EP-299) share it.
+workloadIdentityConfig :: (Text, Value) -> Either Text (Text, Text)
+workloadIdentityConfig (issuer, jwks) = do
+  federation <- canonicalValue (object ["issuer" .= issuer, "jwks" .= jwks])
+  pure ("nagare:workloadIdentity", TE.decodeUtf8 federation)
 
 short :: Int -> Text -> Text
 short n = T.take n . digestText . contentDigest . TE.encodeUtf8

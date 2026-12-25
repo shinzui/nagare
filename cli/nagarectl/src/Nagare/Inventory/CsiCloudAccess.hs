@@ -1,0 +1,206 @@
+-- | EP-299 M1: the persistent disk CSI controller's keyless Google identity.
+--
+-- The controller runs as one Kubernetes account, 'csiControllerSubject', and the
+-- context's workload identity pool federates it to its own Google account
+-- (@infra/pulumi/src/components/NagareCsiSnapshots.ts@). Every name is derived
+-- here from the context, so two contexts of one project never share an account,
+-- a role or a disk.
+--
+-- The grant trusts whoever may create that Kubernetes account, so its namespace is
+-- reserved: 'csiReservationConflicts' is checked when a review is planned and
+-- again at admission.
+module Nagare.Inventory.CsiCloudAccess
+  ( csiNamespace
+  , csiControllerAccount
+  , csiControllerSubject
+  , csiPlatformScope
+  , csiAccountId
+  , csiAccountEmail
+  , csiResourcePrefix
+  , validateCsiSnapshots
+  , CsiCloudPhase (..)
+  , csiCloudPhase
+  , csiCloudDeclared
+  , csiSnapshotsConfig
+  , holdsCsiIdentity
+  , csiFederationAccepted
+  , csiReservationConflicts
+  , csiProposalConflicts
+  , LiveCsiIdentity (..)
+  , liveCsiConflicts
+  )
+where
+
+import Data.Aeson (object, (.=))
+import Data.Char (isDigit)
+import Data.Generics.Labels ()
+import Data.List.NonEmpty qualified as NE
+import Data.Map.Strict (Map)
+import Data.Map.Strict qualified as Map
+import Data.Text qualified as T
+import Data.Text.Encoding qualified as TE
+import Nagare.Dsl.Prelude hiding ((.=))
+import Nagare.Inventory.DeployerDelegation (acceptedDelegations)
+import Nagare.Inventory.Digest (contentDigest)
+import Nagare.Resource.Inventory
+import Nagare.Resource.Types
+import Nagare.Resource.Wire (canonicalValue)
+import Nagare.Target (Mode (Local), TargetProfile)
+
+csiNamespace :: Text
+csiNamespace = "nagare-csi"
+
+csiControllerAccount :: Text
+csiControllerAccount = "pd-controller"
+
+csiControllerSubject :: Text
+csiControllerSubject = "system:serviceaccount:" <> csiNamespace <> ":" <> csiControllerAccount
+
+-- | The one scope that may own anything in 'csiNamespace'.
+csiPlatformScope :: Text
+csiPlatformScope = "csi-snapshots"
+
+contextDigest :: Text -> Text
+contextDigest = digestText . contentDigest . TE.encodeUtf8
+
+csiAccountId :: Text -> Text
+csiAccountId context = "nagare-csi-" <> T.take 16 (contextDigest context)
+
+csiAccountEmail :: Text -> Text -> Text
+csiAccountEmail project context = csiAccountId context <> "@" <> project <> ".iam.gserviceaccount.com"
+
+-- | What every disk and snapshot of this context's controller is named after: the
+-- sidecars add @-@ and a UID, within Google's 63 characters, and the grant's
+-- condition admits only names that start with it.
+csiResourcePrefix :: Text -> Text
+csiResourcePrefix context = "nagare-csi-" <> T.take 10 (contextDigest context)
+
+-- | CSI snapshots are Google persistent disks, and federation names the project by
+-- its number.
+validateCsiSnapshots :: TargetProfile -> Either Text ()
+validateCsiSnapshots tp
+  | not (tp ^. #csiSnapshotsEnabled) = Right ()
+  | tp ^. #mode == Local = Left "NAGARE_CSI_SNAPSHOTS_ENABLED=1 is cloud-only; disable it for local contexts"
+  | not (isProjectNumber (tp ^. #projectNumber)) =
+      Left "CSI snapshots need the project's numeric number; pass --project-number"
+  | otherwise = Right ()
+
+isProjectNumber :: Text -> Bool
+isProjectNumber number = not (T.null number) && T.all isDigit number && not ("0" `T.isPrefixOf` number)
+
+-- | Whether the cloud review declares the controller's identity.
+data CsiCloudPhase
+  = CsiCloudOff
+  | -- | Requested, but no cluster is accepted yet, so there is no issuer to trust.
+    -- The cloud, host and kubeconfig stages come first.
+    CsiCloudAwaitingCluster
+  | -- | Requested on an accepted cluster and not installed.
+    CsiCloudRequested
+  | -- | Accepted. Kept whatever the profile says, until an explicit teardown.
+    CsiCloudInstalled
+  deriving stock (Eq, Show, Generic)
+
+csiCloudPhase :: Bool -> [ScopeDeclaration] -> CsiCloudPhase
+csiCloudPhase requested scopes
+  | any holdsCsiIdentity scopes = CsiCloudInstalled
+  | not requested = CsiCloudOff
+  | any (platformScope "kubeconfig") scopes = CsiCloudRequested
+  | otherwise = CsiCloudAwaitingCluster
+
+csiCloudDeclared :: CsiCloudPhase -> Bool
+csiCloudDeclared = (`elem` [CsiCloudRequested, CsiCloudInstalled])
+
+platformScope :: Text -> ScopeDeclaration -> Bool
+platformScope name scope = scopeKind (scopeId scope) == Platform && nameText (scopeName (scopeId scope)) == name
+
+holdsCsiIdentity :: ScopeDeclaration -> Bool
+holdsCsiIdentity = holdsMember "nagare-csi-snapshots"
+
+-- | Whether Google already trusts the controller's subject. Until it does, each cloud
+-- stage checks that nothing else holds that subject.
+csiFederationAccepted :: [ScopeDeclaration] -> Bool
+csiFederationAccepted = any (holdsMember "nagare-csi-snapshots-federation")
+
+holdsMember :: Text -> ScopeDeclaration -> Bool
+holdsMember member scope =
+  platformScope "cloud" scope
+    && or
+      [ ("::" <> member) `T.isSuffixOf` urn
+      | bundle <- scopeBundles scope
+      , Managed resource <- bundle ^. #declarations
+      , PulumiUrn urn <- [resource ^. #address]
+      ]
+
+-- | @nagare:csiSnapshots@. The recorded project number is compared with the
+-- project's own by the Pulumi program.
+csiSnapshotsConfig :: Text -> Text -> Either Text (Text, Text)
+csiSnapshotsConfig context projectNumber = do
+  unless
+    (isProjectNumber projectNumber)
+    (Left "CSI snapshots need the project's number: set it with nagarectl context create NAME --force --project-number NUMBER --save-plan DIR")
+  value <-
+    canonicalValue
+      ( object
+          [ "projectNumber" .= projectNumber
+          , "subject" .= csiControllerSubject
+          , "accountId" .= csiAccountId context
+          , "roleSuffix" .= T.take 16 (contextDigest context)
+          , "resourcePrefix" .= csiResourcePrefix context
+          ]
+      )
+  pure ("nagare:csiSnapshots", TE.decodeUtf8 value)
+
+-- | What in these scopes, or among the retained members, could control the
+-- controller's Kubernetes account, one line each. Empty unless the identity is
+-- installed or @requested@: a context that never opted in reserves nothing.
+csiReservationConflicts :: Bool -> Map ScopeId ScopeDeclaration -> [ManagedResource] -> [Text]
+csiReservationConflicts requested scopes retained
+  | not (requested || any holdsCsiIdentity (Map.elems scopes)) = []
+  | otherwise =
+      [ "delegation " <> delegation ^. #name <> " owns the reserved namespace " <> csiNamespace
+      | delegation <- Map.elems (acceptedDelegations scopes)
+      , csiNamespace `elem` (NE.toList (delegation ^. #namespaces) <> maybe [] pure (delegation ^. #buildNamespace))
+      ]
+        <> [ resourceIdText (resource ^. #identity) <> " is in the reserved namespace " <> csiNamespace
+           | scope <- Map.elems scopes
+           , not (platformScope csiPlatformScope scope)
+           , bundle <- scopeBundles scope
+           , Managed resource <- bundle ^. #declarations
+           , occupies resource
+           ]
+        <> [ "retained " <> resourceIdText (resource ^. #identity) <> " is in the reserved namespace " <> csiNamespace
+           | resource <- retained
+           , resource ^. #owner `notElem` [scope | Right scope <- [mkScopeId Platform csiPlatformScope]]
+           , occupies resource
+           ]
+  where
+    occupies resource = case resource ^. #address of
+      Kubernetes _ _ _ (Just namespace) _ -> nameText namespace == csiNamespace
+      Kubernetes _ "" kind Nothing name -> T.toLower (nameText kind) == "namespace" && nameText name == csiNamespace
+      _ -> False
+
+-- | 'csiReservationConflicts' of the head a review would leave: the accepted scopes with
+-- the replaced ones in place and the retired ones gone.
+csiProposalConflicts :: Bool -> Map ScopeId ScopeDeclaration -> [ManagedResource] -> [ScopeDeclaration] -> [ScopeId] -> [Text]
+csiProposalConflicts requested accepted retained replaced retired =
+  csiReservationConflicts requested (Map.union (Map.fromList [(scopeId scope, scope) | scope <- replaced]) (foldr Map.delete accepted retired)) retained
+
+-- | What the live cluster and pool hold before the first install.
+data LiveCsiIdentity = LiveCsiIdentity
+  { namespacePresent :: !Bool
+  , accountPresent :: !Bool
+  , roleBindings :: ![Text]
+  -- ^ Role and cluster role bindings that name an account of the namespace.
+  , poolProviders :: ![Text]
+  }
+  deriving stock (Eq, Show, Generic)
+
+-- | Why the first install refuses. @owned@ says the platform scope is accepted, so
+-- the Kubernetes names are this installation's. The pool may hold only Nagare's
+-- provider: another one could issue the controller's subject.
+liveCsiConflicts :: Bool -> LiveCsiIdentity -> [Text]
+liveCsiConflicts owned live =
+  ["namespace " <> csiNamespace <> " already exists and this installation does not own it" | not owned, live ^. #namespacePresent]
+    <> ["service account " <> csiNamespace <> "/" <> csiControllerAccount <> " already exists and this installation does not own it" | not owned, live ^. #accountPresent]
+    <> ["role binding " <> binding <> " already grants an account of namespace " <> csiNamespace | not owned, binding <- live ^. #roleBindings]
+    <> ["the workload identity pool has another provider, " <> provider <> ", which could issue the controller's subject" | provider <- live ^. #poolProviders, provider /= "kubernetes"]

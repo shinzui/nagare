@@ -27,6 +27,7 @@ module Nagare.Inventory.Cloud
   , delegatedDeployerComponentName
   , withContentDomains
   , withAppBuckets
+  , withCsiSnapshots
   , contentDomainComponentName
   , withTunnelPerimeter
   , tunnelWebRuleKeys
@@ -149,6 +150,11 @@ data CloudCatalog = CloudCatalog
   -- ^ A signing grant's token-creator binding, with @{bucket}@ and @{grant}@.
   , catalogAppBuckets :: ![CloudCatalogEntry]
   -- ^ The instantiated entries, empty until 'withAppBuckets'.
+  , catalogCsiSnapshotsEnabled :: ![CloudCatalogEntry]
+  -- ^ The disk CSI controller's account, roles and grants (EP-299).
+  , catalogCsiSnapshots :: ![CloudCatalogEntry]
+  -- ^ The declared entries, empty until 'withCsiSnapshots', with the pool when no
+  -- bucket already declares it.
   }
   deriving stock (Eq, Show, Generic)
 
@@ -189,7 +195,7 @@ decodeCloudCatalog bytes = do
   catalog <- first T.pack (parseEither parser value)
   -- The template is checked as one instantiation, so its names are valid and
   -- its parents resolve.
-  instantiated <- withAppBuckets [("example", [("nagare-wl-example", True)])] =<< withContentDomains ["example-org"] =<< withDelegatedDeployers ["example"] catalog
+  instantiated <- fmap (withCsiSnapshots True) $ withAppBuckets [("example", [("nagare-wl-example", True)])] =<< withContentDomains ["example-org"] =<< withDelegatedDeployers ["example"] catalog
   unless
     (all (T.isInfixOf "{deployer}" . templateNativeName) (catalogDelegatedDeployerTemplate catalog))
     (Left "cloud catalog has a delegated deployer entry that is not per deployer")
@@ -232,6 +238,8 @@ decodeCloudCatalog bytes = do
         <*> o .:? "appBucketGrantEnabled" .!= []
         <*> o .:? "appBucketSignerEnabled" .!= []
         <*> pure []
+        <*> o .:? "csiSnapshotsEnabled" .!= []
+        <*> pure []
 
 -- | Every entry the catalog holds, instantiated delegated deployers included.
 catalogEntries :: CloudCatalog -> [CloudCatalogEntry]
@@ -246,6 +254,7 @@ catalogEntries catalog =
     <> catalogDelegatedDeployers catalog
     <> catalogContentDomains catalog
     <> catalogAppBuckets catalog
+    <> catalogCsiSnapshots catalog
 
 -- | The Pulumi name of one delegated deployer's component, as
 -- @infra/pulumi/index.ts@ names it.
@@ -288,6 +297,17 @@ withAppBuckets buckets catalog = do
     pure (own <> perGrant)
   pure catalog {catalogAppBuckets = catalogWorkloadIdentityTemplate catalog <> perBucket}
 
+-- | Declare the disk CSI controller (EP-299). One pool serves both features, so
+-- this runs after 'withAppBuckets' and adds the pool only when no bucket has.
+withCsiSnapshots :: Bool -> CloudCatalog -> CloudCatalog
+withCsiSnapshots False catalog = catalog {catalogCsiSnapshots = []}
+withCsiSnapshots True catalog =
+  catalog
+    { catalogCsiSnapshots =
+        (if null (catalogAppBuckets catalog) then catalogWorkloadIdentityTemplate catalog else [])
+          <> catalogCsiSnapshotsEnabled catalog
+    }
+
 instantiateWith :: [(Text, Text)] -> Text -> [CloudCatalogTemplateEntry] -> Either Text [CloudCatalogEntry]
 instantiateWith replacements label template = forM template $ \entry -> do
   let replace raw = foldl' (\acc (placeholder, value) -> T.replace placeholder value acc) raw replacements
@@ -318,6 +338,7 @@ selectedCloudCatalog cacheEnabled imageEnabled cdnEnabled adminApiEnabled lifecy
     <> catalogDelegatedDeployers catalog
     <> catalogContentDomains catalog
     <> catalogAppBuckets catalog
+    <> catalogCsiSnapshots catalog
 
 -- | A tunnel context's perimeter (ADR 34): no internet-facing firewall rule, and no Cloud DNS zone or
 -- record, since the domain's DNS is on Cloudflare. A context moved onto the tunnel names its retained

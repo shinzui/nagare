@@ -14,6 +14,7 @@ module Nagare.Target.Kinds
   , IngressMode (..)
   , parseIngressMode
   , parseNixCacheNarSizeThreshold
+  , parseCsiSnapshotsEnabled
   , ingressModeToken
   , checkIngressMode
   , hostShapeFor
@@ -152,3 +153,13 @@ parseBackupRecoveryPoint :: Maybe String -> RecoveryPointObjective
 parseBackupRecoveryPoint raw = case fmap (map toLower) raw of
   Just "daily" -> DailyRecoveryPoint
   _ -> HourlyRecoveryPoint
+
+-- | Missing is off. Any other spelling refuses: a typo must neither install nor
+-- silently skip billable storage.
+parseCsiSnapshotsEnabled :: Maybe String -> Either Text Bool
+parseCsiSnapshotsEnabled = \case
+  Nothing -> Right False
+  Just "" -> Right False
+  Just "0" -> Right False
+  Just "1" -> Right True
+  Just other -> Left ("NAGARE_CSI_SNAPSHOTS_ENABLED must be 0 or 1, got " <> T.pack other)

@@ -8,6 +8,7 @@ import { NagareDelegatedDeployer, delegatedRepositoryId, parseDelegatedDeployers
 import { NagareContentDomain, contentDomainSlug, parseContentDomains } from "./src/components/NagareContentDomain";
 import { NagareWorkloadIdentity, parseWorkloadIdentity, workloadIdentityPoolId } from "./src/components/NagareWorkloadIdentity";
 import { NagareAppBucket, appBucketComponentName, parseAppBuckets } from "./src/components/NagareAppBucket";
+import { NagareCsiSnapshots, parseCsiSnapshots } from "./src/components/NagareCsiSnapshots";
 import { buildSshCommand } from "./src/outputs";
 import { parseCdnCertificateMode } from "./src/cdnCertificateMode";
 import { resolveVmShape } from "./src/vmShape";
@@ -72,6 +73,10 @@ if (tunnelCfg && contentDomainsCfg.length > 0) throw new Error("a tunnel context
 const appBucketsCfg = parseAppBuckets(cfg.get("appBuckets"));
 const workloadIdentityCfg = parseWorkloadIdentity(cfg.get("workloadIdentity"));
 if (appBucketsCfg.length > 0 && workloadIdentityCfg === undefined) throw new Error("nagare:appBuckets needs nagare:workloadIdentity");
+// EP-299: the persistent disk CSI controller's identity, federated through the same pool. nagarectl
+// derives it once the cluster is accepted; absent, so an existing stack previews unchanged.
+const csiSnapshotsCfg = parseCsiSnapshots(cfg.get("csiSnapshots"));
+if (csiSnapshotsCfg !== undefined && workloadIdentityCfg === undefined) throw new Error("nagare:csiSnapshots needs nagare:workloadIdentity");
 // EP-243: set only while a move has disabled the web rules; absent, the rules are unchanged.
 const webRulesDisabledCfg = cfg.getBoolean("webRulesDisabled") ?? false;
 
@@ -222,9 +227,9 @@ for (const domain of contentDomainsCfg) {
 }
 
 // No stack output, as the content domains have none: a new output would change every existing
-// stack's preview. With no bucket there is no pool either. The pool is named after the context,
-// which is the stack.
-if (appBucketsCfg.length > 0 && workloadIdentityCfg !== undefined) {
+// stack's preview. With no bucket and no CSI controller there is no pool either; both share one. The
+// pool is named after the context, which is the stack.
+if ((appBucketsCfg.length > 0 || csiSnapshotsCfg !== undefined) && workloadIdentityCfg !== undefined) {
     const projectNumber = gcp.organizations.getProjectOutput({ projectId: gcpProject }).number;
     const identity = shouldDeclareResource("nagare:env:NagareWorkloadIdentity", "nagare-workload-identity") ? new NagareWorkloadIdentity("nagare-workload-identity", {
         gcpProject,
@@ -242,6 +247,15 @@ if (appBucketsCfg.length > 0 && workloadIdentityCfg !== undefined) {
             entry,
         }, { dependsOn: identity === undefined ? apiServices : [...apiServices, identity] });
     }
+    if (csiSnapshotsCfg !== undefined && shouldDeclareResource("nagare:env:NagareCsiSnapshots", "nagare-csi-snapshots")) new NagareCsiSnapshots("nagare-csi-snapshots", {
+        gcpProject,
+        projectNumber,
+        zone,
+        instanceName: instanceNameCfg,
+        poolId: workloadIdentityPoolId(pulumi.getStack()),
+        nodeServiceAccountEmail: perimeter.serviceAccountEmail,
+        config: csiSnapshotsCfg,
+    }, { dependsOn: identity === undefined ? apiServices : [...apiServices, identity] });
 }
 
 // Integration Point 1 — the stable core stack-output names. The exported

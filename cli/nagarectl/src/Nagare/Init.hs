@@ -348,6 +348,7 @@ renderTargetEnv tp =
     , "export NAGARE_ADMIN_API_ENABLED=" <> boolToken (tp ^. #adminApiEnabled)
     , "export NAGARE_LIFECYCLE_EVENTS_ENABLED=" <> boolToken (tp ^. #lifecycleEventsEnabled)
     , "export NAGARE_LIFECYCLE_DELIVERY=" <> boolToken (tp ^. #lifecycleDelivery)
+    , "export NAGARE_CSI_SNAPSHOTS_ENABLED=" <> boolToken (tp ^. #csiSnapshotsEnabled)
     , "export NAGARE_PROJECT_NUMBER=" <> tp ^. #projectNumber
     , "export NAGARE_EXTERNAL_DOMAIN_TLS_ENABLED=" <> boolToken (tp ^. #externalDomainTlsEnabled)
     , "export NAGARE_NIX_CACHE_BUCKET=" <> tp ^. #nixCacheBucket

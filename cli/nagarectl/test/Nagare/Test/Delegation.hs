@@ -4,6 +4,7 @@
 -- commands (D3); a stale review is retryable (D11).
 module Nagare.Test.Delegation
   ( delegationTests
+  , teamDelegation
   )
 where
 
@@ -56,6 +57,7 @@ delegationTests =
     [ testGroup "scope" scopeTests
     , testGroup "bounds" boundsTests
     , testCase "a revoked delegation refuses a saved deployer review at admission; an operator review is still admitted; history names each actor" admissionAndHistory
+    , testCase "admission refuses a review that would take the disk CSI controller's namespace (EP-299)" csiReservation
     , testGroup "commands" commandTests
     , testGroup "actor wire" actorTests
     , testCase "review_stale is a retryable 409 for refusals caused only by another change landing first" $ do
@@ -298,29 +300,71 @@ admissionAndHistory = do
         ]
   map (^. #scopes) (history ^. #transactions)
     @?= [["application:web"], ["platform:delegation-kotei"], ["application:web"], ["platform:delegation-kotei", "platform:foundation"]]
+
+csiReservation :: Assertion
+csiReservation = do
+  store <- newMemoryStore
+  _ <- initializeStore store binding' "csi" >>= expectRight
+  (delegationScope, _) <- expectRight (compileDelegationScope fixtureCluster systemNamespace Nothing teamDelegation)
+  accept store anonymousOperator Nothing [ReplaceScope foundationScope, ReplaceScope delegationScope]
+  accept store anonymousOperator Nothing [ReplaceScope (csiCloudScope ["nagare-csi-snapshots", "nagare-csi-snapshots-federation"])]
+  fresh <- prepared store anonymousOperator Nothing [ReplaceScope (appScopeIn "nagare-csi" "v1")]
+  before <- readHead store >>= expectRight
+  outcome <- applyReviewed store registry fresh
+  either (map admissionErrorCode . NE.toList) (const []) outcome @?= ["csi-reservation"]
+  after <- readHead store >>= expectRight
+  fmap headSequence after @?= fmap headSequence before
+  accept store anonymousOperator Nothing [ReplaceScope (appScope "v2")]
+
+-- The cloud scope's members by Pulumi name.
+csiCloudScope :: [Text] -> ScopeDeclaration
+csiCloudScope members = ok (mkScopeDeclaration owner [ResourceBundle (map member members) [] [] [] [] []])
   where
-    candidateFor store changes = do
-      history <- loadInventoryHistory store >>= expectRight
-      let accepted = Map.map (\(revision, declaration) -> (revisionGeneration revision, declaration)) (historyAccepted history)
-      candidate <- expectRight (composeInventory (ok (mkScopeSnapshot binding' accepted (historyReservations history))) (NE.fromList changes))
-      let absent = ok (observationSet [(resource ^. #identity, ConfirmedAbsent (contentDigest "absent")) | Managed resource <- inventoryDeclarations (candidateInventory candidate)])
-      proposal <- expectRight (planChanges candidate noLifecycleDecisions history absent)
-      pure proposal
-    prepared store actor source changes = do
-      proposal <- candidateFor store changes
-      snapshot <- readStoreSnapshot store >>= expectRight
-      review <- attributeReview actor source <$> (prepareReview registry snapshot proposal >>= expectRight)
-      _ <- publishReview store review >>= expectRight
-      published <- readStoreSnapshot store >>= expectRight
-      expectRight (verifyReview published review)
-    accept store actor source changes = do
-      reviewed <- prepared store actor source changes
-      -- D8: only a deployer or a named operator writes an actor, so an
-      -- unnamed operator's review keeps the bytes an older reader accepts.
-      let written = "\"actor\"" `T.isInfixOf` TE.decodeUtf8 (encodeReviewDocument (reviewedDocument reviewed))
-      written @?= (actor /= anonymousOperator)
-      _ <- applyReviewed store registry reviewed >>= expectRight
-      pure ()
+    owner = ok (mkScopeId Platform "cloud")
+    member name =
+      Managed
+        ( ManagedResource
+            (mintResourceId owner (ok (mkLogicalKey "cloud")) (known name))
+            owner
+            PulumiExecutor
+            (PulumiUrn ("urn:pulumi:dev::nagare::nagare:env:NagareCsiSnapshots::" <> name))
+            []
+            (NativeObject (contentDigest (TE.encodeUtf8 name)))
+            Retain
+            Stateless
+            Private
+            []
+            []
+            (SourceLocation "test" "cloud")
+        )
+
+candidateFor :: InventoryStore -> [ScopeChange] -> IO ChangeProposal
+candidateFor store changes = do
+  history <- loadInventoryHistory store >>= expectRight
+  let accepted = Map.map (\(revision, declaration) -> (revisionGeneration revision, declaration)) (historyAccepted history)
+  candidate <- expectRight (composeInventory (ok (mkScopeSnapshot binding' accepted (historyReservations history))) (NE.fromList changes))
+  let absent = ok (observationSet [(resource ^. #identity, ConfirmedAbsent (contentDigest "absent")) | Managed resource <- inventoryDeclarations (candidateInventory candidate)])
+  proposal <- expectRight (planChanges candidate noLifecycleDecisions history absent)
+  pure proposal
+
+prepared :: InventoryStore -> Actor -> Maybe ReviewSource -> [ScopeChange] -> IO ReviewedPlan
+prepared store actor source changes = do
+  proposal <- candidateFor store changes
+  snapshot <- readStoreSnapshot store >>= expectRight
+  review <- attributeReview actor source <$> (prepareReview registry snapshot proposal >>= expectRight)
+  _ <- publishReview store review >>= expectRight
+  published <- readStoreSnapshot store >>= expectRight
+  expectRight (verifyReview published review)
+
+accept :: InventoryStore -> Actor -> Maybe ReviewSource -> [ScopeChange] -> IO ()
+accept store actor source changes = do
+  reviewed <- prepared store actor source changes
+  -- D8: only a deployer or a named operator writes an actor, so an
+  -- unnamed operator's review keeps the bytes an older reader accepts.
+  let written = "\"actor\"" `T.isInfixOf` TE.decodeUtf8 (encodeReviewDocument (reviewedDocument reviewed))
+  written @?= (actor /= anonymousOperator)
+  _ <- applyReviewed store registry reviewed >>= expectRight
+  pure ()
 
 -- A web app's configuration in the delegated namespace.
 appScope :: Text -> ScopeDeclaration
@@ -340,7 +384,7 @@ registry =
   ok
     ( mkAdapterRegistry
         [ Adapter
-            { adapterExecutor = KubernetesExecutor
+            { adapterExecutor = executor
             , adapterIdentity = "recording"
             , adapterVersion = "1"
             , adapterObserve = \resources -> pure (observationSet [(resource, ConfirmedAbsent (contentDigest "absent")) | resource <- resources])
@@ -351,6 +395,7 @@ registry =
             , adapterSettle = Nothing
             , adapterRecover = \operation _ -> pure (RecoveryProvedComplete (proof operation))
             }
+        | executor <- [KubernetesExecutor, PulumiExecutor]
         ]
     )
   where

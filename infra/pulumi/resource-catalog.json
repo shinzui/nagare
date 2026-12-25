@@ -101,5 +101,15 @@
   ],
   "appBucketSignerEnabled": [
     {"type": "gcp:serviceaccount/iAMMember:IAMMember", "name": "nagare-bucket-{bucket}-{grant}-signer", "parent": "nagare-bucket-{bucket}", "layer": 29}
+  ],
+  "csiSnapshotsEnabled": [
+    {"type": "nagare:env:NagareCsiSnapshots", "name": "nagare-csi-snapshots", "parent": null, "layer": 30},
+    {"type": "gcp:serviceaccount/account:Account", "name": "nagare-csi-snapshots-sa", "parent": "nagare-csi-snapshots", "layer": 31},
+    {"type": "gcp:projects/iAMCustomRole:IAMCustomRole", "name": "nagare-csi-snapshots-change-role", "parent": "nagare-csi-snapshots", "layer": 31},
+    {"type": "gcp:projects/iAMCustomRole:IAMCustomRole", "name": "nagare-csi-snapshots-read-role", "parent": "nagare-csi-snapshots", "layer": 31},
+    {"type": "gcp:projects/iAMMember:IAMMember", "name": "nagare-csi-snapshots-change", "parent": "nagare-csi-snapshots", "layer": 32},
+    {"type": "gcp:projects/iAMMember:IAMMember", "name": "nagare-csi-snapshots-read", "parent": "nagare-csi-snapshots", "layer": 32},
+    {"type": "gcp:serviceaccount/iAMMember:IAMMember", "name": "nagare-csi-snapshots-attach-as-node", "parent": "nagare-csi-snapshots", "layer": 32},
+    {"type": "gcp:serviceaccount/iAMMember:IAMMember", "name": "nagare-csi-snapshots-federation", "parent": "nagare-csi-snapshots", "layer": 32}
   ]
 }

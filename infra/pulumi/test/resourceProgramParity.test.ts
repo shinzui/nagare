@@ -24,8 +24,13 @@ async function observeProgram(variant: string): Promise<void> {
     if (variant.includes("admin-api")) config["nagare:enableAdminApiReader"] = "true";
     if (variant.includes("lifecycle-worker")) config["nagare:enableLifecycleWorker"] = "true";
     if (variant.includes("content-domain")) config["nagare:contentDomains"] = "example.org";
-    if (variant.includes("app-bucket")) {
+    if (variant.includes("csi-snapshots")) {
+        config["nagare:csiSnapshots"] = JSON.stringify({ projectNumber: "123456789", subject: "system:serviceaccount:nagare-csi:pd-controller", accountId: "nagare-csi-0123456789abcdef", roleSuffix: "0123456789abcdef", resourcePrefix: "nagare-csi-0123456789" });
+    }
+    if (variant.includes("app-bucket") || variant.includes("csi-snapshots")) {
         config["nagare:workloadIdentity"] = JSON.stringify({ issuer: "https://kubernetes.default.svc.cluster.local", jwks: { keys: [{ kty: "RSA", alg: "RS256", use: "sig", kid: "k1", n: "AQAB", e: "AQAB" }] } });
+    }
+    if (variant.includes("app-bucket")) {
         config["nagare:appBuckets"] = JSON.stringify([{
             name: "publications",
             bucket: "example-project-dev-publications",
@@ -62,7 +67,7 @@ async function observeProgram(variant: string): Promise<void> {
     }
     const pulumi = await import("@pulumi/pulumi");
     await pulumi.runtime.setMocks({
-        call: (args) => args.inputs,
+        call: (args) => args.token === "gcp:organizations/getProject:getProject" ? { ...args.inputs, number: "123456789" } : args.inputs,
         newResource: (args) => {
             if (args.type.startsWith("gcp:") || args.type.startsWith("nagare:")) {
                 observed.push({ pulumiType: args.type, pulumiName: args.name });
@@ -191,6 +196,8 @@ async function main(): Promise<void> {
     const foundationManagedAdminApiLifecycleWorker = runVariant("foundation-managed-admin-api-lifecycle-worker");
     const foundationManagedContentDomain = runVariant("foundation-managed-content-domain");
     const foundationManagedAppBucket = runVariant("foundation-managed-app-bucket");
+    const foundationManagedCsi = runVariant("foundation-managed-csi-snapshots");
+    const foundationManagedBucketCsi = runVariant("foundation-managed-app-bucket-csi-snapshots");
     // ADR 34: a tunnel context keeps only the IAP SSH rule and declares no Cloud DNS.
     const tunnel = runVariant("foundation-managed-image-tunnel");
     const tunnelNames = names(tunnel);
@@ -249,6 +256,8 @@ async function main(): Promise<void> {
     verifyGuardedVariant("foundation-managed-admin-api-lifecycle-worker", foundationManagedAdminApiLifecycleWorker);
     verifyGuardedVariant("foundation-managed-content-domain", foundationManagedContentDomain);
     verifyGuardedVariant("foundation-managed-app-bucket", foundationManagedAppBucket);
+    verifyGuardedVariant("foundation-managed-csi-snapshots", foundationManagedCsi);
+    verifyGuardedVariant("foundation-managed-app-bucket-csi-snapshots", foundationManagedBucketCsi);
     verifyGuardedVariant("image", image);
     verifyGuardedVariant("cache", cache);
     verifyGuardedVariant("cdn-legacy", legacyCdn);
@@ -272,6 +281,7 @@ async function main(): Promise<void> {
         appBucketEnabled: CatalogEntry[];
         appBucketGrantEnabled: CatalogEntry[];
         appBucketSignerEnabled: CatalogEntry[];
+        csiSnapshotsEnabled: CatalogEntry[];
     };
     assert(catalog.version === 1, "cloud resource catalog version changed");
     const catalogNames = catalog.foundationManaged.map(({ type, name }) => `${type}::${name}`).sort();
@@ -406,7 +416,23 @@ async function main(): Promise<void> {
     const tunnelBucket = runVariant("foundation-managed-image-tunnel-app-bucket");
     assert(JSON.stringify([...names(tunnelBucket)].filter((key) => !names(tunnel).has(key)).sort()) === JSON.stringify(nativeBucketNames.filter((key) => !catalogNames.includes(key))),
         "a tunnel context does not declare the same app bucket resources");
-    const allEntries = catalog.foundationManaged.concat(catalog.nixCacheEnabled, catalog.imageEnabled, catalog.cdnEnabled, catalog.adminApiReaderEnabled, deployerEntries, catalog.lifecycleWorkerEnabled, catalog.lifecycleWorkerAdminApiEnabled, contentEntries, bucketEntries);
+    // EP-299: the CSI controller's section with the pool is exactly what nagare:csiSnapshots adds, and
+    // with a bucket too the pool is still declared once. Its layers sit above every other section's.
+    const label = ({ type, name }: CatalogEntry) => `${type}::${name}`;
+    const csiNames = catalog.foundationManaged.concat(catalog.workloadIdentityEnabled, catalog.csiSnapshotsEnabled).map(label).sort();
+    assert(JSON.stringify(csiNames) === JSON.stringify([...names(foundationManagedCsi)].sort()),
+        "reviewed cloud CSI catalog differs from registrations in the actual Pulumi program");
+    const bucketCsiNames = catalog.foundationManaged.concat(bucketEntries, catalog.csiSnapshotsEnabled).map(label).sort();
+    assert(foundationManagedBucketCsi.length === names(foundationManagedBucketCsi).size, "a bucket and the CSI controller register a resource twice");
+    assert(JSON.stringify(bucketCsiNames) === JSON.stringify([...names(foundationManagedBucketCsi)].sort()),
+        "reviewed cloud catalog with a bucket and the CSI controller differs from the actual Pulumi program");
+    assert(Math.min(...catalog.csiSnapshotsEnabled.map((entry) => entry.layer)) > Math.max(...otherLayers, ...bucketEntries.map((entry) => entry.layer)),
+        "a CSI controller layer is not above every other catalog layer");
+    assert(JSON.stringify(runOutputs("foundation-managed-csi-snapshots")) === JSON.stringify(baseOutputs), "the CSI controller changes the stack outputs");
+    for (const [variantName, registrations] of Object.entries({ base, foundationManaged, foundationManagedAppBucket, tunnel })) {
+        assert(!registrations.some(({ pulumiName }) => pulumiName.startsWith("nagare-csi-snapshots")), `${variantName} declares the CSI controller`);
+    }
+    const allEntries = catalog.foundationManaged.concat(catalog.nixCacheEnabled, catalog.imageEnabled, catalog.cdnEnabled, catalog.adminApiReaderEnabled, deployerEntries, catalog.lifecycleWorkerEnabled, catalog.lifecycleWorkerAdminApiEnabled, contentEntries, bucketEntries, catalog.csiSnapshotsEnabled);
     const byKey = new Map(allEntries.map((entry) => [entry.key ?? entry.name, entry]));
     assert(byKey.size === allEntries.length, "cloud catalog has duplicate logical keys");
     for (const entry of allEntries) {

@@ -5,6 +5,7 @@
 module Nagare.Inventory.DelegatedPlanning
   ( profileActor
   , delegatedCandidate
+  , reservedNamespaceAdmits
   , attributeReview
   )
 where
@@ -16,6 +17,7 @@ import Data.Map.Strict qualified as Map
 import Data.Text qualified as T
 import Nagare.Dsl.Prelude
 import Nagare.Inventory.Actor (Actor (..), ReviewSource, actorFromNames)
+import Nagare.Inventory.CsiCloudAccess (csiProposalConflicts, csiReservationConflicts, holdsCsiIdentity)
 import Nagare.Inventory.DeployerDelegation
 import Nagare.Inventory.Plan.Types (InventoryHistory (..), ReviewBundle (..), ReviewDocument (..), historyReservations)
 import Nagare.Inventory.Store (ScopeRevision (revisionGeneration))
@@ -66,3 +68,21 @@ delegatedCandidate (DeployerActor deployer) history candidate = do
 attributeReview :: Actor -> Maybe ReviewSource -> ReviewBundle -> ReviewBundle
 attributeReview actor source bundle =
   bundle {bundleDocument = (bundleDocument bundle) {reviewActor = actor, reviewSource = source}}
+
+-- | EP-299: nobody's candidate, an operator's included, may take the disk CSI
+-- controller's namespace once its Google identity is accepted. While it is only
+-- @requested@, a candidate may not add a holder; one already there refuses the
+-- identity's own review, not every other one.
+reservedNamespaceAdmits :: Bool -> Map ScopeId ScopeDeclaration -> Map ResourceId ManagedResource -> CompositionCandidate -> Either Text ()
+reservedNamespaceAdmits requested accepted retained candidate
+  | null refused = Right ()
+  | otherwise = Left (T.intercalate "\n" refused)
+  where
+    refused = filter (`notElem` before) (csiProposalConflicts requested accepted kept replaced retired)
+    before
+      | any holdsCsiIdentity (Map.elems accepted <> replaced) = []
+      | otherwise = csiReservationConflicts requested accepted kept
+    kept = Map.elems (foldr Map.delete retained [resource | CollectRetained resource <- changes])
+    changes = foldr (:) [] (candidateChanges candidate)
+    replaced = [scope | ReplaceScope scope <- changes]
+    retired = [owner | RetireScope owner _ <- changes]

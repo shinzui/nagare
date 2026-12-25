@@ -33,6 +33,7 @@ import Data.Text.Encoding qualified as TE
 import GHC.IO.Handle.Lock (LockMode (ExclusiveLock), hTryLock, hUnlock)
 import Nagare.Dsl.Prelude hiding ((.=))
 import Nagare.Init (renderTargetEnv)
+import Nagare.Inventory.CsiCloudAccess (validateCsiSnapshots)
 import Nagare.Inventory.Digest (contentDigest)
 import Nagare.Inventory.Store (HeadManifest (..))
 import Nagare.Resource.Types (ContextBinding (..), ScopeKind (Platform), digestText, mkContextId, mkName, mkScopeId)
@@ -46,6 +47,7 @@ import Nagare.Target
   , mkContextName
   , parseAcmeDirectory
   , parseContextEnv
+  , parseCsiSnapshotsEnabled
   , profileFromContextMap
   , validateAcmeEmail
   , validateNixCacheMode
@@ -208,6 +210,7 @@ validate review = do
             , adminApiEnabled = after ^. #adminApiEnabled
             , lifecycleEventsEnabled = after ^. #lifecycleEventsEnabled
             , lifecycleDelivery = after ^. #lifecycleDelivery
+            , csiSnapshotsEnabled = after ^. #csiSnapshotsEnabled
             , projectNumber = after ^. #projectNumber
             , externalDomainTlsEnabled = after ^. #externalDomainTlsEnabled
             , acmeEmail = after ^. #acmeEmail
@@ -217,7 +220,9 @@ validate review = do
     canonical <- renderProfileReplacementPreserving (original review) after
     unless (next == canonical) (Left "replacement profile must use canonical quoted exports without extra shell commands")
     _ <- validateVmShape (vmShapeOf after)
+    _ <- parseCsiSnapshotsEnabled (Map.lookup "NAGARE_CSI_SNAPSHOTS_ENABLED" (T.unpack <$> parseContextEnv next))
     validateNixCacheMode after
+    validateCsiSnapshots after
     unless (T.null (after ^. #acmeEmail)) (void (validateAcmeEmail (after ^. #acmeEmail)))
     _ <- parseAcmeDirectory (after ^. #acmeDirectory)
     unless

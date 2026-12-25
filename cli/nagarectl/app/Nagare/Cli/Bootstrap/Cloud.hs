@@ -12,8 +12,9 @@ import Data.Map qualified as Map
 import Data.Set qualified as Set
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
+import Nagare.Cli.Bootstrap.CsiIdentity (requireUnclaimedCsiIdentity)
 import Nagare.Cli.Inventory.CloudCatalog (loadCloudCatalog)
-import Nagare.Cli.Inventory.Foundation (foundationBucketKeys, foundationDeployerKeys, foundationImageLink)
+import Nagare.Cli.Inventory.Foundation (foundationCsiPhase, foundationDeployerKeys, foundationFederationKeys, foundationImageLink)
 import Nagare.Cli.Runtime.Error (dieT)
 import Nagare.Cli.Runtime.Posture (ActivePosture (..))
 import Nagare.Context.Posture (WebRules (WebRulesAbsent))
@@ -25,8 +26,10 @@ import Nagare.Inventory.Adapters.PulumiRuntime
   )
 import Nagare.Inventory.BucketCloudAccess (catalogAppBucketGrants, cloudAppBuckets)
 import Nagare.Inventory.Cloud qualified as InventoryCloud
+import Nagare.Inventory.CsiCloudAccess (csiCloudDeclared, csiFederationAccepted)
 import Nagare.Inventory.DeployerCloudAccess (cloudDelegatedDeployers)
 import Nagare.Inventory.Digest qualified as InventoryDigest
+import Nagare.Inventory.FederationAccess (federationEntryKeys)
 import Nagare.Inventory.VmPower (retainVmPowerIntents)
 import Nagare.Platform.Workspace (PlatformWorkspace)
 import Nagare.Resource.Inventory qualified as ResourceInventory
@@ -57,13 +60,18 @@ buildCloudStageCandidate current active workspace snapshot
       -- EP-248 D6: one principal per accepted, active delegation, as the
       -- foundation stack's derived config declares them.
       deployerKeys <- foundationDeployerKeys active acceptedScopes
-      -- EP-284: the buckets' derived config, which their entries' intent hashes.
-      bucketKeys <- foundationBucketKeys active acceptedScopes
+      -- EP-284, EP-299: the derived config of the buckets and the disk CSI
+      -- controller, which their entries' intent hashes.
+      federation <- foundationFederationKeys active acceptedScopes
+      let csiPhase = foundationCsiPhase active acceptedScopes
+      -- The controller's grant trusts whoever may create its Kubernetes account.
+      when (csiCloudDeclared csiPhase && not (csiFederationAccepted acceptedScopes)) (requireUnclaimedCsiIdentity active snapshot)
       catalog <-
         either
           dieT
           pure
-          ( InventoryCloud.withAppBuckets (catalogAppBucketGrants (cloudAppBuckets acceptedScopes))
+          ( Right . InventoryCloud.withCsiSnapshots (csiCloudDeclared csiPhase)
+              =<< InventoryCloud.withAppBuckets (catalogAppBucketGrants (cloudAppBuckets acceptedScopes))
               =<< InventoryCloud.withContentDomains (map contentDomainSlug (servedContentDomains profile ingressPosture))
               =<< InventoryCloud.withDelegatedDeployers
                 (map (^. #name) (cloudDelegatedDeployers profile acceptedScopes))
@@ -178,10 +186,7 @@ buildCloudStageCandidate current active workspace snapshot
                                    | entry `elem` InventoryCloud.catalogDelegatedDeployers catalog
                                    , key <- deployerKeys
                                    ]
-                                <> [ key
-                                   | entry `elem` InventoryCloud.catalogAppBuckets catalog
-                                   , key <- bucketKeys
-                                   ]
+                                <> federationEntryKeys catalog federation entry
                             )
                         )
                     )
@@ -204,7 +209,7 @@ buildCloudStageCandidate current active workspace snapshot
           bucketDrift =
             [ urn
             | (entry, urn) <- zip entries catalogUrns
-            , entry `elem` InventoryCloud.catalogAppBuckets catalog
+            , entry `elem` InventoryCloud.catalogAppBuckets catalog || entry `elem` InventoryCloud.catalogCsiSnapshots catalog
             , Just spec <- [Map.lookup urn acceptedSpecs]
             , spec /= ResourceInventory.NativeObject (intentDigest entry)
             ]

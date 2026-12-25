@@ -27,6 +27,11 @@ provenance:
       at: 2026-12-25T20:46:27Z
       mode: "update"
       note: "Clarify controller trust, bootstrap sequencing, regional snapshots, evidence and deletion controls, and make the packaged drill reproducible."
+    - model: "claude-opus-5-6"
+      harness: "claude-code"
+      at: 2026-12-25T21:21:19Z
+      mode: "implement"
+      note: "M1 implemented: opt-in setting, shared identity pool, conditioned controller roles and namespace reservation"
 ---
 
 # Support CSI volume snapshots in Nagare
@@ -53,8 +58,12 @@ and buys no application disks.
 
 ## Progress
 
-- [ ] M1. Context reviews and cloud plans provision a dedicated keyless controller identity only when
-  requested, including on a fresh context without buckets.
+- [x] M1. Context reviews and cloud plans provision a dedicated keyless controller identity only when
+  requested, including on a fresh context without buckets. (2026-12-25: nagarectl's full suite and the
+  Pulumi program tests pass; the four bucket/CSI combinations, the wait for an accepted kubeconfig, a
+  key rotation and a refused namespace claim are in `cli/nagarectl/test/CsiCloudAccessSpec.hs`,
+  `cli/nagarectl/test/InventoryCloudSpec.hs`, `cli/nagarectl/test/Nagare/Test/Delegation.hs` and
+  `infra/pulumi/test/`. Google's evaluation of the IAM conditions is proved only by M5.)
 - [ ] M2. Reviewed bootstrap and upgrades install a working snapshot service on k3s and report its
   health. Contexts that never opted in remain unchanged.
 - [ ] M3. A typed application volume provisions a separate disk, keeps its archive protection and
@@ -97,6 +106,22 @@ that never requested them.
 2026-12-25. Keep snapshots in the context region under ADR 28. Give expiry-checked CSI prune its own
 reviewed operation because ordinary collection authorizes only retained stateless resources. Keep
 disposable restore claims on the existing collection path with additional disk checks.
+
+2026-12-25. The controller holds two custom roles. The change role carries every mutation and is
+conditioned on the context's VM and on disk and snapshot names with a context-specific prefix, which the
+sidecars will use when naming volumes. The read role is project-wide, because Google cannot condition
+list permissions or operation reads by name; it exposes metadata of the project's disks, snapshots and
+VMs, not their contents. `compute.instances.detachDisk` names only the VM, so the controller could detach
+`nagare-data`; it cannot delete, attach or snapshot it. Attaching also needs
+`roles/iam.serviceAccountUser`, granted on the node account alone.
+
+2026-12-25. The `nagare-csi` reservation judges the head a review would leave, not `validateDelegation`,
+which also decodes stored delegations. While the setting is only requested, planning refuses a new holder
+of the namespace; once the identity is accepted, admission refuses any. The live namespace, account,
+role bindings and pool providers are read on every cloud stage until the federation grant is accepted.
+
+2026-12-25. Pin the driver at v1.29.1. Upstream has GitHub releases v1.30.1 and v1.26.15, but
+`registry.k8s.io` publishes no image for either, and v1.29.1 is the newest it does publish.
 
 
 ## Outcomes & Retrospective

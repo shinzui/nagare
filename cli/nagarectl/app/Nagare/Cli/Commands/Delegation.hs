@@ -25,6 +25,7 @@ import Nagare.Dsl.Prelude
 import Nagare.Inventory.ClusterSession (kubectlConnectionArguments)
 import Nagare.Inventory.Command qualified as Inventory
 import Nagare.Inventory.Components.LocalObjectStore (readLocalRegistryDigest, selectLocalMinioImages)
+import Nagare.Inventory.CsiCloudAccess (csiNamespace)
 import Nagare.Inventory.DataService (acceptedFoundationNamespace)
 import Nagare.Inventory.DeployerCloudAccess (CloudKeyOps, admitCloudDelegation, delegatedRepositoryId, gcloudKeyOps)
 import Nagare.Inventory.DeployerCredentials (CredentialOps (..), CredentialRequest (..), issueCredentials, kubectlStoreKeyOps, randomHexIO)
@@ -163,6 +164,7 @@ planDelegation mctx active creating delegation output = do
     when (Map.member owner (ResourceInventory.snapshotScopes snapshot)) (dieT ("a delegation for deployer " <> delegation ^. #name <> " already exists; revoke it or choose another name"))
     let owned = NE.toList (delegation ^. #namespaces) <> maybe [] pure (delegation ^. #buildNamespace)
         others = acceptedDelegations (fmap snd (ResourceInventory.snapshotScopes snapshot))
+    when (active ^. #profile . #csiSnapshotsEnabled && csiNamespace `elem` owned) (dieT ("namespace " <> csiNamespace <> " is reserved for the disk CSI driver"))
     forM_ owned $ \ns -> do
       when (isRight' (acceptedFoundationNamespace snapshot ns)) (dieT ("namespace " <> ns <> " belongs to the platform foundation"))
       forM_ (Map.elems others) $ \other ->

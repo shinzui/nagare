@@ -6,6 +6,7 @@ where
 
 import Control.Monad (forM, forM_)
 import Data.Generics.Labels ()
+import Data.Map qualified as Map
 import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
 import Nagare.Cli.Bootstrap.Foundation (cloudFoundationPending)
@@ -33,6 +34,7 @@ import Nagare.Cli.Runtime.Target
   )
 import Nagare.Dsl.Prelude
 import Nagare.Init (renderTargetEnv)
+import Nagare.Inventory.CsiCloudAccess (validateCsiSnapshots)
 import Nagare.Target
   ( ActiveTarget (ActiveTarget)
   , Mode (Cloud, Local)
@@ -45,6 +47,7 @@ import Nagare.Target
   , mergeContextOverrides
   , nagareStateDir
   , parseAcmeDirectory
+  , parseCsiSnapshotsEnabled
   , parseIngressMode
   , parseNixCacheNarSizeThreshold
   , profileFromContextMap
@@ -121,9 +124,11 @@ runContext mctx = \case
     -- omitted field to its default.
     stored <- if exists then readContextMap path else pure Nothing
     let contextMap = mergeContextOverrides stored (contextEnvPairs o) (workspace ^. #platformVersion)
-        tp = profileFromContextMap contextMap
+    _ <- either dieT pure (parseCsiSnapshotsEnabled (T.unpack <$> Map.lookup "NAGARE_CSI_SNAPSHOTS_ENABLED" contextMap))
+    let tp = profileFromContextMap contextMap
     void (either dieT pure (validateVmShape (vmShapeOf tp)))
     either dieT pure (validateNixCacheMode tp)
+    either dieT pure (validateCsiSnapshots tp)
     either dieT pure (validateIngressMode tp)
     when
       (tp ^. #mode == Local && tp ^. #externalDomainTlsEnabled)

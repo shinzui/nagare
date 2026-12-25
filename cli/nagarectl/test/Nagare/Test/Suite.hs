@@ -26,6 +26,7 @@ import BucketCloudScopeSpec (bucketCloudScopeTests)
 import CertificateMigrationSpec (certificateMigrationTests)
 import ContentDomainContextSpec (contentDomainContextTests)
 import ContentRouteSpec (contentRouteTests)
+import CsiCloudAccessSpec (csiCloudAccessTests)
 import Data.ByteString qualified as BS
 import DataFenceSpec (dataFenceTests)
 import DomainBindingSpec (domainBindingTests)
@@ -272,6 +273,7 @@ main = do
             , objectBucketTests
             , objectBucketWorldTests
             , bucketCloudAccessTests
+            , csiCloudAccessTests
             , bucketCloudScopeTests
             , objectBucketBindingTests
             , inventoryIncarnationTests

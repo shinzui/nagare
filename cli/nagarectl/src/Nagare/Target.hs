@@ -17,6 +17,7 @@ module Nagare.Target
   , vmShapeOf
   , validateVmShape
   , validateNixCacheMode
+  , parseCsiSnapshotsEnabled
   , parseNixCacheNarSizeThreshold
   , Mode (..)
   , AcmeDirectory (..)
@@ -339,6 +340,9 @@ data TargetProfile = TargetProfile
   , lifecycleDelivery :: !Bool
   -- ^ NAGARE_LIFECYCLE_DELIVERY; whether the worker sends webhook deliveries.
   -- Off by default, so a candidate or rehearsal context records but never sends.
+  , csiSnapshotsEnabled :: !Bool
+  -- ^ NAGARE_CSI_SNAPSHOTS_ENABLED; opt in to the persistent disk CSI driver
+  -- and volume snapshots (EP-299). Cloud-only, and needs 'projectNumber'.
   , projectNumber :: !Text
   -- ^ NAGARE_PROJECT_NUMBER; the project's numeric number, which the admin API
   -- compares with the state bucket's owner. Empty when the API is off.
@@ -530,6 +534,7 @@ renderContextShellEnv name tp penv =
     , line "NAGARE_ADMIN_API_ENABLED" (boolToken (tp ^. #adminApiEnabled))
     , line "NAGARE_LIFECYCLE_EVENTS_ENABLED" (boolToken (tp ^. #lifecycleEventsEnabled))
     , line "NAGARE_LIFECYCLE_DELIVERY" (boolToken (tp ^. #lifecycleDelivery))
+    , line "NAGARE_CSI_SNAPSHOTS_ENABLED" (boolToken (tp ^. #csiSnapshotsEnabled))
     , line "NAGARE_PROJECT_NUMBER" (tp ^. #projectNumber)
     , line "NAGARE_EXTERNAL_DOMAIN_TLS_ENABLED" (boolToken (tp ^. #externalDomainTlsEnabled))
     , line "NAGARE_NIX_CACHE_BUCKET" (tp ^. #nixCacheBucket)
@@ -710,6 +715,7 @@ profileFromContextMap ctx =
       adminApiEnabled = mapRaw ctx "NAGARE_ADMIN_API_ENABLED" == Just "1"
       lifecycleEventsEnabled = mapRaw ctx "NAGARE_LIFECYCLE_EVENTS_ENABLED" == Just "1"
       lifecycleDelivery = mapRaw ctx "NAGARE_LIFECYCLE_DELIVERY" == Just "1"
+      csiSnapshotsEnabled = either (error . T.unpack) id (parseCsiSnapshotsEnabled (mapRaw ctx "NAGARE_CSI_SNAPSHOTS_ENABLED"))
       projectNumber = mapOr ctx "NAGARE_PROJECT_NUMBER" ""
       nixCacheBucket = mapOr ctx "NAGARE_NIX_CACHE_BUCKET" (project <> "-nagare-nix-cache")
       nixCacheNarSizeThreshold = either (error . T.unpack) id (parseNixCacheNarSizeThreshold (T.pack <$> mapRaw ctx "NAGARE_NIX_CACHE_NAR_SIZE_THRESHOLD"))
@@ -753,6 +759,7 @@ profileFromContextMap ctx =
         , adminApiEnabled = adminApiEnabled
         , lifecycleEventsEnabled = lifecycleEventsEnabled
         , lifecycleDelivery = lifecycleDelivery
+        , csiSnapshotsEnabled = csiSnapshotsEnabled
         , projectNumber = projectNumber
         , nixCacheBucket = nixCacheBucket
         , nixCacheNarSizeThreshold = nixCacheNarSizeThreshold
@@ -799,6 +806,7 @@ resolveProfileFrom ctx = do
   adminApiEnabled <- (== Just "1") <$> ctxRaw ctx "NAGARE_ADMIN_API_ENABLED"
   lifecycleEventsEnabled <- (== Just "1") <$> ctxRaw ctx "NAGARE_LIFECYCLE_EVENTS_ENABLED"
   lifecycleDelivery <- (== Just "1") <$> ctxRaw ctx "NAGARE_LIFECYCLE_DELIVERY"
+  csiSnapshotsEnabled <- either (ioError . userError . T.unpack) pure . parseCsiSnapshotsEnabled =<< ctxRaw ctx "NAGARE_CSI_SNAPSHOTS_ENABLED"
   projectNumber <- ctxOr ctx "NAGARE_PROJECT_NUMBER" ""
   nixCacheBucket <- ctxOr ctx "NAGARE_NIX_CACHE_BUCKET" (project <> "-nagare-nix-cache")
   nixCacheNarSizeThreshold <- either (ioError . userError . T.unpack) pure . parseNixCacheNarSizeThreshold . fmap T.pack =<< ctxRaw ctx "NAGARE_NIX_CACHE_NAR_SIZE_THRESHOLD"
@@ -845,6 +853,7 @@ resolveProfileFrom ctx = do
       , adminApiEnabled = adminApiEnabled
       , lifecycleEventsEnabled = lifecycleEventsEnabled
       , lifecycleDelivery = lifecycleDelivery
+      , csiSnapshotsEnabled = csiSnapshotsEnabled
       , projectNumber = projectNumber
       , nixCacheBucket = nixCacheBucket
       , nixCacheNarSizeThreshold = nixCacheNarSizeThreshold
@@ -913,6 +922,8 @@ resolveActiveTarget arg = do
                 .~ (storedProfile ^. #lifecycleEventsEnabled)
                 & #lifecycleDelivery
                 .~ (storedProfile ^. #lifecycleDelivery)
+                & #csiSnapshotsEnabled
+                .~ (storedProfile ^. #csiSnapshotsEnabled)
                 & #projectNumber
                 .~ (storedProfile ^. #projectNumber)
                 & #nixCacheBucket

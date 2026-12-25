@@ -135,6 +135,21 @@ inventoryCloudTests =
         filter (`elem` worker) (selected True) @?= worker
         urn <- expectRight (cloudCatalogUrn (name "intranet") catalog (last (catalogLifecycleWorkerEnabled catalog)))
         assertBool "a worker grant nests under the worker component" ("nagare:env:NagareLifecycleWorker$gcp:storage/bucketIAMMember:BucketIAMMember::" `T.isInfixOf` urn)
+    , testCase "the disk CSI controller shares the buckets' pool, and off declares nothing (EP-299)" $ do
+        catalog <- BC.readFile "../../infra/pulumi/resource-catalog.json" >>= expectRight . decodeCloudCatalog
+        withBucket <- expectRight (withAppBuckets [("publications", [("nagare-wl-3f9a1c", True)])] catalog)
+        let names = map (nameText . catalogNativeName) . selectedCloudCatalog False False False False False
+            count wanted = length . filter (== wanted)
+            pool = "nagare-workload-identity-pool"
+            component = "nagare-csi-snapshots"
+            matrix = [names (withCsiSnapshots csi base) | base <- [catalog, withBucket], csi <- [False, True]]
+        map (count pool) matrix @?= [0, 1, 1, 1]
+        map (count component) matrix @?= [0, 1, 0, 1]
+        names (withCsiSnapshots False catalog) @?= names catalog
+        names (withCsiSnapshots False withBucket) @?= names withBucket
+        -- Enabling adds entries and moves none of the buckets'.
+        filter (`notElem` map (nameText . catalogNativeName) (catalogCsiSnapshotsEnabled catalog)) (names (withCsiSnapshots True withBucket)) @?= names withBucket
+        map (nameText . catalogNativeName) (catalogCsiSnapshotsEnabled catalog) @?= map (component <>) ["", "-sa", "-change-role", "-read-role", "-change", "-read", "-attach-as-node", "-federation"]
     , testCase "the admin API's feed read is admitted only with both the admin API and the worker (EP-279)" $ do
         catalog <- BC.readFile "../../infra/pulumi/resource-catalog.json" >>= expectRight . decodeCloudCatalog
         let apiFeed = "nagare-lifecycle-worker-api-feed"

@@ -39,6 +39,7 @@ import Nagare.Inventory.Adapter
   , observeWithRegistry
   )
 import Nagare.Inventory.BackupRetention (standardRetention)
+import Nagare.Inventory.CsiCloudAccess (csiProposalConflicts)
 import Nagare.Inventory.DeployerDelegation (admittedDelegationViolations, renderViolation)
 import Nagare.Inventory.Digest (contentDigest)
 import Nagare.Inventory.Execute.AdapterEnv (withAdapterEnv)
@@ -65,7 +66,7 @@ import Nagare.Inventory.Journal
 import Nagare.Inventory.Migration.Types (MigrationContract (..), migrationPoliciesCompatible)
 import Nagare.Inventory.Plan
   ( AbsenceProof (absenceOwner, absenceRevision)
-  , InventoryHistory (historyAccepted, historyHead)
+  , InventoryHistory (historyAccepted, historyHead, historyRetained)
   , MigrationProof
     ( migrationProofContract
     , migrationProofDestinationAddress
@@ -200,9 +201,12 @@ admitWithHistory locked registry reviewed pinned = do
           retention <- scheduledPruneRetention store historyAt headValue document
           case retention of
             Left err -> pure (failure "retention-policy" err)
-            Right () -> do
-              coverage <- retentionCoverage store historyAt document
-              continueAdmission store historyAt document transaction observed headValue coverage
+            Right () ->
+              csiReservationAdmission store historyAt headValue document >>= \case
+                Left err -> pure (failure "csi-reservation" err)
+                Right () -> do
+                  coverage <- retentionCoverage store historyAt document
+                  continueAdmission store historyAt document transaction observed headValue coverage
   where
     lockedHistory store headValue = case pinned of
       Just history | historyHead history == headValue -> pure (pure (Right history))
@@ -647,14 +651,8 @@ delegationAdmission store historyAt headValue document = case reviewActor docume
   OperatorActor _ -> pure (Right ())
   DeployerActor deployer -> do
     historical <- historyAt
-    let changed = [revision | (scope, revision) <- Map.toAscList (reviewDesiredRevisions document), Map.lookup scope (headAccepted headValue) /= Just revision]
-    loaded <- forM changed $ \revision -> do
-      member <- readObject store (scopeKey (revisionDigest revision))
-      pure $ do
-        bytes <- first showText member >>= maybe (Left "a desired scope of a deployer review is missing") Right
-        unless (contentDigest bytes == revisionDigest revision) (Left "a desired scope of a deployer review changed")
-        first showText (decodeScope bytes)
-    pure $ case (,) <$> first showText historical <*> sequence loaded of
+    loaded <- changedScopes store headValue document
+    pure $ case (,) <$> first showText historical <*> loaded of
       Left reason -> Left (AdmissionError "delegation-bounds" reason :| [])
       Right (history, replacedScopes) ->
         first
@@ -666,3 +664,34 @@ delegationAdmission store historyAt headValue document = case reviewActor docume
               [scope | scope <- Map.keys (headAccepted headValue), Map.notMember scope (reviewDesiredRevisions document)]
               (Map.keys (reviewCollections document))
           )
+
+-- | The scopes a review changes, as its desired revisions store them.
+changedScopes :: InventoryStore -> HeadManifest -> ReviewDocument -> IO (Either Text [Resource.ScopeDeclaration])
+changedScopes store headValue document =
+  sequence <$> forM changed load
+  where
+    changed = [revision | (scope, revision) <- Map.toAscList (reviewDesiredRevisions document), Map.lookup scope (headAccepted headValue) /= Just revision]
+    load revision = do
+      member <- readObject store (scopeKey (revisionDigest revision))
+      pure $ do
+        bytes <- first showText member >>= maybe (Left "a desired scope of the review is missing") Right
+        unless (contentDigest bytes == revisionDigest revision) (Left "a desired scope of the review changed")
+        first showText (decodeScope bytes)
+
+-- | EP-299: Google trusts whoever controls the disk CSI controller's Kubernetes account,
+-- so a review saved before that trust was accepted may not take its namespace after.
+csiReservationAdmission :: InventoryStore -> IO (Either StoreError InventoryHistory) -> HeadManifest -> ReviewDocument -> IO (Either Text ())
+csiReservationAdmission store historyAt headValue document = do
+  historical <- historyAt
+  loaded <- changedScopes store headValue document
+  pure $ do
+    history <- first showText historical
+    replaced <- loaded
+    case csiProposalConflicts
+      False
+      (fmap snd (historyAccepted history))
+      [resource | (identity, (_, resource)) <- Map.toList (historyRetained history), Map.notMember identity (reviewCollections document)]
+      replaced
+      [scope | scope <- Map.keys (headAccepted headValue), Map.notMember scope (reviewDesiredRevisions document)] of
+      [] -> Right ()
+      conflicts -> Left (T.intercalate "; " conflicts)

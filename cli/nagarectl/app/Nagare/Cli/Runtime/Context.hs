@@ -163,6 +163,7 @@ contextEnvPairs o =
     , pair "NAGARE_ADMIN_API_ENABLED" (o ^. #adminApiEnabled)
     , pair "NAGARE_LIFECYCLE_EVENTS_ENABLED" (o ^. #lifecycleEventsEnabled)
     , pair "NAGARE_LIFECYCLE_DELIVERY" (o ^. #lifecycleDelivery)
+    , pair "NAGARE_CSI_SNAPSHOTS_ENABLED" (o ^. #csiSnapshotsEnabled)
     , pair "NAGARE_PROJECT_NUMBER" (o ^. #projectNumber)
     , pair "NAGARE_NIX_CACHE_BUCKET" (o ^. #nixCacheBucket)
     , pair "NAGARE_NIX_CACHE_NAR_SIZE_THRESHOLD" (o ^. #nixCacheNarSizeThreshold)

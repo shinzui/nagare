@@ -474,6 +474,7 @@ fixtureProfile =
     , adminApiEnabled = False
     , lifecycleEventsEnabled = False
     , lifecycleDelivery = False
+    , csiSnapshotsEnabled = False
     , projectNumber = ""
     , nixCacheBucket = "labs-project-nagare-nix-cache"
     , nixCacheNarSizeThreshold = 65536
