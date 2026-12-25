@@ -2,6 +2,9 @@
 
 ## 2026-12-25
 
+* **Addition**: FRIC-32 records detour interface friction with mori://shinzui/nagare: platform bootstrap apply has no contract outcome
+
+
 * **Update**: FRIC-31 accepted: Keep inspection on the running broker and document the two-stage creation sequence.
 
 * **Addition**: FRIC-31 records detour interface friction with mori://shinzui/nagare: Fresh broker review cannot observe a topic before its pod exists

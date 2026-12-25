@@ -84,6 +84,12 @@ and buys no application disks.
   and gcloud reads in `cli/nagarectl/app/Nagare/Cli/Runtime/CsiReads.hs` are proved only by M5.)
 - [ ] M5. A packaged candidate proves the complete lifecycle on disposable GCP infrastructure,
   including cleanup, unchanged legacy volumes and a no-op replan. Operators have a tested guide.
+  (2026-12-25, off-cloud part done: `just csi-snapshot-drill CONTEXT PROJECT` runs whole against a
+  simulated project in `cli/nagare-harness/test/CsiSnapshotsSpec.hs`, with a resumed apply and a leaked
+  disk; the guide is in `docs/user/persistent-storage.md` and the decisions in ADR 44. Remaining: the
+  GCP run itself, which needs the operator's approval of a disposable context. It must also check by hand
+  the controller's Google principal, the scratch pod's network isolation on the real host, and the
+  `google-*` disk links on NixOS.)
 
 
 ## Surprises & Discoveries
@@ -97,6 +103,10 @@ therefore trust a subject the platform might not control.
 read can succeed from memory even if the snapshot misses the write. The drill needs an explicit flush
 before the server acknowledges the upload.
 
+2026-12-25. A store fault at every write of a prune found that a transaction stopped after its delete
+could not be resumed: the active review still expected the member among the retained ones, although its
+own collection had already recorded the tombstone
+(`cli/nagarectl/src/Nagare/Inventory/Plan/Validation.hs`). The check now defers to the tombstone.
 
 ## Decision Log
 
@@ -177,6 +187,10 @@ with no evidence document of its own still cannot be restored.
 2026-12-25. Infrastructure teardown refuses while any claim, volume, snapshot or Google copy of the
 context remains. After the cloud scope is retired the cluster may be gone, so only Google's lists are
 checked. `storage csi-status` lists Google copies that no cluster object names.
+
+2026-12-25. The drill takes the project as well as the context and refuses when they differ, because it
+applies every review without asking again. It reaches the application by name at the VM's address, so the
+disposable context needs no public DNS.
 
 ## Outcomes & Retrospective
 
