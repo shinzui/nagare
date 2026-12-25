@@ -159,6 +159,7 @@ library
     Nagare.Inventory.Adapters.AppDatabaseSessions
     Nagare.Inventory.Adapters.Artifact
     Nagare.Inventory.Adapters.ArtifactRuntime
+    Nagare.Inventory.Adapters.AttachedDisks
     Nagare.Inventory.Adapters.Broker
     Nagare.Inventory.Adapters.BrokerRuntime
     Nagare.Inventory.Adapters.Cache
@@ -223,6 +224,7 @@ library
     Nagare.Inventory.Components.CloudflareTunnel
     Nagare.Inventory.Components.CloudflareZone
     Nagare.Inventory.Components.ControllerImage
+    Nagare.Inventory.Components.CsiSnapshots
     Nagare.Inventory.Components.LifecycleEvents
     Nagare.Inventory.Components.LocalObjectStore
     Nagare.Inventory.Components.Observability
@@ -343,6 +345,7 @@ library
     Nagare.Ops.CloudflareTunnel
     Nagare.Ops.ClusterGuard
     Nagare.Ops.ContextGuard
+    Nagare.Ops.CsiSnapshots
     Nagare.Ops.Doctor
     Nagare.Ops.Domains
     Nagare.Ops.LostVm
@@ -544,6 +547,7 @@ executable nagarectl
     Nagare.Cli.Bootstrap.Cloud
     Nagare.Cli.Bootstrap.CloudflareZone
     Nagare.Cli.Bootstrap.CsiIdentity
+    Nagare.Cli.Bootstrap.CsiSnapshots
     Nagare.Cli.Bootstrap.Foundation
     Nagare.Cli.Bootstrap.Host
     Nagare.Cli.Bootstrap.Image
@@ -660,6 +664,7 @@ executable nagarectl
     Nagare.Cli.Runtime.Config
     Nagare.Cli.Runtime.Context
     Nagare.Cli.Runtime.ContextReview
+    Nagare.Cli.Runtime.CsiSnapshots
     Nagare.Cli.Runtime.Deployer
     Nagare.Cli.Runtime.Error
     Nagare.Cli.Runtime.Guards
@@ -749,6 +754,7 @@ test-suite nagarectl-test
     ContentRouteSpec
     ContextReviewSpec
     CsiCloudAccessSpec
+    CsiSnapshotsSpec
     DataFenceSpec
     DomainBindingSpec
     EventsBackupSpec

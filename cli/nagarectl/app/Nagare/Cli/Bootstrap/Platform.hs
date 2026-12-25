@@ -13,6 +13,7 @@ import Data.Generics.Labels ()
 import Data.List.NonEmpty qualified as NE
 import Data.Map qualified as Map
 import Data.Text qualified as T
+import Nagare.Cli.Bootstrap.CsiSnapshots (compilePlatformCsiSnapshots)
 import Nagare.Cli.Move.Carry (withGrantedMovedRoutes)
 import Nagare.Cli.Runtime.Cluster (guardKubernetesContext)
 import Nagare.Cli.Runtime.Error (dieT)
@@ -453,8 +454,9 @@ buildPlatformCandidate current active paths workspace snapshot = do
             foundation
             metricsRelease
       else pure Nothing
+  (csiScopes, csiNative) <- compilePlatformCsiSnapshots active root cluster snapshot
   let (tunnelScopes, tunnelNative) = maybe ([], Map.empty) (\(scope, members) -> ([scope], members)) tunnel
-      nativeMaps = [baseNative, orderedObservabilityNative, extraNative, secretNative, cacheNative, localNative, adminApiNative, lifecycleNative, tunnelNative]
+      nativeMaps = [baseNative, orderedObservabilityNative, extraNative, secretNative, cacheNative, localNative, adminApiNative, lifecycleNative, tunnelNative, csiNative]
       native = Map.unions nativeMaps
   unless
     (Map.size native == sum (map Map.size nativeMaps))
@@ -463,7 +465,7 @@ buildPlatformCandidate current active paths workspace snapshot = do
   carriedAdminApi <- traverse (\scope -> withGrantedMovedRoutes active snapshot (scope, Map.empty)) adminApiScopes
   let carriedAdminApiScopes = map fst carriedAdminApi
       nativeWithRoutes = Map.union native (Map.unions (map snd carriedAdminApi))
-  extra <- case orderedObservabilityScopes <> [observabilityExtra, secretScope] <> cacheScopes <> carriedAdminApiScopes <> lifecycleScopes <> tunnelScopes of
+  extra <- case orderedObservabilityScopes <> [observabilityExtra, secretScope] <> cacheScopes <> carriedAdminApiScopes <> lifecycleScopes <> tunnelScopes <> csiScopes of
     firstScope : remaining -> pure (ResourceInventory.ReplaceScope firstScope NE.:| map ResourceInventory.ReplaceScope remaining)
     [] -> dieT "pinned bootstrap component set is empty"
   let kubeconfigEdges =

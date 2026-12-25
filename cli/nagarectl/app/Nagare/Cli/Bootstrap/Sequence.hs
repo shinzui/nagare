@@ -9,6 +9,7 @@ import Data.Text qualified as T
 import Nagare.Access.ProtectedRouteRefresh (refreshAcceptedProtectedRoutes)
 import Nagare.Cli.Bootstrap.Cloud (buildCloudStageCandidate)
 import Nagare.Cli.Bootstrap.CloudflareZone (buildCloudflareZoneStageCandidate)
+import Nagare.Cli.Bootstrap.CsiSnapshots (buildCsiSnapshotCrdStageCandidate)
 import Nagare.Cli.Bootstrap.Host
   ( buildHostStageCandidate
   , buildKubeconfigStageCandidate
@@ -73,13 +74,14 @@ planNextStage mode takeOver active paths workspace identity output = do
         Just candidate -> plan ingress snapshot candidate
         Nothing -> afterCloud ingress snapshot
   where
-    plan ingress snapshot candidate
+    plan = planWith (inventoryPlanRegistry active workspace)
+    planWith registry ingress snapshot candidate
       | mode == ReleaseTransition && not takeOver =
-          afterForeignOwnerPreflight (platformRefusal ingress snapshot) (planStage candidate) >>= either dieT pure
-      | otherwise = planStage candidate
-    planStage candidate =
+          afterForeignOwnerPreflight (platformRefusal ingress snapshot) (planStage registry candidate) >>= either dieT pure
+      | otherwise = planStage registry candidate
+    planStage registry candidate =
       Inventory.planInventoryCandidateWithPayloadIdentity
-        (inventoryPlanRegistry active workspace)
+        registry
         identity
         active
         candidate
@@ -144,6 +146,12 @@ planNextStage mode takeOver active paths workspace identity output = do
       zoneStage <- buildCloudflareZoneStageCandidate ingress active workspace snapshot
       case zoneStage of
         Just candidate -> plan ingress snapshot candidate
+        Nothing -> afterZone ingress snapshot
+    afterZone ingress snapshot = do
+      cluster <- either dieT pure (Resource.mintResourceId <$> Resource.mkScopeId Resource.Platform "cluster" <*> Resource.mkLogicalKey "cluster" <*> Resource.mkName "cluster")
+      csiStage <- buildCsiSnapshotCrdStageCandidate active workspace cluster snapshot
+      case csiStage of
+        Just (candidate, native) -> planWith (inventoryPlanRegistryWithNative active workspace native) ingress snapshot candidate
         Nothing -> do
           (candidate, native, droppedRoutes) <- platformStage ingress snapshot
           (bundle, digest) <-

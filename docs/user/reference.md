@@ -570,6 +570,7 @@ volume *before* the Service.
 | Command | Does |
 | --- | --- |
 | `nagarectl storage list APP` | List the app's volumes: volume name, PVC name, size, bound status, node path (`MISSING` if a declared volume has no PVC yet). |
+| `nagarectl storage csi-status` | Report whether the context's opt-in disk snapshot driver is `disabled`, `pending`, `ready` or `degraded`, with each failed check. Exits 1 when degraded. `doctor` and `server status` show the same result as one line once the context asked for the driver. |
 | `nagarectl storage inspect APP VOLUME` | `kubectl describe` the volume's PVC in detail. |
 | `nagarectl storage snapshot APP VOLUME --snapshot-id ID --save-plan DIR [--expires-at UTC] [--bucket B]` | Save a reviewed, create-only archive and checksum receipt Job for an accepted PVC. The default expiry policy is `retain`; `--expires-at` uses `YYYY-MM-DDTHH:MM:SSZ`. Apply with `inventory apply DIR --yes`. `--dry-run` prints a read-only legacy Job preview. |
 | `nagarectl storage restore APP VOLUME BACKUP_ID --restore-id ID --save-plan DIR [--bucket B]` | Save a reviewed scratch PVC and Job from an accepted, unexpired snapshot receipt. Apply with `inventory apply DIR --yes`. Live `--into-live` is unavailable; `--dry-run` prints the older read-only preview. |

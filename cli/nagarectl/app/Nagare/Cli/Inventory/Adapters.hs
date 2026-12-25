@@ -60,6 +60,7 @@ import Nagare.Inventory.Adapters.ArtifactRuntime
       )
   , mkArtifactRuntimeOps
   )
+import Nagare.Inventory.Adapters.AttachedDisks (DiskAttachmentGuard (..), attachmentRegistrations, guardAttachedDisks)
 import Nagare.Inventory.Adapters.Broker
   ( TopicBinding
   , mkTopicAdapter
@@ -78,6 +79,7 @@ import Nagare.Inventory.Adapters.Cloudflare
   , mkCloudflareAdapter
   )
 import Nagare.Inventory.Adapters.CloudflareRuntime qualified as CloudflareRuntime
+import Nagare.Inventory.Adapters.FoundationRuntime (GcloudRunner (gcloudCapture), realGcloudRunner)
 import Nagare.Inventory.Adapters.Helm (mkHelmAdapter)
 import Nagare.Inventory.Adapters.HelmRuntime
   ( HelmRuntimeConfig (..)
@@ -638,4 +640,18 @@ inventoryPulumiAdapterWithCollections collected collectingPhysical active worksp
           , runtimeRegistrations = allRegistrations
           , runtimeCollectionPhysical = collectingPhysical
           }
-  pure (mkPulumiAdapter allRegistrations (mkPulumiRuntimeOps config))
+      -- EP-299: with the disk CSI driver declared, no cloud change may detach a disk.
+      withDiskGuard = case attachmentRegistrations allRegistrations of
+        Just (vm, dataDisk)
+          | csiCloudDeclared (foundationCsiPhase active scopes) ->
+              guardAttachedDisks
+                DiskAttachmentGuard
+                  { instanceMember = vm
+                  , dataDiskMember = dataDisk
+                  , readInstance =
+                      gcloudCapture
+                        realGcloudRunner
+                        ["compute", "instances", "describe", T.unpack (profile ^. #instanceName), "--zone=" <> T.unpack (profile ^. #zone), "--project=" <> T.unpack (profile ^. #project), "--format=json"]
+                  }
+        _ -> id
+  pure (mkPulumiAdapter allRegistrations (withDiskGuard (mkPulumiRuntimeOps config)))

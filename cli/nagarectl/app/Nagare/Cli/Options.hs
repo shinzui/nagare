@@ -638,6 +638,8 @@ data SecretCommand
 -- extends this with a @StorageSnapshot@ constructor (Integration Point IP5).
 data StorageCommand
   = StorageList StoreCommonOpts
+  | -- | EP-299: the disk snapshot capability of the context.
+    StorageCsiStatus
   | -- | VOLUME
     StorageInspect StoreCommonOpts String
   | -- | VOLUME, --bucket, --expires-at, --snapshot-id, --save-plan, --dry-run

@@ -23,6 +23,7 @@ import Nagare.Cli.Inventory.Planning
 import Nagare.Cli.Inventory.Rebuild (offlineStore)
 import Nagare.Cli.Options (StorageCommand (..))
 import Nagare.Cli.Runtime.Cluster (guardKubernetesContext)
+import Nagare.Cli.Runtime.CsiSnapshots (gatherCsiStatus)
 import Nagare.Cli.Runtime.Error (dieT)
 import Nagare.Cli.Runtime.ObjectStore (resolveStoreBackend)
 import Nagare.Cli.Runtime.Target
@@ -111,6 +112,7 @@ import Nagare.Inventory.VolumePrune
   )
 import Nagare.Inventory.VolumeRestore (compileVolumeRestoreScopeWithPins)
 import Nagare.Inventory.VolumeRestoreSource (verifyVolumeBackupObjects)
+import Nagare.Ops.CsiSnapshots (CsiState (CsiDegraded), renderCsiStatus)
 import Nagare.Resource.Inventory qualified as ResourceInventory
 import Nagare.Resource.Reference qualified as ResourceReference
 import Nagare.Resource.Types qualified as Resource
@@ -119,10 +121,15 @@ import Nagare.Storage.List (runStorageList)
 import Nagare.Storage.Restore (previewStorageRestore)
 import Nagare.Storage.Snapshot (previewSnapshot)
 import Nagare.Target (contextNameText)
+import System.Exit (exitFailure)
 
 runStorage :: Maybe String -> StorageCommand -> IO ()
 runStorage mctx = \case
   StorageList copts -> resolveStorageDep copts >>= runStorageList
+  StorageCsiStatus -> do
+    status <- activeTarget mctx >>= gatherCsiStatus >>= either dieT pure
+    TIO.putStr (renderCsiStatus status)
+    when (status ^. #state == CsiDegraded) exitFailure
   StorageInspect copts vol -> do
     dep <- resolveStorageDep copts
     runStorageInspect dep (T.pack vol)

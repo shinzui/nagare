@@ -290,6 +290,13 @@ transitionTable =
     (platformScope 7 "lifecycle-events" NotInLocalContext)
       { move = "planned in its stage when the context has it; the target payload's admin API release image, so a new image rolls the worker Deployment; its feed and delivery state stay in the store"
       }
+  , -- EP-299: opt in per context with NAGARE_CSI_SNAPSHOTS_ENABLED=1, cloud only.
+    (platformScope 7 "csi-snapshot-crds" NotInLocalContext)
+      { move = "planned in its own stage before the platform's when the context first has it; kept at its accepted revision after"
+      }
+  , (platformScope 7 "csi-snapshots" NotInLocalContext)
+      { move = "planned in its stage when the context has it; the target payload's driver manifest, so a new image rolls the controllers and the node plugin and moves no volume or snapshot"
+      }
   , -- EP-237: the target payload's releaseImages select the images; the
     -- recorded fixture's two releases ran the same exported images.
     (platformScope 7 "auth" Unchanged)

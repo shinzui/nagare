@@ -10,6 +10,7 @@ module Nagare.Context.Review
   , profileReviewBytes
   , profileReviewContext
   , profileReviewOriginal
+  , profileReviewReplacement
   , profileReviewLocalRoot
   , profileRemovalMarker
   , saveProfileReview
@@ -93,6 +94,9 @@ profileReviewContext = either (error . T.unpack) id . mkContextName . context
 
 profileReviewOriginal :: ProfileReview -> TargetProfile
 profileReviewOriginal = profileFromContextMap . parseContextEnv . original
+
+profileReviewReplacement :: ProfileReview -> Maybe Text
+profileReviewReplacement = replacement
 
 profileReviewLocalRoot :: ProfileReview -> Maybe FilePath
 profileReviewLocalRoot = localHistoryRoot

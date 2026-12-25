@@ -16,6 +16,7 @@ module Nagare.Inventory.Adapters.KubernetesReadiness
   , hasCondition
   , deploymentAvailable
   , statefulSetReady
+  , daemonSetReady
   )
 where
 
@@ -39,6 +40,7 @@ observedReady (Object root) = case (KM.lookup "apiVersion" root, KM.lookup "kind
   (Just (String "networking.internal.knative.dev/v1alpha1"), Just (String "Ingress")) -> knativeReady (Object root)
   (_, Just (String "Deployment")) -> deploymentAvailable (Object root)
   (Just (String "apps/v1"), Just (String "StatefulSet")) -> statefulSetReady (Object root)
+  (Just (String "apps/v1"), Just (String "DaemonSet")) -> daemonSetReady (Object root)
   _ -> True
 observedReady _ = True
 
@@ -173,6 +175,22 @@ statefulSetReady (Object root) = case (KM.lookup "metadata" root, KM.lookup "spe
   _ -> False
 statefulSetReady _ = False
 
+-- | A DaemonSet is ready when its controller has observed this generation, at least one
+-- node runs it, and every pod it wants is updated and available. A DaemonSet that
+-- matches no node reports zero of zero, which is not a working node plugin.
+daemonSetReady :: Value -> Bool
+daemonSetReady (Object root) = fromMaybe False $ do
+  Object metadata <- KM.lookup "metadata" root
+  Object status <- KM.lookup "status" root
+  Number generation <- KM.lookup "generation" metadata
+  Number observed <- KM.lookup "observedGeneration" status
+  let count key = case KM.lookup key status of
+        Just (Number n) -> n
+        _ -> 0
+      desired = count "desiredNumberScheduled"
+  pure (observed == generation && desired > 0 && count "updatedNumberScheduled" == desired && count "numberAvailable" == desired)
+daemonSetReady _ = False
+
 readinessForAddress :: ProviderAddress -> Value -> Maybe Bool
 readinessForAddress address value = case address of
   Kubernetes _ "batch" kind _ _ | nameText kind == "job" -> Just (jobCompleted value)
@@ -184,4 +202,5 @@ readinessForAddress address value = case address of
   Kubernetes _ "networking.internal.knative.dev" kind _ _ | nameText kind == "ingress" -> Just (knativeReady value)
   Kubernetes _ "apps" kind _ _ | nameText kind == "deployment" -> Just (deploymentAvailable value)
   Kubernetes _ "apps" kind _ _ | nameText kind == "statefulset" -> Just (statefulSetReady value)
+  Kubernetes _ "apps" kind _ _ | nameText kind == "daemonset" -> Just (daemonSetReady value)
   _ -> Nothing

@@ -21,6 +21,8 @@ supportedUpdateKinds =
   , ("", "resourcequota")
   , ("apps", "deployment")
   , ("apps", "statefulset")
+  , -- EP-299: the persistent disk CSI node plugin.
+    ("apps", "daemonset")
   , ("serving.knative.dev", "service")
   , -- EP-246: a carried route takes Knative's per-route TLS opt-out in place.
     ("serving.knative.dev", "domainmapping")
@@ -52,4 +54,5 @@ readinessKinds =
     ("networking.internal.knative.dev", "ingress")
   , ("apps", "deployment")
   , ("apps", "statefulset")
+  , ("apps", "daemonset")
   ]

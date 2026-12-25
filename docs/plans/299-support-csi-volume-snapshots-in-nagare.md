@@ -64,8 +64,12 @@ and buys no application disks.
   key rotation and a refused namespace claim are in `cli/nagarectl/test/CsiCloudAccessSpec.hs`,
   `cli/nagarectl/test/InventoryCloudSpec.hs`, `cli/nagarectl/test/Nagare/Test/Delegation.hs` and
   `infra/pulumi/test/`. Google's evaluation of the IAM conditions is proved only by M5.)
-- [ ] M2. Reviewed bootstrap and upgrades install a working snapshot service on k3s and report its
-  health. Contexts that never opted in remain unchanged.
+- [x] M2. Reviewed bootstrap and upgrades install a working snapshot service on k3s and report its
+  health. Contexts that never opted in remain unchanged. (2026-12-25: the compiled scopes, status,
+  dependents and disk guard are in `cli/nagarectl/test/CsiSnapshotsSpec.hs`; the full suite and the
+  Pulumi tests pass. A k3s v1.35.12 API server accepted every object under strict validation and
+  returned each declared field unchanged. The bootstrap stage order itself has no unit test, and no
+  driver pod has run yet: M5 proves both, with the node mounts and the credential exchange.)
 - [ ] M3. A typed application volume provisions a separate disk, keeps its archive protection and
   rejects in-place class changes.
 - [ ] M4. Saved reviews create, inspect, restore and prune exact CSI snapshots with tested recovery
@@ -122,6 +126,21 @@ role bindings and pool providers are read on every cloud stage until the federat
 
 2026-12-25. Pin the driver at v1.29.1. Upstream has GitHub releases v1.30.1 and v1.26.15, but
 `registry.k8s.io` publishes no image for either, and v1.29.1 is the newest it does publish.
+
+2026-12-25. Judge disk attachments in a wrapper around the Pulumi operations
+(`cli/nagarectl/src/Nagare/Inventory/Adapters/AttachedDisks.hs`), active only while the CSI identity is
+declared. It proves `nagare-data` by its recorded Google identity before every cloud change, refuses a
+plan that changes the VM's attachments, and refuses to replace or delete the VM while another disk is
+attached. With no other disk attached, the existing approval for a VM replacement still governs. The
+Pulumi program also ignores `attachedDisks` on that VM, so a refreshed stack does not block later changes.
+
+2026-12-25. The node plugin runs on the control-plane node and drops upstream's `/lib/udev`,
+`/etc/udev` and `/lib/modules` host mounts, which NixOS does not provide at those paths. No host change
+is planned; M5 must show that attached disks still get their `google-*` links.
+
+2026-12-25. Disabling checks live claims, volumes, snapshots and contents, and Google disks and snapshots
+with the context's name prefix, when the review is saved and again when it is applied. The installed
+driver stays, and the status then reads "disabled for new use".
 
 
 ## Outcomes & Retrospective

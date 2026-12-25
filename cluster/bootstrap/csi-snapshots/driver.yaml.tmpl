@@ -1,0 +1,450 @@
+# The Compute Engine persistent disk CSI driver and the snapshot controller (EP-299), for one
+# single-zone k3s node. Derived from the upstream releases named in README.md, with these changes:
+#
+#  - Google access is the federated pd-controller account alone. The controller has a projected
+#    token and a credential configuration, no key, and its NetworkPolicy blocks the metadata
+#    server, so it cannot fall back to the node's account.
+#  - Neither pod uses the host network.
+#  - The node plugin runs on the control-plane node, which is this cluster's only node, and mounts
+#    no host udev rules or kernel modules: NixOS keeps neither at the paths upstream mounts, and
+#    the driver triggers udev through /sys.
+#  - Only zonal disks and standard snapshots: no resizer, data cache, group snapshots or webhooks.
+#  - Disk and snapshot names carry the context's prefix, which the Google grant is conditioned on.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: nagare-csi
+  labels:
+    # The node plugin mounts disks for every pod on the node.
+    pod-security.kubernetes.io/enforce: privileged
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: pd-controller
+  namespace: nagare-csi
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: pd-node
+  namespace: nagare-csi
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: snapshot-controller
+  namespace: nagare-csi
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: pd-controller
+  namespace: nagare-csi
+data:
+  credentials.json: '@CREDENTIALS@'
+  cloud.conf: |
+    [global]
+    project-id = @PROJECT@
+    zone = @ZONE@
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: nagare-csi-pd-controller
+rules:
+  - apiGroups: [""]
+    resources: [persistentvolumes]
+    verbs: [get, list, watch, create, delete, update, patch]
+  - apiGroups: [""]
+    resources: [persistentvolumeclaims]
+    verbs: [get, list, watch, update]
+  - apiGroups: [""]
+    resources: [events]
+    verbs: [list, watch, create, update, patch]
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: [get, list, watch]
+  - apiGroups: [storage.k8s.io]
+    resources: [storageclasses, csinodes, volumeattributesclasses]
+    verbs: [get, list, watch]
+  - apiGroups: [storage.k8s.io]
+    resources: [volumeattachments]
+    verbs: [get, list, watch, update, patch]
+  - apiGroups: [storage.k8s.io]
+    resources: [volumeattachments/status]
+    verbs: [patch]
+  - apiGroups: [snapshot.storage.k8s.io]
+    resources: [volumesnapshotclasses]
+    verbs: [get, list, watch]
+  - apiGroups: [snapshot.storage.k8s.io]
+    resources: [volumesnapshots]
+    verbs: [get, list]
+  - apiGroups: [snapshot.storage.k8s.io]
+    resources: [volumesnapshotcontents]
+    verbs: [get, list, watch, update, patch]
+  - apiGroups: [snapshot.storage.k8s.io]
+    resources: [volumesnapshotcontents/status]
+    verbs: [update, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: nagare-csi-pd-controller
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: nagare-csi-pd-controller
+subjects:
+  - kind: ServiceAccount
+    name: pd-controller
+    namespace: nagare-csi
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: nagare-csi-pd-node
+rules:
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: nagare-csi-pd-node
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: nagare-csi-pd-node
+subjects:
+  - kind: ServiceAccount
+    name: pd-node
+    namespace: nagare-csi
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: nagare-csi-snapshot-controller
+rules:
+  - apiGroups: [""]
+    resources: [persistentvolumes]
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [persistentvolumeclaims]
+    verbs: [get, list, watch, update]
+  - apiGroups: [""]
+    resources: [events]
+    verbs: [list, watch, create, update, patch]
+  - apiGroups: [snapshot.storage.k8s.io]
+    resources: [volumesnapshotclasses]
+    verbs: [get, list, watch]
+  - apiGroups: [snapshot.storage.k8s.io]
+    resources: [volumesnapshotcontents]
+    verbs: [create, get, list, watch, update, delete, patch]
+  - apiGroups: [snapshot.storage.k8s.io]
+    resources: [volumesnapshotcontents/status]
+    verbs: [patch]
+  - apiGroups: [snapshot.storage.k8s.io]
+    resources: [volumesnapshots]
+    verbs: [get, list, watch, update, patch]
+  - apiGroups: [snapshot.storage.k8s.io]
+    resources: [volumesnapshots/status]
+    verbs: [update, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: nagare-csi-snapshot-controller
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: nagare-csi-snapshot-controller
+subjects:
+  - kind: ServiceAccount
+    name: snapshot-controller
+    namespace: nagare-csi
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: leader-election
+  namespace: nagare-csi
+rules:
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [get, watch, list, delete, update, create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: leader-election
+  namespace: nagare-csi
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: leader-election
+subjects:
+  - kind: ServiceAccount
+    name: pd-controller
+    namespace: nagare-csi
+  - kind: ServiceAccount
+    name: snapshot-controller
+    namespace: nagare-csi
+---
+# Kubernetes, DNS and Google's public APIs, but never the VM's metadata server.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: no-node-credentials
+  namespace: nagare-csi
+spec:
+  podSelector:
+    matchExpressions:
+      - {key: app.kubernetes.io/name, operator: In, values: [pd-controller, snapshot-controller]}
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [169.254.0.0/16]
+---
+apiVersion: storage.k8s.io/v1
+kind: CSIDriver
+metadata:
+  name: pd.csi.storage.gke.io
+spec:
+  attachRequired: true
+  podInfoOnMount: false
+---
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: nagare-pd
+provisioner: pd.csi.storage.gke.io
+parameters:
+  type: pd-balanced
+  csi.storage.k8s.io/fstype: ext4
+reclaimPolicy: Delete
+allowVolumeExpansion: false
+volumeBindingMode: WaitForFirstConsumer
+allowedTopologies:
+  - matchLabelExpressions:
+      - key: topology.gke.io/zone
+        values: ['@ZONE@']
+---
+apiVersion: snapshot.storage.k8s.io/v1
+kind: VolumeSnapshotClass
+metadata:
+  name: nagare-pd-snapshot
+driver: pd.csi.storage.gke.io
+deletionPolicy: Delete
+parameters:
+  snapshot-type: snapshots
+  storage-locations: '@REGION@'
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: snapshot-controller
+  namespace: nagare-csi
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  # The controller exits when the snapshot APIs stay unavailable for 30 seconds.
+  minReadySeconds: 35
+  selector:
+    matchLabels: {app.kubernetes.io/name: snapshot-controller}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: snapshot-controller}
+    spec:
+      serviceAccountName: snapshot-controller
+      nodeSelector: {kubernetes.io/os: linux}
+      containers:
+        - name: snapshot-controller
+          image: registry.k8s.io/sig-storage/snapshot-controller@sha256:d3c3893704c86f0fe428a6429c705b7103a653bea151db0fc5ab0fdb25bb2290
+          args:
+            - --v=2
+            - --leader-election=true
+            - --leader-election-namespace=nagare-csi
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {memory: 256Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pd-controller
+  namespace: nagare-csi
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app.kubernetes.io/name: pd-controller}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: pd-controller}
+      annotations:
+        # The driver reads its configuration once, at start.
+        nagare.dev/config-digest: '@CONFIG_DIGEST@'
+    spec:
+      serviceAccountName: pd-controller
+      nodeSelector: {kubernetes.io/os: linux}
+      containers:
+        - name: csi-provisioner
+          image: registry.k8s.io/sig-storage/csi-provisioner@sha256:9e76a2c599ffd7a66f08feeb62ddec61e3545eaa442f8f8f6a495569c0b06829
+          args:
+            - --v=2
+            - --csi-address=/csi/csi.sock
+            - --leader-election
+            - --leader-election-namespace=nagare-csi
+            - --timeout=250s
+            - --extra-create-metadata
+            - --default-fstype=ext4
+            - --controller-publish-readonly=true
+            - '--volume-name-prefix=@RESOURCE_PREFIX@'
+          resources: &sidecar
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {memory: 256Mi}
+          securityContext: &unprivileged
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts: &socket
+            - {name: socket, mountPath: /csi}
+        - name: csi-attacher
+          image: registry.k8s.io/sig-storage/csi-attacher@sha256:b398d0f5a30202b5261412023b24057bc5a493d8b2b5dad25ebf5c89966e1559
+          args:
+            - --v=2
+            - --csi-address=/csi/csi.sock
+            - --leader-election
+            - --leader-election-namespace=nagare-csi
+            - --timeout=250s
+          resources: *sidecar
+          securityContext: *unprivileged
+          volumeMounts: *socket
+        - name: csi-snapshotter
+          image: registry.k8s.io/sig-storage/csi-snapshotter@sha256:b534b99edb61a5f95e297da8e2a133d36e27ad098e2f643393986e86f093d425
+          args:
+            - --v=2
+            - --csi-address=/csi/csi.sock
+            - --leader-election
+            - --leader-election-namespace=nagare-csi
+            - --timeout=300s
+            - --retry-interval-max=60s
+            - '--snapshot-name-prefix=@RESOURCE_PREFIX@'
+          resources: *sidecar
+          securityContext: *unprivileged
+          volumeMounts: *socket
+        - name: pd-driver
+          image: registry.k8s.io/cloud-provider-gcp/gcp-compute-persistent-disk-csi-driver@sha256:d62e125a2a38603d2164d7c2c4680817ca3b90ff2726d1e3f6775ee01e6de394
+          command: [/gce-pd-csi-driver]
+          args:
+            - --v=4
+            - --endpoint=unix:/csi/csi.sock
+            - --run-node-service=false
+            - --cloud-config=/etc/nagare/cloud.conf
+            - --fail-close-on-auth-error
+          env:
+            - {name: GOOGLE_APPLICATION_CREDENTIALS, value: /var/run/nagare/identity/credentials.json}
+          resources: *sidecar
+          securityContext: *unprivileged
+          volumeMounts:
+            - {name: socket, mountPath: /csi}
+            - {name: config, mountPath: /etc/nagare, readOnly: true}
+            - {name: identity, mountPath: /var/run/nagare/identity, readOnly: true}
+      volumes:
+        - name: socket
+          emptyDir: {}
+        - name: config
+          configMap:
+            name: pd-controller
+            items: [{key: cloud.conf, path: cloud.conf}]
+        - name: identity
+          projected:
+            sources:
+              - configMap:
+                  name: pd-controller
+                  items: [{key: credentials.json, path: credentials.json}]
+              - serviceAccountToken:
+                  audience: '@TOKEN_AUDIENCE@'
+                  expirationSeconds: 3600
+                  path: token
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: pd-node
+  namespace: nagare-csi
+spec:
+  selector:
+    matchLabels: {app.kubernetes.io/name: pd-node}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: pd-node}
+    spec:
+      serviceAccountName: pd-node
+      priorityClassName: system-node-critical
+      nodeSelector: {kubernetes.io/os: linux}
+      tolerations: [{operator: Exists}]
+      containers:
+        - name: node-driver-registrar
+          image: registry.k8s.io/sig-storage/csi-node-driver-registrar@sha256:f847fb218cdf1d0f0fa79772ca6f46e11d25635eb49c06efb5dccd00b5245ef5
+          args:
+            - --v=2
+            - --csi-address=/csi/csi.sock
+            - --kubelet-registration-path=/var/lib/kubelet/plugins/pd.csi.storage.gke.io/csi.sock
+            - --http-endpoint=:9931
+          ports: [{name: healthz, containerPort: 9931}]
+          # Ready means the kubelet can reach the registration socket.
+          readinessProbe:
+            httpGet: {path: /healthz, port: healthz}
+            periodSeconds: 5
+            timeoutSeconds: 2
+          env:
+            - {name: KUBE_NODE_NAME, valueFrom: {fieldRef: {fieldPath: spec.nodeName}}}
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {memory: 128Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: plugin, mountPath: /csi}
+            - {name: registration, mountPath: /registration}
+        - name: pd-driver
+          image: registry.k8s.io/cloud-provider-gcp/gcp-compute-persistent-disk-csi-driver@sha256:d62e125a2a38603d2164d7c2c4680817ca3b90ff2726d1e3f6775ee01e6de394
+          command: [/gce-pd-csi-driver]
+          args:
+            - --v=4
+            - --endpoint=unix:/csi/csi.sock
+            - --run-controller-service=false
+            - --node-name=$(KUBE_NODE_NAME)
+          env:
+            - {name: KUBE_NODE_NAME, valueFrom: {fieldRef: {fieldPath: spec.nodeName}}}
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {memory: 256Mi}
+          # Formats and mounts disks in the host's mount namespace.
+          securityContext: {privileged: true}
+          volumeMounts:
+            - {name: plugin, mountPath: /csi}
+            - {name: kubelet-csi, mountPath: /var/lib/kubelet/plugins/kubernetes.io/csi, mountPropagation: Bidirectional}
+            - {name: kubelet-pods, mountPath: /var/lib/kubelet/pods, mountPropagation: Bidirectional}
+            - {name: dev, mountPath: /dev}
+            - {name: udev, mountPath: /run/udev}
+            - {name: sys, mountPath: /sys}
+      volumes:
+        - {name: registration, hostPath: {path: /var/lib/kubelet/plugins_registry, type: Directory}}
+        - {name: plugin, hostPath: {path: /var/lib/kubelet/plugins/pd.csi.storage.gke.io, type: DirectoryOrCreate}}
+        - {name: kubelet-csi, hostPath: {path: /var/lib/kubelet/plugins/kubernetes.io/csi, type: DirectoryOrCreate}}
+        - {name: kubelet-pods, hostPath: {path: /var/lib/kubelet/pods, type: Directory}}
+        - {name: dev, hostPath: {path: /dev, type: Directory}}
+        - {name: udev, hostPath: {path: /run/udev, type: Directory}}
+        - {name: sys, hostPath: {path: /sys, type: Directory}}

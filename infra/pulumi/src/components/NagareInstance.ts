@@ -25,6 +25,9 @@ export interface NagareInstanceArgs {
      *  pd-standard). Changing this against a live VM forces a REPLACEMENT —
      *  GCE cannot convert a boot disk's type in place. */
     bootDiskType: string;
+    /** EP-299: the disk CSI driver attaches further disks to this VM. A refreshed
+     *  stack records them, and Pulumi would then plan to detach them. */
+    externallyAttachedDisks?: boolean;
 }
 
 export class NagareInstance extends pulumi.ComponentResource {
@@ -90,7 +93,7 @@ export class NagareInstance extends pulumi.ComponentResource {
             //
             // The data disk must survive the VM. Leave it out of the
             // instance lifecycle: it is its own gcp.compute.Disk resource.
-        }, { parent: this }) : undefined;
+        }, { parent: this, ignoreChanges: args.externallyAttachedDisks ? ["attachedDisks"] : [] }) : undefined;
 
         this.registerOutputs({});
     }

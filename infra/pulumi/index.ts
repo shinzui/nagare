@@ -161,6 +161,7 @@ const perimeter = new NagarePerimeter(
         vmDeletionProtection: vmDeletionProtectionCfg,
         bootDiskSizeGb: bootDiskSizeGbCfg,
         bootDiskType: bootDiskTypeCfg,
+        externallyAttachedDisks: csiSnapshotsCfg !== undefined,
     },
     { dependsOn: apiServices },
 );

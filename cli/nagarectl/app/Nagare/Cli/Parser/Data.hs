@@ -275,6 +275,9 @@ storageSubparser =
             (progDesc "List an app's volumes and their PVC status")
         )
         <> command
+          "csi-status"
+          (info (pure (Storage StorageCsiStatus) <**> helper) (progDesc "Report whether this context's disk snapshot driver is disabled, pending, ready or degraded"))
+        <> command
           "inspect"
           ( info
               ( Storage

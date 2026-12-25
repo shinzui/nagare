@@ -362,18 +362,18 @@ waitForReadiness config address = case address of
     pure $ case result of
       Right (ExitSuccess, _, _) -> AdapterEffectCompleted
       _ -> AdapterEffectAmbiguous "Kubernetes Deployment did not prove availability; reobserve before retry"
-  Kubernetes _ "apps" kind namespace name | nameText kind == "statefulset" -> do
+  Kubernetes _ "apps" kind namespace name | nameText kind `elem` ["statefulset", "daemonset"] -> do
     result <-
       invoke
         config
-        ( ["rollout", "status", "statefulset/" <> T.unpack (nameText name)]
+        ( ["rollout", "status", T.unpack (nameText kind) <> "/" <> T.unpack (nameText name)]
             <> namespaceArgs namespace
             <> ["--timeout=300s"]
         )
         ""
     pure $ case result of
       Right (ExitSuccess, _, _) -> AdapterEffectCompleted
-      _ -> AdapterEffectAmbiguous "Kubernetes StatefulSet did not prove readiness; reobserve before retry"
+      _ -> AdapterEffectAmbiguous ("Kubernetes " <> (if nameText kind == "daemonset" then "DaemonSet" else "StatefulSet") <> " did not prove readiness; reobserve before retry")
   _ -> pure AdapterEffectCompleted
   where
     waitCondition condition = waitFor ("condition=" <> condition)

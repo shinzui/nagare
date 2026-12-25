@@ -43,6 +43,8 @@ export interface NagarePerimeterArgs {
     /** EP-99: boot disk type (default pd-balanced). Changing this against a
      *  live VM forces an instance replacement. */
     bootDiskType: string;
+    /** The disk CSI driver attaches further disks to the VM (EP-299). */
+    externallyAttachedDisks?: boolean;
 }
 
 export class NagarePerimeter extends pulumi.ComponentResource {
@@ -237,6 +239,7 @@ export class NagarePerimeter extends pulumi.ComponentResource {
                 deletionProtection: args.vmDeletionProtection,
                 bootDiskSizeGb: args.bootDiskSizeGb,
                 bootDiskType: args.bootDiskType,
+                externallyAttachedDisks: args.externallyAttachedDisks,
             }, { parent: this }) : undefined;
         }
 

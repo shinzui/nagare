@@ -33,6 +33,7 @@ import Nagare.Cli.Platform.InfrastructureReview
   )
 import Nagare.Cli.Runtime.Cleanup (saveReviewedReleaseCleanup)
 import Nagare.Cli.Runtime.CloudTeardown (saveReviewedCloudTeardown)
+import Nagare.Cli.Runtime.CsiSnapshots (csiSnapshotProbes)
 import Nagare.Cli.Runtime.Error (dieT)
 import Nagare.Cli.Runtime.Guards (guardLegacyMutationInventory)
 import Nagare.Cli.Runtime.ImageCleanup (saveReviewedImageCleanup)
@@ -81,7 +82,7 @@ runServerStatus mctx o = do
   (_, workspace) <- ensurePulumiForActiveContext mctx
   tp <- activeProfile mctx
   let invOpts = inventoryOptsFor (workspace ^. #pulumiDir) (workspace ^. #scriptsDir </> "iap-ssh.sh") tp & #skipVm .~ o ^. #skipVm
-  probes <- (<>) <$> gatherInventory tp invOpts <*> tunnelConnectorProbes mctx
+  probes <- (\inventory tunnel csi -> inventory <> tunnel <> csi) <$> gatherInventory tp invOpts <*> tunnelConnectorProbes mctx <*> csiSnapshotProbes mctx
   recoveryPoints <- scheduledRecoveryPointProbes mctx
   (_, versionStatus) <- gatherPlatformStatus mctx
   TIO.putStr (renderInventory (probes <> recoveryPoints <> [platformProbe versionStatus]))
@@ -96,7 +97,7 @@ runDoctor mctx o = do
   (_, workspace) <- ensurePulumiForActiveContext mctx
   tp <- activeProfile mctx
   let invOpts = inventoryOptsFor (workspace ^. #pulumiDir) (workspace ^. #scriptsDir </> "iap-ssh.sh") tp & #skipVm .~ o ^. #skipVm
-  probes <- (<>) <$> gatherInventory tp invOpts <*> tunnelConnectorProbes mctx
+  probes <- (\inventory tunnel csi -> inventory <> tunnel <> csi) <$> gatherInventory tp invOpts <*> tunnelConnectorProbes mctx <*> csiSnapshotProbes mctx
   recoveryPoints <- scheduledRecoveryPointProbes mctx
   (_, versionStatus) <- gatherPlatformStatus mctx
   let checks = gradeChecksAt (workspace ^. #root) (workspace ^. #pulumiDir) (workspace ^. #scriptsDir </> "iap-ssh.sh") tp (probes <> recoveryPoints <> [platformProbe versionStatus])

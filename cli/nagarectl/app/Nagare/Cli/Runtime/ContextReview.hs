@@ -11,6 +11,7 @@ import Data.Generics.Labels ()
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import Data.Text.IO qualified as TIO
+import Nagare.Cli.Runtime.CsiSnapshots (requireCsiDisableClear)
 import Nagare.Cli.Runtime.Error (dieT)
 import Nagare.Context.Review
 import Nagare.Dsl.Prelude
@@ -23,6 +24,7 @@ import Nagare.Target
   ( ActiveTarget (ActiveTarget)
   , ContextName
   , InventoryStoreKind (InventoryStoreLocal)
+  , TargetProfile
   , clearCurrentContext
   , contextFilePath
   , parseContextEnv
@@ -42,6 +44,7 @@ saveContextReview name replacement output = do
   selected <- Inventory.selectFoundationStore (ActiveTarget name profile) >>= either (dieT . T.pack . show) pure
   (selectedRoot, headValue) <- observe selected >>= either dieT pure
   safeReplacement <- traverse (either dieT pure . renderProfileReplacementPreserving original . profileFromContextMap . parseContextEnv) replacement
+  whenDisablingCsi profile safeReplacement (requireCsiDisableClear (ActiveTarget name profile)) >>= either dieT pure
   request <- newProfileRequest
   review <- either dieT pure (prepareProfileReview request name location original safeReplacement selectedRoot headValue)
   saveProfileReview output review >>= either dieT pure
@@ -74,6 +77,9 @@ runContextReview restoring input yes = do
                 (selectedRoot == profileReviewLocalRoot review)
                 (Left "context history authority or local state root changed since review")
               pure headValue
+  -- A disk may have been made since the review was saved.
+  unless restoring $
+    whenDisablingCsi (profileReviewOriginal review) (profileReviewReplacement review) (requireCsiDisableClear authority) >>= either dieT pure
   location <- contextFilePath name >>= makeAbsolute
   (if restoring then restoreProfileReview else applyProfileReview) location check review >>= either dieT pure
   exists <- doesPathExist location
@@ -81,6 +87,12 @@ runContextReview restoring input yes = do
     current <- readCurrentContext
     when (current == Just name) clearCurrentContext
   TIO.putStrLn (if restoring then "Restored the original local context profile" else "Local context review completed; replay preserves its historical result")
+
+-- | Run the check only when the replacement turns CSI snapshots off.
+whenDisablingCsi :: TargetProfile -> Maybe Text -> IO (Either Text ()) -> IO (Either Text ())
+whenDisablingCsi before replacement check
+  | before ^. #csiSnapshotsEnabled, Just after <- replacement, not (profileFromContextMap (parseContextEnv after) ^. #csiSnapshotsEnabled) = check
+  | otherwise = pure (Right ())
 
 guardRemovedContext :: ContextName -> IO ()
 guardRemovedContext name = do

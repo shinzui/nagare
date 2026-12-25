@@ -170,7 +170,9 @@ kindTable =
   , inLine ("rbac.authorization.k8s.io", "rolebinding") fixed NoReadiness
   , inLine ("rbac.authorization.k8s.io", "clusterrole") updatable NoReadiness
   , -- Platform bootstrap kinds are not in release line (b).
-    platform ("apiextensions.k8s.io", "customresourcedefinition") CanBeUnready
+    -- EP-299: the persistent disk CSI node plugin.
+    (platform ("apps", "daemonset") CanBeUnready) {actions = updatable}
+  , platform ("apiextensions.k8s.io", "customresourcedefinition") CanBeUnready
   , (platform ("cert-manager.io", "certificate") CanBeUnready) {actions = KindCollect : fixed}
   , -- EP-285: a content route's Kourier Ingress. Its controller is net-kourier,
     -- whose semantics RES-4 did not record; the content route's native run

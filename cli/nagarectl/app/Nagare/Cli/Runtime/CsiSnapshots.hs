@@ -1,0 +1,113 @@
+-- | Runtime / CsiSnapshots. Executable-private CLI boundary.
+module Nagare.Cli.Runtime.CsiSnapshots
+  ( gatherCsiStatus
+  , csiSnapshotProbes
+  , requireCsiDisableClear
+  )
+where
+
+import Control.Concurrent.Async (Concurrently (..))
+import Data.ByteString (ByteString)
+import Data.Generics.Labels ()
+import Data.Map.Strict qualified as Map
+import Data.Text qualified as T
+import Data.Text.Encoding qualified as TE
+import Nagare.Cli.Runtime.Cluster (guardKubernetesContext)
+import Nagare.Cli.Runtime.Error (dieT)
+import Nagare.Cli.Runtime.Target (activeTarget)
+import Nagare.Dsl.Prelude
+import Nagare.Inventory.Command qualified as Inventory
+import Nagare.Inventory.Components.CsiSnapshots (csiSnapshotClassName, csiSnapshotsScopeId, csiStorageClassName)
+import Nagare.Inventory.CsiCloudAccess (csiNamespace, csiResourcePrefix)
+import Nagare.Inventory.KubernetesTransport (KubernetesRuntimeConfig (..), invokeKubectl)
+import Nagare.Inventory.Store (HeadManifest (..), readHead)
+import Nagare.Ops.CsiSnapshots
+import Nagare.Ops.Probe (Probe, captureTool)
+import Nagare.Resource.Types qualified as Resource
+import Nagare.Target (ActiveTarget, Mode (Cloud), contextNameText)
+import System.Exit (ExitCode (ExitSuccess))
+
+-- | Whether the accepted head has the driver. A local context never does.
+installed :: ActiveTarget -> IO (Either Text Bool)
+installed active
+  | active ^. #profile . #mode /= Cloud = pure (Right False)
+  | otherwise = do
+      opened <- Inventory.openTargetStoreReadOnly active
+      observed <- either (pure . Left) readHead opened
+      pure (bimap (T.pack . show) (maybe False (Map.member csiSnapshotsScopeId . headAccepted)) observed)
+
+kubectlReader :: ActiveTarget -> IO ([String] -> IO (Maybe ByteString))
+kubectlReader active = do
+  let context = contextNameText (active ^. #contextName)
+      clusterGuard = fmap (fmap (const ())) (guardKubernetesContext active)
+  identity <- either dieT pure (Resource.mkContextId context)
+  pure $ \arguments ->
+    invokeKubectl (KubernetesRuntimeConfig identity context clusterGuard) (arguments <> ["--request-timeout=10s"]) "" <&> \case
+      Right (ExitSuccess, body, _) -> Just (TE.encodeUtf8 (T.pack body))
+      _ -> Nothing
+
+gatherCsiStatus :: ActiveTarget -> IO (Either Text CsiStatus)
+gatherCsiStatus active =
+  installed active >>= \case
+    Left reason -> pure (Left ("the accepted inventory could not be read: " <> reason))
+    Right False -> pure (Right (assess Nothing))
+    Right True -> do
+      kubectl <- kubectlReader active
+      let named arguments = Concurrently (kubectl (["get"] <> arguments <> ["-o", "json"]))
+          ours kind name = named [kind, name, "-n", T.unpack csiNamespace]
+      observed <-
+        runConcurrently $
+          CsiObservation
+            <$> Concurrently (kubectl ["get", "--raw", "/apis/snapshot.storage.k8s.io/v1"])
+            <*> ours "deployments.apps" "pd-controller"
+            <*> ours "deployments.apps" "snapshot-controller"
+            <*> ours "daemonsets.apps" "pd-node"
+            <*> named ["csinodes.storage.k8s.io"]
+            <*> named ["nodes"]
+            <*> named ["storageclasses.storage.k8s.io", T.unpack csiStorageClassName]
+            <*> named ["volumesnapshotclasses.snapshot.storage.k8s.io", T.unpack csiSnapshotClassName]
+      pure (Right (assess (Just observed)))
+  where
+    profile = active ^. #profile
+    assess = assessCsi (profile ^. #csiSnapshotsEnabled) CsiExpectation {region = profile ^. #region, zone = profile ^. #zone}
+
+-- | Doctor's and server status's line; none for a context without the capability.
+csiSnapshotProbes :: Maybe String -> IO [Probe]
+csiSnapshotProbes mctx = do
+  active <- activeTarget mctx
+  either (const []) (maybe [] pure . csiProbe) <$> gatherCsiStatus active
+
+-- | Refuse to turn the capability off while anything still depends on the driver, or
+-- while that cannot be listed. A context that never installed it is not probed.
+requireCsiDisableClear :: ActiveTarget -> IO (Either Text ())
+requireCsiDisableClear active =
+  installed active >>= \case
+    Left reason -> pure (Left ("CSI snapshots cannot be disabled: the accepted inventory could not be read: " <> reason))
+    Right False -> pure (Right ())
+    Right True -> do
+      kubectl <- kubectlReader active
+      let list kind = Concurrently (kubectl ["get", kind, "-A", "-o", "json"])
+          google kind =
+            Concurrently
+              ( captureTool
+                  "gcloud"
+                  [ "compute"
+                  , kind
+                  , "list"
+                  , "--project=" <> T.unpack (active ^. #profile . #project)
+                  , "--filter=name~^" <> T.unpack (csiResourcePrefix (contextNameText (active ^. #contextName))) <> "-"
+                  , "--format=json(name)"
+                  ]
+              )
+      found <-
+        runConcurrently $
+          CsiDependents
+            <$> list "persistentvolumeclaims"
+            <*> list "persistentvolumes"
+            <*> list "volumesnapshots.snapshot.storage.k8s.io"
+            <*> list "volumesnapshotcontents.snapshot.storage.k8s.io"
+            <*> google "disks"
+            <*> google "snapshots"
+      pure $ case csiDependents found of
+        [] -> Right ()
+        blockers -> Left (T.intercalate "\n" ("CSI snapshots cannot be disabled:" : map ("  " <>) blockers))
