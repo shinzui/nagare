@@ -14,6 +14,7 @@ import Nagare.Cli.Options
   , BrokerListOpts (..)
   , BrokerNameOpts (..)
   , Command (..)
+  , CsiChoice (..)
   , DbBackupOpts (..)
   , DbBackupReceiptsOpts (..)
   , DbCommand (..)
@@ -55,10 +56,12 @@ import Options.Applicative
   , option
   , optional
   , progDesc
+  , short
   , strArgument
   , strOption
   , subparser
   , switch
+  , value
   , (<**>)
   )
 
@@ -290,6 +293,19 @@ storageSubparser =
               (progDesc "Show full detail of one volume's PVC")
           )
         <> command
+          "snapshots"
+          ( info
+              ( Storage
+                  <$> ( StorageSnapshots
+                          <$> storeCommonOptsParser
+                          <*> strArgument (metavar "VOLUME" <> help "Volume name")
+                          <*> csiChoiceOpt
+                      )
+                    <**> helper
+              )
+              (progDesc "List a volume's accepted disk snapshots with their status, age, expiry, size and restores (--backend csi)")
+          )
+        <> command
           "snapshot"
           ( info
               ( Storage
@@ -325,6 +341,7 @@ storageSubparser =
                                 )
                             )
                           <*> switch (long "dry-run" <> help "Print a read-only legacy Job preview")
+                          <*> csiChoiceOpt
                       )
                     <**> helper
               )
@@ -362,6 +379,8 @@ storageSubparser =
                                 )
                             )
                           <*> switch (long "scheduled-run" <> help "BACKUP_ID names an accepted scheduled run (its Job UID) instead of a manual snapshot")
+                          <*> csiChoiceOpt
+                          <*> switch (long "verify-upload-probe" <> help "With --backend csi: record the SHA-256 of the drill's fixed file /probe in the restored volume")
                       )
                     <**> helper
               )
@@ -454,12 +473,22 @@ storageSubparser =
                                 <> metavar "DIR"
                                 <> help "Save an exact reviewed pruning plan"
                             )
+                          <*> csiChoiceOpt
                       )
                     <**> helper
               )
               (progDesc "Save expiry-gated exact volume snapshot pruning for separate apply")
           )
     )
+
+-- | EP-299: @--backend csi@ selects disk snapshots; without it a copy is a file archive.
+csiChoiceOpt :: Parser CsiChoice
+csiChoiceOpt = CsiChoice <$> option backend (long "backend" <> metavar "archive|csi" <> value False <> help "Where the volume's copies are kept: archive (default) in the backup bucket, csi as Compute Engine disk snapshots") <*> optional (strOption (long "namespace" <> short 'n' <> metavar "NS" <> help "With --backend csi: act on the accepted APP in this namespace, without its config"))
+  where
+    backend = eitherReader $ \case
+      "archive" -> Right False
+      "csi" -> Right True
+      other -> Left ("unknown backend " <> other <> "; use archive or csi")
 
 dbCmd :: ParserInfo Command
 dbCmd =

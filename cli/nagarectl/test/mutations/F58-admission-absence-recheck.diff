@@ -8,6 +8,6 @@ index d473df26..5b3b88fa 100644
                      Just (ConfirmedAbsent _) -> Right ()
 -                    _ -> Left "a resource reviewed as absent is present or unobserved"
 +                    _ -> Right ()
-         validated <- validationRefusals registry reviewed
+         validated <- (<>) <$> validationRefusals registry reviewed <*> csiRefusals registry reviewed
          case migrationChecked >> sourceChecked of
            Left err -> pure (failure "migration-coverage" err)

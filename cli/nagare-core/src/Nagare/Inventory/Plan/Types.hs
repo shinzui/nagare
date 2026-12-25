@@ -140,7 +140,8 @@ data ObservationRequirements = ObservationRequirements
 
 -- | EP-183 M4: 'ApproveRebuild' carries what the rebuild names, since its
 -- evidence is a confirmed absence that says nothing about the predecessor.
-data LifecycleDecisionKind = ApproveAdoption | ApproveTransfer | ApproveRetirement | ApproveMigration | ApproveCollection | ApproveRebind | ApproveRebuild !RebuildProof
+-- EP-299: 'ApprovePrune' retires and collects one accepted disk snapshot in one review.
+data LifecycleDecisionKind = ApproveAdoption | ApproveTransfer | ApproveRetirement | ApproveMigration | ApproveCollection | ApprovePrune | ApproveRebind | ApproveRebuild !RebuildProof
   deriving stock (Eq, Ord, Show, Generic)
 
 data LifecycleProposal = LifecycleProposal

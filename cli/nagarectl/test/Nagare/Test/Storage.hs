@@ -85,6 +85,7 @@ storageDiscoverTests =
               , status = "Bound"
               , persistentVolumeName = "pvc-abc123"
               , nodePath = ""
+              , storageClass = ""
               }
           ]
   , testCase "extractPVCStatus of empty items is []" $
@@ -103,6 +104,7 @@ storageDiscoverTests =
                 , status = "Bound"
                 , persistentVolumeName = "pvc-abc123"
                 , nodePath = "/var/lib/nagare/local-path/pvc-abc123"
+                , storageClass = "local-path"
                 }
             ]
           out = formatStorageTable "myapp" vols rows

@@ -15,7 +15,7 @@ import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
 import Nagare.Dsl.Prelude
 import Nagare.Dsl.Types (Deployment, namespaceText, serviceNameText, volumeNameText)
-import Nagare.Storage.Discover (pvcName)
+import Nagare.Storage.Discover (csiEligible, listAppPVCs, pvcName)
 import System.Exit (exitFailure)
 import System.IO (stderr)
 
@@ -32,7 +32,13 @@ runStorageInspect dep volume = do
         stderr
         ("nagarectl: app " <> app <> " declares no volume named '" <> volume <> "'")
       exitFailure
-    else
+    else do
       run_ $
         cmd "kubectl"
           & addArgs ["describe", "pvc", T.unpack (pvcName app volume), "-n", T.unpack ns]
+      rows <- listAppPVCs ns app
+      TIO.putStrLn $ case [row | Right found <- [rows], row <- found, row ^. #volume == volume] of
+        [row]
+          | csiEligible row -> "CSI snapshots: eligible (storage snapshot " <> app <> " " <> volume <> " --backend csi)"
+          | otherwise -> "CSI snapshots: not eligible (class " <> row ^. #storageClass <> ", " <> row ^. #status <> "); the archive backend applies"
+        _ -> "CSI snapshots: unknown; the claim could not be read"

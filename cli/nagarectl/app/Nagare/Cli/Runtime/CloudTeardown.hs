@@ -10,6 +10,7 @@ import Data.Text.IO qualified as TIO
 import Nagare.Cli.Inventory.CloudHistory (requireCloudCollectionProtocol)
 import Nagare.Cli.Inventory.Planning (inventoryPlanRegistry)
 import Nagare.Cli.Platform.InfrastructureReview (prepareInfraTargetWithPulumi)
+import Nagare.Cli.Runtime.CsiSnapshots (requireCsiTeardownClear)
 import Nagare.Cli.Runtime.Error (dieT)
 import Nagare.Cli.Runtime.Target (activeTarget)
 import Nagare.Dsl.Prelude
@@ -49,6 +50,7 @@ saveReviewedCloudTeardown selected output = do
         , null (consumersOf history inventory resource)
         ]
       registry check candidate previous = withPreparationGuard check <$> inventoryPlanRegistry active workspace candidate previous
+  requireCsiTeardownClear active (null activeCloud) >>= either dieT pure
   case activeCloud of
     [scope] -> do
       revised <- either dieT pure (compileCloudCollectionPolicy scope)

@@ -14,6 +14,7 @@ import Data.Set qualified as Set
 import Data.Text qualified as T
 import Nagare.Dsl.Prelude
 import Nagare.Inventory.CloudCollection (cloudCollectionEligible)
+import Nagare.Inventory.CsiScopes (isCsiRestoreScope)
 import Nagare.Resource.Inventory
 import Nagare.Resource.Policy
 import Nagare.Resource.Types
@@ -56,6 +57,9 @@ supportsRetainedCollection declaration =
         nameText kind == "certificate"
       (KubernetesExecutor, Kubernetes _ "networking.internal.knative.dev" kind (Just _) _) ->
         nameText kind == "ingress"
+      -- EP-299: only a scratch restore's own denial, after the pods it holds are gone.
+      (KubernetesExecutor, Kubernetes _ "networking.k8s.io" kind (Just _) _) ->
+        nameText kind == "networkpolicy" && isCsiRestoreScope (declaration ^. #owner)
       _ -> False
   where
     keySetSecret name =

@@ -58,6 +58,7 @@ import InventoryCloudSpec (inventoryCloudTests)
 import InventoryCompanionCollectionSpec (inventoryCompanionCollectionTests)
 import InventoryContributionRetirementSpec (inventoryContributionRetirementTests)
 import InventoryControllerCollectionSpec (controllerCollectionTests)
+import InventoryCsiSnapshotSpec (inventoryCsiSnapshotTests)
 import InventoryEffectfulCollectionSpec (inventoryEffectfulCollectionTests, runCollectionResumeProbe)
 import InventoryEffectfulSpec (inventoryEffectfulTests, runEffectfulResumeProbe)
 import InventoryEnTenantsSpec (inventoryEnTenantsTests)
@@ -278,6 +279,7 @@ main = do
             , csiCloudAccessTests
             , csiSnapshotsTests
             , csiVolumeTests
+            , inventoryCsiSnapshotTests
             , bucketCloudScopeTests
             , objectBucketBindingTests
             , inventoryIncarnationTests

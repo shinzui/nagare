@@ -15,6 +15,7 @@ module Nagare.Test.World.Kinds
   , ChurnSource (..)
   , DeletionRule (..)
   , kindTable
+  , simulatedSemantics
   , kindFixture
   , kubernetesKind
   )
@@ -115,6 +116,8 @@ data ReadinessModel
   | -- | The rollout rule over replica counters; a pod that is not Ready
     -- blocks every later template change (OrderedReady).
     StatefulSetRollout
+  | -- | @status.readyToUse@ once the copy is bound to its content object.
+    SnapshotReady
   | -- | @Complete@, or terminally @Failed@ after @FailureTarget@.
     JobTerminal
   deriving stock (Eq, Show)
@@ -165,7 +168,11 @@ kindTable =
   , inLine ("", "serviceaccount") fixed NoReadiness
   , inLine ("", "namespace") updatable NoReadiness
   , inLine ("", "resourcequota") updatable NoReadiness
-  , inLine ("networking.k8s.io", "networkpolicy") updatable NoReadiness
+  , -- EP-299: a scratch restore collects its own denial.
+    inLine ("networking.k8s.io", "networkpolicy") (KindCollect : updatable) NoReadiness
+  , (inLine ("snapshot.storage.k8s.io", "volumesnapshot") (KindCollect : fixed) CanBeUnready)
+      { status = DocumentedLimit "its controllers and Google are simulated in InventoryCsiSnapshotSpec; readiness is confirmed natively (EP-299 M5)"
+      }
   , inLine ("rbac.authorization.k8s.io", "role") updatable NoReadiness
   , inLine ("rbac.authorization.k8s.io", "rolebinding") fixed NoReadiness
   , inLine ("rbac.authorization.k8s.io", "clusterrole") updatable NoReadiness
@@ -230,6 +237,11 @@ kindTable =
       , ("batch", "job")
       , ("serving.knative.dev", "service")
       ]
+
+-- | EP-299: the disk snapshot kind has no recorded trace, so the table claims no semantics
+-- for it. This is only how the simulated server answers for it.
+simulatedSemantics :: [((Text, Text), KindSemantics)]
+simulatedSemantics = [(("snapshot.storage.k8s.io", "volumesnapshot"), KindSemantics SpecOnly False True SnapshotReady NoChurn Immediate)]
 
 -- | RES-4 §2, per in-line kind: generation rule, observedGeneration, status
 -- subresource, readiness model, steady-state churn and deletion.

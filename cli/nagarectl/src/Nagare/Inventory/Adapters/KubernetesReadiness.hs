@@ -41,8 +41,19 @@ observedReady (Object root) = case (KM.lookup "apiVersion" root, KM.lookup "kind
   (_, Just (String "Deployment")) -> deploymentAvailable (Object root)
   (Just (String "apps/v1"), Just (String "StatefulSet")) -> statefulSetReady (Object root)
   (Just (String "apps/v1"), Just (String "DaemonSet")) -> daemonSetReady (Object root)
+  (Just (String "snapshot.storage.k8s.io/v1"), Just (String "VolumeSnapshot")) -> volumeSnapshotReady (Object root)
   _ -> True
 observedReady _ = True
+
+-- | EP-299: the snapshot controller reports a usable copy bound to its content object.
+volumeSnapshotReady :: Value -> Bool
+volumeSnapshotReady (Object root) = case KM.lookup "status" root of
+  Just (Object status) ->
+    KM.lookup "readyToUse" status == Just (Bool True)
+      && KM.lookup "error" status `elem` [Nothing, Just Null]
+      && maybe False (`notElem` [Null, String ""]) (KM.lookup "boundVolumeSnapshotContentName" status)
+  _ -> False
+volumeSnapshotReady _ = False
 
 jobCompleted :: Value -> Bool
 jobCompleted = hasCondition "Complete"
@@ -203,4 +214,5 @@ readinessForAddress address value = case address of
   Kubernetes _ "apps" kind _ _ | nameText kind == "deployment" -> Just (deploymentAvailable value)
   Kubernetes _ "apps" kind _ _ | nameText kind == "statefulset" -> Just (statefulSetReady value)
   Kubernetes _ "apps" kind _ _ | nameText kind == "daemonset" -> Just (daemonSetReady value)
+  Kubernetes _ "snapshot.storage.k8s.io" kind _ _ | nameText kind == "volumesnapshot" -> Just (volumeSnapshotReady value)
   _ -> Nothing

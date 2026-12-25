@@ -70,13 +70,18 @@ and buys no application disks.
   Pulumi tests pass. A k3s v1.35.12 API server accepted every object under strict validation and
   returned each declared field unchanged. The bootstrap stage order itself has no unit test, and no
   driver pod has run yet: M5 proves both, with the node mounts and the credential exchange.)
-- [ ] M3. A typed application volume provisions a separate disk, keeps its archive protection and
+- [x] M3. A typed application volume provisions a separate disk, keeps its archive protection and
   rejects in-place class changes. (2026-12-25: the typed choice, the claim's dependency on the
   reviewed class, the refusals and the live class check are in `cli/nagare-dsl/test/Spec.hs` and
   `cli/nagarectl/test/CsiVolumeSpec.hs`; archive extraction and rebuild of such a claim are in the
-  two restore specs. Remaining: the first claim, PV and disk binding evidence, built with M4's.)
-- [ ] M4. Saved reviews create, inspect, restore and prune exact CSI snapshots with tested recovery
-  from interruption and replacement.
+  two restore specs; the first claim, PV and disk binding is recorded with its first consumer, in
+  `cli/nagarectl/test/InventoryCsiSnapshotSpec.hs`.)
+- [x] M4. Saved reviews create, inspect, restore and prune exact CSI snapshots with tested recovery
+  from interruption and replacement. (2026-12-25: `cli/nagarectl/test/InventoryCsiSnapshotSpec.hs`
+  runs the real compilers, reviews and adapter against a simulated driver and Google: the round trip,
+  substitutions, forged content, denied reads, the expiry instant, a prune closed and run again, and a
+  store fault at every write of capture, restore and prune. The full suite passes. The live kubectl
+  and gcloud reads in `cli/nagarectl/app/Nagare/Cli/Runtime/CsiReads.hs` are proved only by M5.)
 - [ ] M5. A packaged candidate proves the complete lifecycle on disposable GCP infrastructure,
   including cleanup, unchanged legacy volumes and a no-op replan. Operators have a tested guide.
 
@@ -151,6 +156,27 @@ well as current ones. Turning the capability off refuses new disks but keeps an 
 deployable. The live class is read again whenever such a claim is created, at review, at admission and
 before the write. Site previews refuse these volumes, because each branch would bill a disk.
 
+2026-12-25. Prune retains and collects the snapshot in one review and replaces its scope with a terminal
+record of the removed identities. A prune that stopped after admission finishes by collecting the
+retained member. A snapshot that never became ready, and so has no evidence, can still be pruned after
+its expiry.
+
+2026-12-25. Keep completion evidence as store documents that count only when the journal's completed
+event for the named operation carries their digest. The claim's disk binding is written once, by its
+first consumer's completion. A claim whose consumer never ran has no binding and cannot be captured.
+
+2026-12-25. Put the disk proofs in a wrapper around the Kubernetes adapter
+(`cli/nagarectl/src/Nagare/Inventory/Adapters/CsiSnapshots.hs`), active only for reviews that hold such a
+member. Admission runs the same preflight first, so an expiry or replacement since the review leaves no
+transaction to close.
+
+2026-12-25. A write whose process died leaves its member without a recorded incarnation, as ADR 27
+decided. Restore and prune then refuse and name the reviewed rebind that records it. A rebound object
+with no evidence document of its own still cannot be restored.
+
+2026-12-25. Infrastructure teardown refuses while any claim, volume, snapshot or Google copy of the
+context remains. After the cloud scope is retired the cluster may be gone, so only Google's lists are
+checked. `storage csi-status` lists Google copies that no cluster object names.
 
 ## Outcomes & Retrospective
 

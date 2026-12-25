@@ -40,6 +40,7 @@ import Nagare.Cli.Inventory.Foundation
 import Nagare.Cli.Inventory.ImagePrune (imagePruneRuntime)
 import Nagare.Cli.Inventory.VmPower (vmPowerRuntime)
 import Nagare.Cli.Runtime.Cluster (guardKubernetesContext)
+import Nagare.Cli.Runtime.CsiReads (withDiskProofs)
 import Nagare.Cli.Runtime.Error (dieT)
 import Nagare.Cluster.Kubeconfig (kubeconfigPath)
 import Nagare.Dsl.Prelude
@@ -458,7 +459,9 @@ inventoryPlanRegistryWithMode controllerCollection takeover active workspace sup
       else
         if controllerCollection
           then inventoryControllerCollectionAdapter active (ResourceInventory.inventoryBinding inventory) kubernetesSpecs
-          else refuseOrphanDomainMapping kubernetesSpecs <$> inventoryKubernetesPlanningAdapter takeover active (ResourceInventory.inventoryBinding inventory) cacheKey kubernetesSpecs
+          else
+            inventoryKubernetesPlanningAdapter takeover active (ResourceInventory.inventoryBinding inventory) cacheKey kubernetesSpecs
+              >>= withDiskProofs active (Inventory.openTargetStoreReadOnly active >>= either (dieT . T.pack . show) pure) kubernetesSpecs . refuseOrphanDomainMapping kubernetesSpecs
   helm <-
     if Map.null helmSpecs
       then pure (Inventory.manifestAdapterFor history ResourceInventory.HelmExecutor)

@@ -55,4 +55,5 @@ readinessKinds =
   , ("apps", "deployment")
   , ("apps", "statefulset")
   , ("apps", "daemonset")
+  , ("snapshot.storage.k8s.io", "volumesnapshot")
   ]

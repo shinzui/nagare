@@ -442,7 +442,7 @@ buildRetentionProofs candidate (LifecycleDecisions _ decisions _) history observ
                                       , Map.lookup (resource ^. #owner) (historyAccepted history)
                                       ) of
       (Just decision, Just (ObservedPresent physical), Just (revision, _))
-        | lifecycleDecision decision == ApproveRetirement ->
+        | lifecycleDecision decision `elem` [ApproveRetirement, ApprovePrune] ->
             -- F51: retain the accepted incarnation. An object that replaced it
             -- outside review never enters retained history; N1: the proof
             -- names it, so admission verifies the replacement still stands.
@@ -474,15 +474,17 @@ buildRebindProofs (LifecycleDecisions _ decisions _) history observations =
 
 buildCollectionProofs :: CompositionCandidate -> LifecycleDecisions -> InventoryHistory -> ObservationSet -> Either (NonEmpty PlanError) (Map ResourceId RetentionProof)
 buildCollectionProofs candidate (LifecycleDecisions _ decisions _) history observations =
-  Map.fromList <$> traverse one selected
+  Map.union pruned . Map.fromList <$> traverse one selected
   where
+    -- EP-299: a prune collects what the same review retains.
+    pruned = Map.fromList [(resource, RetentionProof owner revision physical Nothing) | (resource, decision) <- Map.toList decisions, lifecycleDecision decision == ApprovePrune, Managed old <- historyDeclarations history, old ^. #identity == resource, let owner = old ^. #owner, Just (revision, _) <- [Map.lookup owner (historyAccepted history)], Just (ObservedPresent physical) <- [Map.lookup resource (observationMap observations)]]
     selected = [resource | CollectRetained resource <- NE.toList (candidateChanges candidate)]
     one resource = case ( Map.lookup resource decisions
                         , Map.lookup resource (historyRetained history)
                         , Map.lookup resource (observationMap observations)
                         ) of
       (Just decision, Just (incarnation, _), Just (ObservedPresent physical))
-        | lifecycleDecision decision == ApproveCollection
+        | lifecycleDecision decision `elem` [ApproveCollection, ApprovePrune]
         , physical == retainedPhysical incarnation ->
             Right
               ( resource
@@ -635,7 +637,7 @@ buildOperations candidate (LifecycleDecisions _ decisions migrations) history ob
            ]
         <> [ PlanError "collection-decision" "retained collection lacks a validated lifecycle decision" [resourceId]
            | (resourceId, _) <- selectedCollections
-           , not (decisionIs ApproveCollection resourceId)
+           , not (decisionIs ApproveCollection resourceId || decisionIs ApprovePrune resourceId)
            ]
     preliminary = groupPulumiCreates preliminaryRaw
     preliminaryRaw =
@@ -934,12 +936,12 @@ buildOperations candidate (LifecycleDecisions _ decisions migrations) history ob
       , not (decisionIs ApproveCollection resource) =
           [PlanError "durable-resource-missing" "accepted durable resource is absent; recover its data before retiring it" [resource]]
     retireError (resource, _)
-      | decisionIs ApproveRetirement resource || decisionIs ApproveCollection resource = []
+      | any (`decisionIs` resource) [ApproveRetirement, ApproveCollection, ApprovePrune] = []
       | Set.member resource (supersededMigrationJobs candidate history) = []
       | otherwise = [PlanError "retirement-required" "accepted resource is absent from desired inventory without a lifecycle decision" [resource]]
     unverifiedOwner resourceId = ([PlanError "unverified-owner" "resource has an ownership stamp but no accepted history" [resourceId]], Nothing)
     retireOperation (resource, Managed old)
-      | decisionIs ApproveCollection resource = Just (resourceOperation RetireResource old)
+      | decisionIs ApproveCollection resource || decisionIs ApprovePrune resource = Just (resourceOperation RetireResource old)
       | otherwise = Nothing
     retireOperation _ = Nothing
     decisionIs kind resource = maybe False ((== kind) . lifecycleDecision) (Map.lookup resource decisions)

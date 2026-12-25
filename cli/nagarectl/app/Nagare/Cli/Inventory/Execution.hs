@@ -55,6 +55,7 @@ import Nagare.Cli.Platform.InfrastructureReview
   , prepareVmPowerMutation
   )
 import Nagare.Cli.Runtime.Cluster (guardKubernetesContext)
+import Nagare.Cli.Runtime.CsiReads (withDiskProofs)
 import Nagare.Cli.Runtime.Error (dieT)
 import Nagare.Cli.Runtime.PlatformStatus (gatherPlatformStatus)
 import Nagare.Cli.Runtime.Target
@@ -682,6 +683,7 @@ inventoryExecutionRegistryWith binding session mctx inventory bundle = do
               cacheKey
               kubernetesSpecs
               [InventoryPlan.reviewPlannedOperation validation | validation <- InventoryPlan.reviewValidations (InventoryPlan.reviewBundleDocument bundle), InventoryAdapter.plannedExecutor (InventoryPlan.reviewPlannedOperation validation) == ResourceInventory.KubernetesExecutor]
+              >>= withDiskProofs active (pure store) kubernetesSpecs
       let kubernetesBase =
             kubernetesNative
               { InventoryAdapter.adapterPreflight = \operation prepared -> do

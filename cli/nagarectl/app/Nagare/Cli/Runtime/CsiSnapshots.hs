@@ -2,7 +2,9 @@
 module Nagare.Cli.Runtime.CsiSnapshots
   ( gatherCsiStatus
   , csiSnapshotProbes
+  , gatherCsiOrphans
   , requireCsiDisableClear
+  , requireCsiTeardownClear
   , requireGcePdVolumes
   )
 where
@@ -98,30 +100,61 @@ requireCsiDisableClear active =
   installed active >>= \case
     Left reason -> pure (Left ("CSI snapshots cannot be disabled: the accepted inventory could not be read: " <> reason))
     Right False -> pure (Right ())
-    Right True -> do
-      kubectl <- kubectlReader active
-      let list kind = Concurrently (kubectl ["get", kind, "-A", "-o", "json"])
-          google kind =
-            Concurrently
-              ( captureTool
-                  "gcloud"
-                  [ "compute"
-                  , kind
-                  , "list"
-                  , "--project=" <> T.unpack (active ^. #profile . #project)
-                  , "--filter=name~^" <> T.unpack (csiResourcePrefix (contextNameText (active ^. #contextName))) <> "-"
-                  , "--format=json(name)"
-                  ]
-              )
-      found <-
-        runConcurrently $
-          CsiDependents
-            <$> list "persistentvolumeclaims"
-            <*> list "persistentvolumes"
-            <*> list "volumesnapshots.snapshot.storage.k8s.io"
-            <*> list "volumesnapshotcontents.snapshot.storage.k8s.io"
-            <*> google "disks"
-            <*> google "snapshots"
-      pure $ case csiDependents found of
-        [] -> Right ()
-        blockers -> Left (T.intercalate "\n" ("CSI snapshots cannot be disabled:" : map ("  " <>) blockers))
+    Right True -> blockedBy "CSI snapshots cannot be disabled:" . csiDependents <$> readDependents active
+
+-- | Destroying a context's infrastructure must not strand its disks and copies, which the
+-- cluster owns and no cloud review names. Once the cloud scope is retired the cluster may
+-- be gone, so only Google's own lists still answer.
+requireCsiTeardownClear :: ActiveTarget -> Bool -> IO (Either Text ())
+requireCsiTeardownClear active clusterMayBeGone =
+  installed active >>= \case
+    Left reason -> pure (Left ("infrastructure cannot be destroyed: the accepted inventory could not be read: " <> reason))
+    Right False | not (active ^. #profile . #csiSnapshotsEnabled) -> pure (Right ())
+    Right present
+      | clusterMayBeGone || not present -> do
+          (disks, copies) <- runConcurrently ((,) <$> googleList active "disks" <*> googleList active "snapshots")
+          pure (refusal (csiDependents (CsiDependents empty empty empty empty disks copies)))
+      | otherwise -> refusal . csiDependents <$> readDependents active
+  where
+    empty = Just "{\"items\":[]}"
+    refusal = blockedBy "infrastructure cannot be destroyed while these disks and copies exist; collect or prune them first:"
+
+blockedBy :: Text -> [Text] -> Either Text ()
+blockedBy heading = \case
+  [] -> Right ()
+  blockers -> Left (T.intercalate "\n" (heading : map ("  " <>) blockers))
+
+-- | Google disks and snapshots that no cluster object names, for a context with the driver.
+gatherCsiOrphans :: ActiveTarget -> IO [Text]
+gatherCsiOrphans active =
+  installed active >>= \case
+    Right True -> csiOrphans <$> readDependents active
+    _ -> pure []
+
+readDependents :: ActiveTarget -> IO CsiDependents
+readDependents active = do
+  kubectl <- kubectlReader active
+  let list kind = Concurrently (kubectl ["get", kind, "-A", "-o", "json"])
+  runConcurrently $
+    CsiDependents
+      <$> list "persistentvolumeclaims"
+      <*> list "persistentvolumes"
+      <*> list "volumesnapshots.snapshot.storage.k8s.io"
+      <*> list "volumesnapshotcontents.snapshot.storage.k8s.io"
+      <*> googleList active "disks"
+      <*> googleList active "snapshots"
+
+-- | Names under this context's own prefix only.
+googleList :: ActiveTarget -> String -> Concurrently (Maybe ByteString)
+googleList active kind =
+  Concurrently
+    ( captureTool
+        "gcloud"
+        [ "compute"
+        , kind
+        , "list"
+        , "--project=" <> T.unpack (active ^. #profile . #project)
+        , "--filter=name~^" <> T.unpack (csiResourcePrefix (contextNameText (active ^. #contextName))) <> "-"
+        , "--format=json(name)"
+        ]
+    )

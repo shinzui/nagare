@@ -77,6 +77,7 @@ module Nagare.Cli.Options
   , StandaloneRetireOpts (..)
   , StorageCommand (..)
   , StoreCommonOpts (..)
+  , CsiChoice (..)
   , TaskCommand (..)
   , TaskDeleteOpts (..)
   , TaskListOpts (..)
@@ -632,6 +633,14 @@ data SecretCommand
     SecretSync StoreCommonOpts ScopeSelection FilePath String (Maybe FilePath)
   deriving stock (Generic, Show)
 
+-- | EP-299: which store holds a volume's copies, and the namespace of a volume whose
+-- config is not at hand.
+data CsiChoice = CsiChoice
+  { csi :: !Bool
+  , namespace :: !(Maybe String)
+  }
+  deriving stock (Generic, Show)
+
 -- | The @storage@ subcommands (EP-35). Both reuse 'StoreCommonOpts' (positional
 -- APP + @-f@ config + @--ghc-env@); identity and the declared volume set come
 -- from the loaded config. 'StorageInspect' adds a positional @VOLUME@. EP-36
@@ -640,14 +649,16 @@ data StorageCommand
   = StorageList StoreCommonOpts
   | -- | EP-299: the disk snapshot capability of the context.
     StorageCsiStatus
+  | -- | EP-299: VOLUME; the accepted disk snapshots of one volume.
+    StorageSnapshots StoreCommonOpts String CsiChoice
   | -- | VOLUME
     StorageInspect StoreCommonOpts String
   | -- | VOLUME, --bucket, --expires-at, --snapshot-id, --save-plan, --dry-run
-    StorageSnapshot StoreCommonOpts String (Maybe String) (Maybe String) (Maybe String) (Maybe FilePath) Bool
-  | -- | VOLUME, BACKUP_ID, --bucket, --into-live, --dry-run, --restore-id, --save-plan, --scheduled-run (EP-183 M3)
-    StorageRestore StoreCommonOpts String String (Maybe String) Bool Bool (Maybe String) (Maybe FilePath) Bool
+    StorageSnapshot StoreCommonOpts String (Maybe String) (Maybe String) (Maybe String) (Maybe FilePath) Bool CsiChoice
+  | -- | VOLUME, BACKUP_ID, --bucket, --into-live, --dry-run, --restore-id, --save-plan, --scheduled-run (EP-183 M3), backend, --verify-upload-probe (EP-299)
+    StorageRestore StoreCommonOpts String String (Maybe String) Bool Bool (Maybe String) (Maybe FilePath) Bool CsiChoice Bool
   | -- | VOLUME, BACKUP_ID, --bucket, --save-plan
-    StoragePrune StoreCommonOpts String String (Maybe String) FilePath
+    StoragePrune StoreCommonOpts String String (Maybe String) FilePath CsiChoice
   | -- | APP, VOLUME, --namespace, --restore-id, --bucket, --offline-object-store, --offline-credentials, --save-plan (EP-183 M4)
     StorageRestoreRebuilt String String (Maybe String) String (Maybe String) (Maybe String) (Maybe FilePath) FilePath
   | -- | APP, VOLUME, --namespace, --bucket, --backup-id, --all, --save-plan (EP-183 M3)

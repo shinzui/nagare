@@ -174,8 +174,21 @@ dependents = do
   csiDependents none {cloudSnapshots = Just "[{\"name\":\"nagare-csi-x\"}]"} @?= ["Google snapshot nagare-csi-x"]
   csiDependents none {snapshotContents = Nothing} @?= ["snapshot contents could not be listed"]
   csiDependents none {cloudDisks = Just "nonsense"} @?= ["Google disks could not be listed"]
+  csiOrphans none @?= []
+  csiOrphans held @?= []
+  csiOrphans held {volumes = Just (listOf [])} @?= ["Google disk nagare-csi-pvc-1"]
+  csiOrphans held {snapshotContents = Just (listOf [])} @?= ["Google snapshot nagare-csi-s-1"]
+  csiOrphans held {volumes = Nothing} @?= ["Google disks could not be matched to the cluster's objects"]
+  csiOrphans none {cloudSnapshots = Nothing} @?= ["Google snapshots could not be listed"]
   length (csiDependents (CsiDependents Nothing Nothing Nothing Nothing Nothing Nothing)) @?= 6
   where
+    held =
+      none
+        { cloudDisks = Just "[{\"name\":\"nagare-csi-pvc-1\"}]"
+        , cloudSnapshots = Just "[{\"name\":\"nagare-csi-s-1\"}]"
+        , volumes = Just (listOf [object ["spec" .= object ["csi" .= object ["volumeHandle" .= ("projects/p/zones/z/disks/nagare-csi-pvc-1" :: Text)]]], object ["spec" .= object []]])
+        , snapshotContents = Just (listOf [object ["status" .= object ["snapshotHandle" .= ("projects/p/global/snapshots/nagare-csi-s-1" :: Text)]], object []])
+        }
     none = CsiDependents (Just (listOf [])) (Just (listOf [])) (Just (listOf [])) (Just (listOf [])) (Just "[]") (Just "[]")
     metadata name = "metadata" .= object ["name" .= (name :: Text), "namespace" .= ("personal" :: Text)]
     named name = object [metadata name]

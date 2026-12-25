@@ -177,7 +177,7 @@ keyOf value = do
 
 semanticsFor :: ObjectKey -> Maybe KindSemantics
 semanticsFor key = case [row | row <- kindTable, kubernetesKind row == Just (key ^. #group, key ^. #kind)] of
-  row : _ -> row ^. #semantics
+  row : _ -> row ^. #semantics <|> lookup (key ^. #group, key ^. #kind) simulatedSemantics
   [] -> Nothing
 
 -- * Writes
@@ -486,6 +486,7 @@ controllerStep key server = case (Map.lookup key (objects server), semanticsFor 
         DeploymentRollout -> deploymentStep server key stored
         StatefulSetRollout -> statefulSetStep server key stored
         JobTerminal -> persistStatus (statusManager key) key stored (jobStatus server stored) server
+        SnapshotReady -> persistStatus (statusManager key) key stored (snapshotStatus server stored) server
         NoReadinessModel
           | semantics' ^. #deletionRule == HeldWhileInUse && stored ^. #deleting && not (claimInUse server key) ->
               server & #objects %~ Map.delete key
@@ -542,6 +543,16 @@ knativeStatus server key stored =
       | otherwise = case outcomeOf server stored of
           Good -> ("True", Nothing)
           _ -> ("False", Just "RevisionFailed")
+
+-- | EP-299: the snapshot controller's status, bound to the content object it names by UID.
+snapshotStatus :: ApiServer -> Stored -> Value
+snapshotStatus server stored =
+  object
+    [ "readyToUse" .= (outcomeOf server stored == Good)
+    , "boundVolumeSnapshotContentName" .= ("snapcontent-" <> stored ^. #uid)
+    , "creationTime" .= ("2026-10-06T00:00:00Z" :: Text)
+    , "restoreSize" .= ("10Gi" :: Text)
+    ]
 
 -- | A Job that was suspended and resumed keeps @Suspended=False@ beside its
 -- outcome (RES-4 E1).

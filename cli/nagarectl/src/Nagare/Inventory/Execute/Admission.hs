@@ -9,6 +9,7 @@ module Nagare.Inventory.Execute.Admission
 where
 
 import Control.Monad (forM, forM_)
+import Data.Containers.ListUtils (nubOrd)
 import Data.Generics.Labels ()
 import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.List.NonEmpty (NonEmpty (..))
@@ -40,6 +41,7 @@ import Nagare.Inventory.Adapter
   )
 import Nagare.Inventory.BackupRetention (standardRetention)
 import Nagare.Inventory.CsiCloudAccess (csiProposalConflicts)
+import Nagare.Inventory.CsiScopes (csiMember)
 import Nagare.Inventory.DeployerDelegation (admittedDelegationViolations, renderViolation)
 import Nagare.Inventory.Digest (contentDigest)
 import Nagare.Inventory.Execute.AdapterEnv (withAdapterEnv)
@@ -252,7 +254,7 @@ admitWithHistory locked registry reviewed pinned = do
                 [ (Map.findWithDefault KubernetesExecutor resource rebuildExecutors, [resource])
                 | resource <- Map.keys (reviewRebuilds document)
                 ]
-            retainedRequests = Map.unionsWith (<>) [retentionRequests, collectionRequests, rebindRequests, rebuildRequests]
+            retainedRequests = nubOrd <$> Map.unionsWith (<>) [retentionRequests, collectionRequests, rebindRequests, rebuildRequests]
         migrationChecked <- migrationCoverage store historyAt document
         migrationSourceErrors <- case migrationChecked of
           Left _ -> pure []
@@ -293,7 +295,7 @@ admitWithHistory locked registry reviewed pinned = do
                   case Map.lookup resource (observationMap facts) of
                     Just (ConfirmedAbsent _) -> Right ()
                     _ -> Left "a resource reviewed as absent is present or unobserved"
-        validated <- validationRefusals registry reviewed
+        validated <- (<>) <$> validationRefusals registry reviewed <*> csiRefusals registry reviewed
         case migrationChecked >> sourceChecked of
           Left err -> pure (failure "migration-coverage" err)
           Right () -> case checked of
@@ -375,6 +377,18 @@ validationRefusals registry reviewed =
                 Left reason -> pure (Left ("preflight refused: " <> reason))
                 Right () -> first ("verification failed: " <>) . void <$> adapterVerify adapter operation prepared
             pure (either refused (const []) checked)
+  where
+    document = reviewedDocument reviewed
+
+-- | EP-299: a disk snapshot's expiry, source and dependents are judged again before the
+-- transaction starts, so a review that time overtook leaves nothing to close.
+csiRefusals :: AdapterRegistry -> ReviewedPlan -> IO [AdmissionError]
+csiRefusals registry reviewed =
+  fmap concat . forM [entry | entry <- reviewOperations document, any csiMember (plannedResources (reviewPlannedOperation entry))] $ \entry -> do
+    let operation = reviewPlannedOperation entry
+    case (lookupAdapter registry (plannedExecutor operation), preparedFor reviewed entry) of
+      (Right adapter, Right prepared) -> either (pure . AdmissionError "csi-snapshot") (const []) <$> withAdapterEnv (transactionFor document) operation (adapterPreflight adapter operation prepared)
+      (adapter, prepared) -> pure [AdmissionError "csi-snapshot" reason | Left reason <- [void adapter, void prepared]]
   where
     document = reviewedDocument reviewed
 

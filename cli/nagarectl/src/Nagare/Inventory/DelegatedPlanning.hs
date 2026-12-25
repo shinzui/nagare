@@ -20,6 +20,7 @@ import Data.Text qualified as T
 import Nagare.Dsl.Prelude
 import Nagare.Inventory.Actor (Actor (..), ReviewSource, actorFromNames)
 import Nagare.Inventory.CsiCloudAccess (csiProposalConflicts, csiReservationConflicts, holdsCsiIdentity)
+import Nagare.Inventory.CsiPrune (snapshotScopesAdmit)
 import Nagare.Inventory.CsiVolume (volumeStorageAdmits)
 import Nagare.Inventory.DeployerDelegation
 import Nagare.Inventory.Plan.Types (InventoryHistory (..), ReviewBundle (..), ReviewDocument (..), historyReservations)
@@ -75,6 +76,7 @@ attributeReview actor source bundle =
 contextAdmits :: TargetProfile -> InventoryHistory -> CompositionCandidate -> Either Text ()
 contextAdmits profile history candidate = do
   reservedNamespaceAdmits enabled accepted retained candidate
+  snapshotScopesAdmit accepted (toList (candidateChanges candidate))
   volumeStorageAdmits enabled accepted retained (toList (candidateChanges candidate))
   where
     enabled = profile ^. #csiSnapshotsEnabled

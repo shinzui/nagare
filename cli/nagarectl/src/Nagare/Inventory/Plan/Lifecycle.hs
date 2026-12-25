@@ -34,6 +34,7 @@ import Nagare.Inventory.CollectionPolicy
   ( retainedConsumerInert
   , supportsRetainedCollection
   )
+import Nagare.Inventory.CsiScopes (prunable)
 import Nagare.Inventory.Digest (contentDigest)
 import Nagare.Inventory.Lineage (RebuildProof, RebuildSource (Fresh, FromRecoveryPoint))
 import Nagare.Inventory.Migration.Types
@@ -334,6 +335,8 @@ validateLifecycleDecisions candidate history observations proposals =
               _ -> issue "invalid-transfer" "transfer needs both selected scopes, a matching owned incarnation, and an unchanged Kubernetes or Helm resource contract"
             ApproveRetirement -> case (Map.lookup resource desired, Map.lookup resource historical) of
               (Nothing, Just (Managed old))
+                | prunable old -> issue "csi-snapshot-retirement" "a CSI snapshot leaves the inventory only through storage prune-snapshot --backend csi"
+              (Nothing, Just (Managed old))
                 | Just (ObservedPresent _) <- fact
                 , retirementSelected resource
                 , ( old ^. #executor `elem` [KubernetesExecutor, HelmExecutor, BrokerExecutor, CdnExecutor]
@@ -364,17 +367,28 @@ validateLifecycleDecisions candidate history observations proposals =
                 , old ^. #lifecycle == DeleteWhenUnreferenced
                 , old ^. #dataPolicy == Stateless
                 , supportsRetainedCollection old
-                , null
-                    [ consumer
-                    | consumer <- historyDeclarations history <> map (Managed . snd) (Map.elems (historyRetained history))
-                    , any ((== resource) . dependencyTarget) (declarationDependencies consumer)
-                    , not (inertRetained consumer)
-                    ] ->
+                , unreferenced resource ->
                     []
               (_, Just (_, old), _)
                 | old ^. #executor == AppDatabaseExecutor ->
                     issue "app-database-not-collected" "app-database users and databases are never collected: retirement keeps the data, and dropping it is not a reviewed operation"
               _ -> issue "invalid-collection" "collection needs a selected retained incarnation of a supported kind, exact present provider identity, stateless deletion policy, and no known consumers"
+            -- EP-299: the accepted incarnation, or the one an earlier stopped prune retained.
+            ApprovePrune -> case (Map.lookup resource desired, fact) of
+              (Nothing, Just (ObservedPresent physical))
+                | Just (Managed old) <- Map.lookup resource historical
+                , prunable old
+                , retirementSelected resource
+                , Map.lookup resource (headIncarnations (historyHead history)) == Just physical
+                , unreferenced resource ->
+                    []
+                | Just (incarnation, old) <- Map.lookup resource (historyRetained history)
+                , prunable old
+                , CollectRetained resource `elem` NE.toList (candidateChanges candidate)
+                , physical == retainedPhysical incarnation
+                , unreferenced resource ->
+                    []
+              _ -> issue "invalid-prune" "a prune needs an accepted CSI snapshot whose live object is its recorded incarnation, and no known restore that uses it"
             ApproveMigration -> issue "unsupported-migration" "migration needs a reviewed data and cutover contract"
             -- ADR 27 §3: record the live object of an accepted Kubernetes
             -- member that stays declared, when it is not the recorded one.
@@ -414,6 +428,13 @@ validateLifecycleDecisions candidate history observations proposals =
                 RetireScope owner _ -> Just owner
                 CollectRetained _ -> Nothing
             ]
+        ]
+    unreferenced resource =
+      null
+        [ consumer
+        | consumer <- historyDeclarations history <> map (Managed . snd) (Map.elems (historyRetained history))
+        , any ((== resource) . dependencyTarget) (declarationDependencies consumer)
+        , not (inertRetained consumer)
         ]
     inertRetained = \case
       Managed consumer -> Map.member (consumer ^. #identity) (historyRetained history) && retainedConsumerInert consumer

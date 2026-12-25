@@ -68,6 +68,9 @@ collectionKinds =
       , ("serving.knative.dev", ["service"])
       , ("cert-manager.io", ["certificate"])
       , ("networking.internal.knative.dev", ["ingress"])
+      , -- EP-299: a scratch restore's denial, and a snapshot through its prune.
+        ("networking.k8s.io", ["networkpolicy"])
+      , ("snapshot.storage.k8s.io", ["volumesnapshot"])
       ]
   , kind <- kinds
   ]
@@ -83,10 +86,13 @@ collectionPathPrefix "batch" "job" = Just "/apis/batch/v1"
 collectionPathPrefix "serving.knative.dev" "service" = Just "/apis/serving.knative.dev/v1"
 collectionPathPrefix "cert-manager.io" "certificate" = Just "/apis/cert-manager.io/v1"
 collectionPathPrefix "networking.internal.knative.dev" "ingress" = Just "/apis/networking.internal.knative.dev/v1alpha1"
+collectionPathPrefix "networking.k8s.io" "networkpolicy" = Just "/apis/networking.k8s.io/v1"
+collectionPathPrefix "snapshot.storage.k8s.io" "volumesnapshot" = Just "/apis/snapshot.storage.k8s.io/v1"
 collectionPathPrefix _ _ = Nothing
 
 -- | The resource's plural in its API path.
 plural :: Text -> Text
 plural kind
+  | Just stem <- T.stripSuffix "y" kind = stem <> "ies"
   | "s" `T.isSuffixOf` kind = kind <> "es"
   | otherwise = kind <> "s"

@@ -374,6 +374,9 @@ waitForReadiness config address = case address of
     pure $ case result of
       Right (ExitSuccess, _, _) -> AdapterEffectCompleted
       _ -> AdapterEffectAmbiguous ("Kubernetes " <> (if nameText kind == "daemonset" then "DaemonSet" else "StatefulSet") <> " did not prove readiness; reobserve before retry")
+  Kubernetes _ "snapshot.storage.k8s.io" kind namespace name
+    | nameText kind == "volumesnapshot" ->
+        waitForWithin "300s" "jsonpath={.status.readyToUse}=true" "volumesnapshots.snapshot.storage.k8s.io" namespace name "VolumeSnapshot"
   _ -> pure AdapterEffectCompleted
   where
     waitCondition condition = waitFor ("condition=" <> condition)

@@ -130,7 +130,8 @@ verifyActiveReview snapshot transaction bundle =
                  retainedOwner retained /= retentionOwner proof
                    || retainedRevision retained /= retentionRevision proof
                    || retainedPhysical retained /= retentionPhysical proof
-               Nothing -> True
+               -- EP-299: a prune's own collection finalized it; the tombstone is judged below.
+               Nothing -> Map.lookup resource (reviewCollections document) /= Just proof
            ]
         <> [ ReviewError "active-migration" "active migration source differs from the reviewed retained incarnation"
            | (resource, proof) <- Map.toAscList (reviewMigrations document)
@@ -183,7 +184,8 @@ collectionReviewErrors headValue document =
         retainedOwner retained /= retentionOwner proof
           || retainedRevision retained /= retentionRevision proof
           || retainedPhysical retained /= retentionPhysical proof
-      Nothing -> True
+      -- EP-299: a prune collects what the same review retains.
+      Nothing -> Map.lookup resource (reviewRetentions document) /= Just proof
   ]
     <> [ ReviewError "collection-operations" "collection proofs must match exactly the reviewed retire operations"
        | Map.keysSet (reviewCollections document)

@@ -25,6 +25,7 @@ module Nagare.Storage.Discover
 
     -- * Table formatting (pure)
   , formatStorageTable
+  , csiEligible
 
     -- * Re-exports from the EP-34 renderer (IP3)
   , pvcName
@@ -43,8 +44,8 @@ import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import Data.Vector qualified as V
 import Nagare.Dsl.Prelude
-import Nagare.Dsl.Render (pvcName)
-import Nagare.Dsl.Types (Volume, quantityText, volumeNameText)
+import Nagare.Dsl.Render (pvcName, storageClassName)
+import Nagare.Dsl.Types (Volume, VolumeStorage (GcePdStorage), quantityText, volumeNameText, volumeStorage)
 import System.Exit (ExitCode (..))
 
 -- | The label selector that finds an app's Nagare-managed PVCs (IP3):
@@ -64,6 +65,7 @@ data PVCRow = PVCRow
   , status :: !Text
   , persistentVolumeName :: !Text
   , nodePath :: !Text
+  , storageClass :: !Text
   }
   deriving stock (Generic, Eq, Show)
 
@@ -97,6 +99,7 @@ rowFromItem item = do
       , status = fromMaybe "Pending" (textAt ["status", "phase"] item)
       , persistentVolumeName = fromMaybe "" (textAt ["spec", "volumeName"] item)
       , nodePath = ""
+      , storageClass = fromMaybe "" (textAt ["spec", "storageClassName"] item)
       }
 
 -- | List an app's PVCs in @ns@ via @kubectl get pvc -l <selector> -o json@, then
@@ -150,6 +153,10 @@ readPVNodePath pv = do
       let p = T.strip (TE.decodeUtf8 out)
        in if T.null p then "-" else p
 
+-- | Whether a claim can be copied as a disk snapshot (EP-299): bound, on a disk of its own.
+csiEligible :: PVCRow -> Bool
+csiEligible row = row ^. #status == "Bound" && row ^. #storageClass == storageClassName GcePdStorage
+
 -- | Render the @storage list@ table by joining the declared volumes (from the
 -- typed config — the source of truth for what /should/ exist) to the discovered
 -- PVC rows. A declared volume with no matching PVC on the cluster renders
@@ -166,6 +173,8 @@ formatStorageTable app vols rows
         <> pad 26 "PVC"
         <> pad 8 "SIZE"
         <> pad 10 "STATUS"
+        <> pad 12 "CLASS"
+        <> pad 14 "CSI-SNAPSHOT"
         <> "NODE-PATH"
     line v =
       let vol = volumeNameText (v ^. #name)
@@ -174,7 +183,8 @@ formatStorageTable app vols rows
           mrow = find (\r -> r ^. #volume == vol) rows
           statusText = maybe "MISSING" (^. #status) mrow
           nodePathText = maybe "-" (^. #nodePath) mrow
-       in T.concat ["  ", pad 12 vol, pad 26 pn, pad 8 sz, pad 10 statusText, nodePathText]
+       in T.concat ["  ", pad 12 vol, pad 26 pn, pad 8 sz, pad 10 statusText, pad 12 (classText mrow v), pad 14 (maybe "-" (\row -> if csiEligible row then "yes" else "no") mrow), nodePathText]
+    classText mrow v = maybe (storageClassName (volumeStorage v)) (^. #storageClass) mrow
     pad n t = let t' = T.take n t in t' <> T.replicate (max 1 (n - T.length t')) " "
 
 -- ---------------------------------------------------------------------------

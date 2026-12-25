@@ -200,7 +200,7 @@ resourceToken token = case T.breakOn "." token of
   where
     singularize kind' = case kind' of
       "networkpolicies" -> "networkpolicy"
-      other | "s" `T.isSuffixOf` other && other `notElem` ["status"] -> T.dropEnd 1 other
+      other | "s" `T.isSuffixOf` other && not ("ss" `T.isSuffixOf` other) && other `notElem` ["status"] -> T.dropEnd 1 other
       other -> other
 
 -- | @/api/v1/namespaces/<ns>/<plural>/<name>@ or
@@ -275,4 +275,5 @@ arrayOf = \case
 textLeaf :: [Text] -> Value -> Maybe Text
 textLeaf path value = case foldl' (\v k -> case v of Object fields -> fromMaybe Null (KM.lookup (Key.fromText k) fields); _ -> Null) value path of
   String text' -> Just text'
+  Bool flag' -> Just (if flag' then "true" else "false")
   _ -> Nothing

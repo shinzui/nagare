@@ -13,6 +13,7 @@ import Data.Text.IO qualified as TIO
 import Data.Time (UTCTime, getCurrentTime)
 import Data.Time.Format (defaultTimeLocale, parseTimeM)
 import Nagare.Cli.Application.Config (resolveStorageDep)
+import Nagare.Cli.Data.CsiSnapshots (csiSubject, listCsiSnapshots, planCsiPrune, planCsiRestore, planCsiSnapshot)
 import Nagare.Cli.Data.ScheduledPrune (runReviewedScheduledPrunePlan, runReviewedScheduledPruneRecoveryPlan)
 import Nagare.Cli.Data.ScheduledReceipts (IngestSelection (..), runListVolumeReceipts, runReviewedVolumeReceiptPlan)
 import Nagare.Cli.Data.VolumeRebuildRestore (runScheduledVolumeRestorePlan, runVolumeRebuildRestorePlan)
@@ -21,9 +22,9 @@ import Nagare.Cli.Inventory.Planning
   ( inventoryPlanRegistryWithNative
   )
 import Nagare.Cli.Inventory.Rebuild (offlineStore)
-import Nagare.Cli.Options (StorageCommand (..))
+import Nagare.Cli.Options (CsiChoice, StorageCommand (..))
 import Nagare.Cli.Runtime.Cluster (guardKubernetesContext)
-import Nagare.Cli.Runtime.CsiSnapshots (gatherCsiStatus)
+import Nagare.Cli.Runtime.CsiSnapshots (gatherCsiOrphans, gatherCsiStatus)
 import Nagare.Cli.Runtime.Error (dieT)
 import Nagare.Cli.Runtime.ObjectStore (resolveStoreBackend)
 import Nagare.Cli.Runtime.Target
@@ -112,7 +113,7 @@ import Nagare.Inventory.VolumePrune
   )
 import Nagare.Inventory.VolumeRestore (compileVolumeRestoreScopeWithPins)
 import Nagare.Inventory.VolumeRestoreSource (verifyVolumeBackupObjects)
-import Nagare.Ops.CsiSnapshots (CsiState (CsiDegraded), renderCsiStatus)
+import Nagare.Ops.CsiSnapshots (CsiState (CsiDegraded), renderCsiOrphans, renderCsiStatus)
 import Nagare.Resource.Inventory qualified as ResourceInventory
 import Nagare.Resource.Reference qualified as ResourceReference
 import Nagare.Resource.Types qualified as Resource
@@ -127,13 +128,26 @@ runStorage :: Maybe String -> StorageCommand -> IO ()
 runStorage mctx = \case
   StorageList copts -> resolveStorageDep copts >>= runStorageList
   StorageCsiStatus -> do
-    status <- activeTarget mctx >>= gatherCsiStatus >>= either dieT pure
+    active <- activeTarget mctx
+    status <- gatherCsiStatus active >>= either dieT pure
     TIO.putStr (renderCsiStatus status)
+    gatherCsiOrphans active >>= TIO.putStr . renderCsiOrphans
     when (status ^. #state == CsiDegraded) exitFailure
   StorageInspect copts vol -> do
     dep <- resolveStorageDep copts
     runStorageInspect dep (T.pack vol)
-  StorageSnapshot copts vol bucket expiry snapshotId output dryRun -> do
+  StorageSnapshots copts vol choice -> do
+    unless (choice ^. #csi) (dieT "storage snapshots lists disk snapshots; pass --backend csi (storage backup-receipts lists archives)")
+    csiSubject copts choice (T.pack vol) >>= listCsiSnapshots mctx
+  StorageSnapshot copts vol bucket expiry snapshotId output dryRun choice | choice ^. #csi -> do
+    when (isJust bucket || dryRun) (dieT "--backend csi takes no --bucket or --dry-run")
+    case (snapshotId, output) of
+      (Just stableId, Just directory) -> do
+        subject <- csiSubject copts choice (T.pack vol)
+        planCsiSnapshot mctx subject (T.pack stableId) (T.pack <$> expiry) directory
+      _ -> dieT "live storage snapshot requires --snapshot-id ID and --save-plan DIR"
+  StorageSnapshot copts vol bucket expiry snapshotId output dryRun choice -> do
+    archiveOnly choice False
     if dryRun
       then do
         when
@@ -155,7 +169,15 @@ runStorage mctx = \case
             (T.pack <$> expiry)
             directory
         _ -> dieT "live storage snapshot requires --snapshot-id ID and --save-plan DIR"
-  StorageRestore copts vol backupId bucket live dryRun restoreId output scheduledRun -> do
+  StorageRestore copts vol snapshotId bucket live dryRun restoreId output scheduledRun choice probe | choice ^. #csi -> do
+    when (isJust bucket || live || dryRun || scheduledRun) (dieT "--backend csi restores to a scratch claim only; it takes no --bucket, --into-live, --dry-run or --scheduled-run")
+    case (restoreId, output) of
+      (Just stableId, Just directory) -> do
+        subject <- csiSubject copts choice (T.pack vol)
+        planCsiRestore mctx subject (T.pack snapshotId) (T.pack stableId) probe directory
+      _ -> dieT "live storage restore requires --restore-id ID and --save-plan DIR"
+  StorageRestore copts vol backupId bucket live dryRun restoreId output scheduledRun choice probe -> do
+    archiveOnly choice probe
     when live (dieT "live volume overwrite is deferred; restore to a new PVC")
     if dryRun
       then do
@@ -211,7 +233,12 @@ runStorage mctx = \case
   StorageRestoreRebuilt app volume namespaceName restoreKey bucket store credentials output -> do
     offline <- offlineStore store credentials
     runVolumeRebuildRestorePlan mctx (T.pack app) (T.pack volume) (maybe "personal" T.pack namespaceName) (T.pack restoreKey) bucket offline output
-  StoragePrune copts vol backupId bucket output -> do
+  StoragePrune copts vol snapshotId bucket output choice | choice ^. #csi -> do
+    when (isJust bucket) (dieT "--backend csi takes no --bucket")
+    subject <- csiSubject copts choice (T.pack vol)
+    planCsiPrune mctx subject (T.pack snapshotId) output
+  StoragePrune copts vol backupId bucket output choice -> do
+    archiveOnly choice False
     dep <- resolveStorageDep copts
     backend <- resolveStoreBackend mctx bucket
     runReviewedVolumePrunePlan
@@ -221,6 +248,10 @@ runStorage mctx = \case
       (T.pack backupId)
       backend
       output
+
+-- | The options that only disk snapshots take.
+archiveOnly :: CsiChoice -> Bool -> IO ()
+archiveOnly choice probe = when (isJust (choice ^. #namespace) || probe) (dieT "--namespace and --verify-upload-probe need --backend csi")
 
 runReviewedVolumeSnapshotPlan ::
   Maybe String -> Deployment -> Text -> StoreBackend -> Text -> Maybe Text -> FilePath -> IO ()

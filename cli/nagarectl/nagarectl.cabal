@@ -170,6 +170,7 @@ library
     Nagare.Inventory.Adapters.Cloudflare
     Nagare.Inventory.Adapters.CloudflareRuntime
     Nagare.Inventory.Adapters.CredentialTemplate
+    Nagare.Inventory.Adapters.CsiSnapshots
     Nagare.Inventory.Adapters.EnTenants
     Nagare.Inventory.Adapters.Foundation
     Nagare.Inventory.Adapters.FoundationRuntime
@@ -235,6 +236,12 @@ library
     Nagare.Inventory.Components.ReleaseImage
     Nagare.Inventory.Components.Upstream
     Nagare.Inventory.CsiCloudAccess
+    Nagare.Inventory.CsiEvidence
+    Nagare.Inventory.CsiPrune
+    Nagare.Inventory.CsiRecords
+    Nagare.Inventory.CsiRestore
+    Nagare.Inventory.CsiScopes
+    Nagare.Inventory.CsiSnapshot
     Nagare.Inventory.CsiVolume
     Nagare.Inventory.DataFence.CompletedJob
     Nagare.Inventory.DataFence.DatabaseShutdown
@@ -386,6 +393,7 @@ library
     Nagare.Static.Publish
     Nagare.Static.Release
     Nagare.Static.Webhook
+    Nagare.Storage.CsiList
     Nagare.Storage.Inspect
     Nagare.Storage.List
     Nagare.Storage.Restore
@@ -594,6 +602,7 @@ executable nagarectl
     Nagare.Cli.Commands.Worker
     Nagare.Cli.Data.AppDatabase
     Nagare.Cli.Data.Backup
+    Nagare.Cli.Data.CsiSnapshots
     Nagare.Cli.Data.DatabaseRename
     Nagare.Cli.Data.Lifecycle
     Nagare.Cli.Data.ManualReceipt
@@ -665,6 +674,7 @@ executable nagarectl
     Nagare.Cli.Runtime.Config
     Nagare.Cli.Runtime.Context
     Nagare.Cli.Runtime.ContextReview
+    Nagare.Cli.Runtime.CsiReads
     Nagare.Cli.Runtime.CsiSnapshots
     Nagare.Cli.Runtime.Deployer
     Nagare.Cli.Runtime.Error
@@ -795,6 +805,7 @@ test-suite nagarectl-test
     InventoryCompanionCollectionSpec
     InventoryContributionRetirementSpec
     InventoryControllerCollectionSpec
+    InventoryCsiSnapshotSpec
     InventoryDatabaseEngineSpec
     InventoryEffectfulCollectionSpec
     InventoryEffectfulSpec

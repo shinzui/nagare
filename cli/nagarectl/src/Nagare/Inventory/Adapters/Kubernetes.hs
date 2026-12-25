@@ -51,6 +51,7 @@ import Nagare.Inventory.Backup
   , volumeSnapshotJobSourcePins
   )
 import Nagare.Inventory.CollectionPolicy (supportsRetainedCollection)
+import Nagare.Inventory.CsiScopes (prunable)
 import Nagare.Inventory.Digest
 import Nagare.Inventory.Journal (FailureClass (KnownNoEffect), OperationId)
 import Nagare.Inventory.Kubernetes (bindKubernetesObject)
@@ -408,6 +409,7 @@ mkKubernetesAdapterWithObservations specs ops pods observeBatch readBackupReceip
                                -- that is not yet Ready settles as landed (M9).
                                Kubernetes _ "apps" kind _ _ -> nameText kind == "deployment"
                                Kubernetes _ "serving.knative.dev" kind _ _ -> nameText kind `elem` ["service", "domainmapping"]
+                               Kubernetes _ "snapshot.storage.k8s.io" _ _ _ -> True
                                _ -> False
                            ) ->
                         RecoveryAwaitingReadiness physical
@@ -546,7 +548,7 @@ singleSpec specs operation = do
   (declaration, native) <- maybe (Left "Kubernetes resource has no bound native object") Right (Map.lookup resource specs)
   unless (declaration ^. #identity == resource && declaration ^. #executor == KubernetesExecutor) (Left "bound declaration identity or executor differs")
   when
-    (plannedAction operation == RetireResource && not (supportsRetainedCollection declaration))
+    (plannedAction operation == RetireResource && not (supportsRetainedCollection declaration || prunable declaration))
     (Left "reviewed collection supports only proved stateless namespaced kinds with deletion policy")
   when (plannedAction operation == ReplaceStuckPod && not (isStatefulSet (declaration ^. #address))) (Left "a stuck pod is replaced only for an apps/StatefulSet")
   pure (resource, declaration, native)

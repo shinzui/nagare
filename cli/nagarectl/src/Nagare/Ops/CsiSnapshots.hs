@@ -11,6 +11,8 @@ module Nagare.Ops.CsiSnapshots
   , renderCsiStatus
   , CsiDependents (..)
   , csiDependents
+  , csiOrphans
+  , renderCsiOrphans
   )
 where
 
@@ -18,6 +20,7 @@ import Data.Aeson
 import Data.Aeson.KeyMap qualified as KM
 import Data.Aeson.Types (Parser, parseEither)
 import Data.ByteString (ByteString)
+import Data.Either (fromRight)
 import Data.Generics.Labels ()
 import Data.Text qualified as T
 import Nagare.Dsl.Prelude
@@ -187,9 +190,6 @@ csiDependents found =
     , listed "Google snapshots" (found ^. #cloudSnapshots) (named "Google snapshot")
     ]
   where
-    listed label captured parser = case maybe (Left "") (`decoded` parser) captured of
-      Left _ -> [label <> " could not be listed"]
-      Right names -> names
     objects label selects value = concat <$> items (one label selects) value
     one label selects item = do
       metadata <- item .: "metadata"
@@ -205,4 +205,30 @@ csiDependents found =
       csi <- spec .:? "csi"
       driver <- maybe (pure Nothing) (.:? "driver") csi
       pure (driver == Just csiDriverName)
-    named label = withArray "list" (fmap (foldr (:) []) . traverse (withObject "entry" (\entry -> ((label <> " ") <>) <$> entry .: "name")))
+    named label = fmap (map ((label <> " ") <>)) . googleNames
+
+listed :: Text -> Maybe ByteString -> (Value -> Parser [Text]) -> [Text]
+listed label captured parser = fromRight [label <> " could not be listed"] (maybe (Left "") (`decoded` parser) captured)
+
+googleNames :: Value -> Parser [Text]
+googleNames = withArray "list" (fmap (foldr (:) []) . traverse (withObject "entry" (.: "name")))
+
+-- | Google disks and snapshots under this context's prefix that no live volume or content
+-- object names. Nothing in the cluster will delete them, and they are billed.
+csiOrphans :: CsiDependents -> [Text]
+csiOrphans found =
+  unnamed "Google disk" (found ^. #cloudDisks) (found ^. #volumes) (\item -> item .: "spec" >>= handleOf "volumeHandle" . KM.lookup "csi")
+    <> unnamed "Google snapshot" (found ^. #cloudSnapshots) (found ^. #snapshotContents) (handleOf "snapshotHandle" . KM.lookup "status")
+  where
+    unnamed label cloud cluster handles = listed (label <> "s") cloud $ \value -> do
+      names <- googleNames value
+      pure $ case maybe (Left "") (`decoded` items handles) cluster of
+        Left _ | not (null names) -> [label <> "s could not be matched to the cluster's objects"]
+        Left _ -> []
+        Right live -> [label <> " " <> name | name <- names, Just name `notElem` map (fmap (T.takeWhileEnd (/= '/'))) live]
+    handleOf key = maybe (pure Nothing) (withObject "handle" (.:? key))
+
+renderCsiOrphans :: [Text] -> Text
+renderCsiOrphans [] = ""
+renderCsiOrphans orphans =
+  T.unlines ("Not accounted for by any Kubernetes object, and billed (one being created or deleted shows here briefly):" : map ("  " <>) orphans)

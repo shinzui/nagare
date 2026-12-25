@@ -6,8 +6,8 @@ index d47a5ad1..f980759e 100644
                  [ (Map.findWithDefault KubernetesExecutor resource rebuildExecutors, [resource])
                  | resource <- Map.keys (reviewRebuilds document)
                  ]
--            retainedRequests = Map.unionsWith (<>) [retentionRequests, collectionRequests, rebindRequests, rebuildRequests]
-+            retainedRequests = Map.unionsWith (<>) [retentionRequests, Map.filter (const False) collectionRequests, rebindRequests, rebuildRequests]
+-            retainedRequests = nubOrd <$> Map.unionsWith (<>) [retentionRequests, collectionRequests, rebindRequests, rebuildRequests]
++            retainedRequests = nubOrd <$> Map.unionsWith (<>) [retentionRequests, Map.filter (const False) collectionRequests, rebindRequests, rebuildRequests]
          migrationChecked <- migrationCoverage store historyAt document
          migrationSourceErrors <- case migrationChecked of
            Left _ -> pure []
