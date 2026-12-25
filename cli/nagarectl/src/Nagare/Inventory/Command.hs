@@ -97,7 +97,7 @@ import Nagare.Inventory.Actor (currentReviewSource)
 import Nagare.Inventory.Adapter
 import Nagare.Inventory.BackendMap (issuerPortalRefusal)
 import Nagare.Inventory.Command.Open
-import Nagare.Inventory.DelegatedPlanning (attributeReview, delegatedCandidate, profileActor, reservedNamespaceAdmits)
+import Nagare.Inventory.DelegatedPlanning (attributeReview, contextAdmits, delegatedCandidate, profileActor)
 import Nagare.Inventory.Digest
 import Nagare.Inventory.Execute hiding (withProcessLock)
 import Nagare.Inventory.Execute.Admission (delegationAdmission)
@@ -655,7 +655,7 @@ tryReviewInventoryCandidateLoaded registryFor decide payloadIdentity target open
   actor <- either dieText pure (profileActor (target ^. #profile))
   source <- currentReviewSource
   candidate <- either (dieCoded admissionRefused) pure (delegatedCandidate actor (opened ^. #loadedHistory) proposed)
-  either (dieCoded admissionRefused) pure (let held = opened ^. #loadedHistory in reservedNamespaceAdmits (target ^. #profile . #csiSnapshotsEnabled) (fmap snd (historyAccepted held)) (fmap snd (historyRetained held)) candidate)
+  either (dieCoded admissionRefused) pure (contextAdmits (target ^. #profile) (opened ^. #loadedHistory) candidate)
   let store = opened ^. #inventoryStore
       pinned = opened ^. #pinnedHead
   headValue <- seedInventoryHistoryAt store pinned candidate >>= either (dieText . showText) pure

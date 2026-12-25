@@ -24,6 +24,7 @@ module Nagare.Dsl.Presets
 
     -- * Storage overlays
   , attachVolume
+  , attachGcePdVolume
 
     -- * Helpers
   , secretEnv
@@ -37,6 +38,7 @@ import Data.Map qualified as Map
 import Nagare.Dsl.Build (defaultBuild)
 import Nagare.Dsl.Prelude
 import Nagare.Dsl.Types
+import Nagare.Resource.Types (LogicalKey)
 
 -- | Build a standard HTTP web-service deployment from just a name and image.
 --
@@ -102,21 +104,29 @@ production dep = do
 -- ('Nagare.Dsl.Load') is what finally rejects a duplicate name or mount path,
 -- mirroring how 'mkScale' rejects @max < min@ only at construction.
 attachVolume :: Text -> Text -> Text -> Deployment -> Either Text Deployment
-attachVolume nameText sizeText mountText dep = do
+attachVolume = attachWith Volume
+
+-- | 'attachVolume' on a Compute Engine persistent disk of the volume's own, which
+-- @nagarectl storage snapshot --backend csi@ can snapshot (EP-299). The size is whole
+-- GiB, at least @10Gi@, and is billed in full while the claim exists. Only a cloud context
+-- with CSI snapshots enabled can deploy it, and an existing volume cannot change to it.
+attachGcePdVolume :: Text -> Text -> Text -> Deployment -> Either Text Deployment
+attachGcePdVolume nameText sizeText mountText dep = do
+  mkQuantity sizeText >>= checkVolumeSize GcePdStorage
+  attachWith GcePdVolume nameText sizeText mountText dep
+
+attachWith ::
+  (VolumeName -> Maybe LogicalKey -> Quantity -> MountPath -> AccessMode -> Bool -> RetentionPolicy -> Volume) ->
+  Text ->
+  Text ->
+  Text ->
+  Deployment ->
+  Either Text Deployment
+attachWith volume nameText sizeText mountText dep = do
   vn <- mkVolumeName nameText
   sz <- mkQuantity sizeText
   mp <- mkMountPath mountText
-  let v =
-        Volume
-          { name = vn
-          , logicalKey = Nothing
-          , size = sz
-          , mountPath = mp
-          , accessMode = ReadWriteOnce
-          , readOnly = False
-          , retention = Retain
-          }
-  pure (dep & #volumes %~ (<> [v]))
+  pure (dep & #volumes %~ (<> [volume vn Nothing sz mp ReadWriteOnce False Retain]))
 
 -- | Add a Kubernetes Secret reference as an environment variable, preserving
 -- existing entries. Returns 'Left' if the variable or secret name is empty.

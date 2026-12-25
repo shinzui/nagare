@@ -41,7 +41,7 @@ import Nagare.Dsl.Database.Render
 import Nagare.Dsl.Load (LoadError (..), decodeBroker, decodeDatabase, decodeDeployment, loadBroker, loadDeployment)
 import Nagare.Dsl.Path (mkFilePathText)
 import Nagare.Dsl.Prelude hiding (Text, elements, (&), (.~))
-import Nagare.Dsl.Presets (attachVolume, development, production, secretEnv, webService)
+import Nagare.Dsl.Presets (attachGcePdVolume, attachVolume, development, production, secretEnv, webService)
 import Nagare.Dsl.Render (renderDomainMappings, renderService, renderVolumeClaims)
 import Nagare.Dsl.Types
 import Nagare.Resource.Application (deploymentResourceId, domainMappingResourceId, volumeResourceId)
@@ -895,6 +895,29 @@ volumeTests =
           renamedVolume = head (renamed ^. #volumes) & #name .~ unsafe (mkVolumeName "data-new")
       deploymentResourceId owner serviceRole keyed @?= deploymentResourceId owner serviceRole renamed
       volumeResourceId owner volumeRole (head (keyed ^. #volumes)) @?= volumeResourceId owner volumeRole renamedVolume
+  , testCase "a gce-pd volume survives the round-trip; only the opt-in is encoded (EP-299)" $ do
+      let separate = unsafe (webService "hello" "hello" >>= attachGcePdVolume "data" "10Gi" "/data")
+          encoded = toStrict . encodeDeployment
+      decodeDeployment (encoded separate) @?= Right separate
+      map volumeStorage (separate ^. #volumes) @?= [GcePdStorage]
+      assertBool "opt-in missing" ("\"storage\":\"gce-pd\"" `BS.isInfixOf` encoded separate)
+      assertBool "default volume gained a field" (not ("\"storage\":" `BS.isInfixOf` encoded volumeDep))
+  , testCase "a gce-pd size is whole GiB from 10Gi to 64Ti (EP-299)" $ do
+      let accepts size = isRight (webService "hello" "hello" >>= attachGcePdVolume "data" size "/data")
+          loads size = isRight (decodeDeployment (jsonWithVolumes ("[{\"name\":\"a\",\"size\":\"" <> size <> "\",\"mountPath\":\"/a\",\"storage\":\"gce-pd\"}]")))
+      map accepts ["10Gi", "10240Mi", "65536Gi", "1Ti", "64Ti"] @?= replicate 5 True
+      map accepts ["9Gi", "65537Gi", "65Ti", "10.5Gi", "10G", "9999999999999999999Gi"] @?= replicate 6 False
+      map loads ["10Gi", "9Gi"] @?= [True, False]
+  , testCase "a volume names a storage choice, never a class (EP-299)" $
+      case decodeDeployment
+        (jsonWithVolumes "[{\"name\":\"a\",\"size\":\"10Gi\",\"mountPath\":\"/a\",\"storage\":\"nagare-pd\"}]") of
+        Left (MarshalError "volumes.storage" _) -> pure ()
+        other -> assertFailure ("expected MarshalError volumes.storage, got: " <> show other)
+  , testCase "the mixed uploads example loads and renders one claim of each class (EP-299)" $ do
+      dep <- loadDeployment "../../cluster/examples/uploads-volume/nagare/CsiConfig.hs" >>= either (assertFailure . show) pure
+      let claims = renderVolumeClaims dep
+      map (BS.isInfixOf "storageClassName: nagare-pd") claims @?= [True, False]
+      map (BS.isInfixOf "storageClassName: local-path") claims @?= [False, True]
   , testCase "duplicate volume name rejected as MarshalError volumes" $
       case decodeDeployment
         (jsonWithVolumes "[{\"name\":\"d\",\"size\":\"1Gi\",\"mountPath\":\"/a\"},{\"name\":\"d\",\"size\":\"1Gi\",\"mountPath\":\"/b\"}]") of

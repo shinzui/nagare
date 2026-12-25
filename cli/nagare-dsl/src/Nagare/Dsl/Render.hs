@@ -31,6 +31,7 @@ module Nagare.Dsl.Render
 
     -- * Persistent volume rendering (IP2/IP3)
   , pvcName
+  , storageClassName
   , renderVolumeClaims
   , renderPersistentVolumeClaims
   , volumeMountsField
@@ -132,7 +133,7 @@ accessModeText :: AccessMode -> Text
 accessModeText ReadWriteOnce = "ReadWriteOnce"
 
 -- | Render one 'PersistentVolumeClaim' manifest per declared volume (MasterPlan
--- IP2/IP3). @storageClassName@ is the cluster's built-in @local-path@;
+-- IP2/IP3). @storageClassName@ follows the volume's storage ('storageClassName');
 -- @accessModes@ is the single-node @[ReadWriteOnce]@; the requested size becomes
 -- @resources.requests.storage@. The labels let EP-35/EP-36 discover the PVC by
 -- app/volume. Shared by 'Nagare.Dsl.Server.Render' so PVC YAML is identical for
@@ -147,6 +148,13 @@ renderVolumeClaims dep =
     (serviceNameText (dep ^. #name))
     (namespaceText (dep ^. #namespace))
     (dep ^. #volumes)
+
+-- | The class each storage choice is provisioned by: k3s's own, or the one
+-- @platform:csi-snapshots@ declares.
+storageClassName :: VolumeStorage -> Text
+storageClassName = \case
+  LocalPathStorage -> "local-path"
+  GcePdStorage -> "nagare-pd"
 
 pvcValue :: Text -> Text -> Volume -> Value
 pvcValue app ns v =
@@ -167,7 +175,7 @@ pvcValue app ns v =
     , "spec"
         .= object
           [ "accessModes" .= toJSON [accessModeText (v ^. #accessMode)]
-          , "storageClassName" .= ("local-path" :: Text)
+          , "storageClassName" .= storageClassName (volumeStorage v)
           , "resources" .= object ["requests" .= object ["storage" .= quantityText (v ^. #size)]]
           ]
     ]

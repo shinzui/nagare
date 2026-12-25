@@ -8,6 +8,8 @@ module Nagare.Inventory.Components.CsiSnapshots
   , csiDriverName
   , csiStorageClassName
   , csiSnapshotClassName
+  , csiStorageClassId
+  , csiStorageClassAddress
   , snapshotResources
   , compileCsiSnapshotCrds
   , compileCsiSnapshots
@@ -28,6 +30,8 @@ import Data.Set qualified as Set
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import Nagare.Dsl.Prelude
+import Nagare.Dsl.Render (storageClassName)
+import Nagare.Dsl.Types (VolumeStorage (GcePdStorage))
 import Nagare.Inventory.BucketCloudScope (CloudBucketTarget (..), credentialConfiguration, identityTokenAudience)
 import Nagare.Inventory.Components.Upstream
 import Nagare.Inventory.CsiCloudAccess (csiAccountEmail, csiNamespace, csiPlatformScope, csiResourcePrefix)
@@ -51,7 +55,7 @@ data CsiSnapshotsInput = CsiSnapshotsInput
 
 csiDriverName, csiStorageClassName, csiSnapshotClassName :: Text
 csiDriverName = "pd.csi.storage.gke.io"
-csiStorageClassName = "nagare-pd"
+csiStorageClassName = storageClassName GcePdStorage
 csiSnapshotClassName = "nagare-pd-snapshot"
 
 csiSnapshotCrdScopeId, csiSnapshotsScopeId :: ScopeId
@@ -89,7 +93,7 @@ compileCsiSnapshots input = do
       Right objects ->
         scoped csiSnapshotsScopeId
           <$> compileUpstream
-            (component (input ^. #root) cluster' csiSnapshotsScopeId (known (mkLogicalKey "csi-snapshots")))
+            (component (input ^. #root) cluster' csiSnapshotsScopeId driverKey)
               { upstreamGenerated = objects
               , -- The policy exists before a controller can start, so none reaches the metadata server.
                 upstreamAfter =
@@ -145,6 +149,17 @@ servesSnapshotApis bytes = case eitherDecodeStrict bytes of
     | Just (Array resources) <- KM.lookup "resources" discovery ->
         all (`elem` [name | Object resource <- foldr (:) [] resources, Just (String name) <- [KM.lookup "name" resource]]) snapshotResources
   _ -> False
+
+-- | The accepted identity of the class that persistent disk claims depend on.
+csiStorageClassId :: ResourceId -> ResourceId
+csiStorageClassId cluster =
+  known (kubernetesObjectIdentity csiSnapshotsScopeId driverKey (csiStorageClassAddress cluster))
+
+csiStorageClassAddress :: ResourceId -> ProviderAddress
+csiStorageClassAddress cluster = known (kubernetesAddress cluster "storage.k8s.io/v1" "StorageClass" Nothing csiStorageClassName)
+
+driverKey :: LogicalKey
+driverKey = known (mkLogicalKey "csi-snapshots")
 
 crdKey :: LogicalKey
 crdKey = known (mkLogicalKey "csi-snapshot-crds")

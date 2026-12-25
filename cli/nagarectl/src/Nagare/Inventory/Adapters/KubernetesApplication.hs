@@ -26,6 +26,7 @@ import Nagare.Inventory.Adapters.Kubernetes (ForeignFieldPlanning (..), mkKubern
 import Nagare.Inventory.Adapters.KubernetesRuntime (mkKubernetesRuntimeOpsAndBatchWithCacheKey, readBackupReceiptFromCompletedPod, readLiveManagedObject, waitForReadiness)
 import Nagare.Inventory.Adapters.KubernetesStuckPod (runtimePodOps)
 import Nagare.Inventory.Adapters.RestoreScratch (restoreScratchPodFailed)
+import Nagare.Inventory.CsiVolume (guardStorageClass)
 import Nagare.Inventory.KubernetesSnapshot (beginPhase, endPhase, newPhaseEpoch, phaseRuntime)
 import Nagare.Inventory.KubernetesTransport (KubernetesRuntimeConfig (..))
 import Nagare.Resource.Inventory (ManagedResource)
@@ -48,7 +49,7 @@ kubernetesApplicationAdapter foreignFields config cacheKey specs =
       scratch = restoreScratchPodFailed config specs
    in -- EP-181: the pod operations find and replace a member StatefulSet's
       -- stuck pod.
-      mkKubernetesAdapterWithObservations specs ops (runtimePodOps config specs) observeBatch receipt scratch (guardedLiveObject <$ foreignFields)
+      guardStorageClass guardedLiveObject specs $ mkKubernetesAdapterWithObservations specs ops (runtimePodOps config specs) observeBatch receipt scratch (guardedLiveObject <$ foreignFields)
   where
     guardedLiveObject target = do
       guarded <- runtimeGuard config

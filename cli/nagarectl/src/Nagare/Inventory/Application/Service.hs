@@ -69,6 +69,7 @@ import Nagare.Inventory.Application.Types
   ( AccessBinding (..)
   , DatabaseBinding (..)
   )
+import Nagare.Inventory.CsiVolume (volumeStorageDependencies)
 import Nagare.Inventory.Digest (contentDigest)
 import Nagare.Inventory.Kubernetes (bindKubernetesObject)
 import Nagare.Inventory.ProtectedRoute (ProtectedRoute (..), ProtectedRoutes (..), composeProtectedRoutes, protectedHosts)
@@ -715,7 +716,7 @@ compileServiceMembers owner identityScope service rollout cluster namespaceId im
           volumeId
           lifecycle
           dataPolicy
-          [OrderedAfter namespaceId]
+          (OrderedAfter namespaceId : volumeStorageDependencies cluster volume)
           volumeSource
           bytes
       expected <-

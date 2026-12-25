@@ -71,7 +71,10 @@ and buys no application disks.
   returned each declared field unchanged. The bootstrap stage order itself has no unit test, and no
   driver pod has run yet: M5 proves both, with the node mounts and the credential exchange.)
 - [ ] M3. A typed application volume provisions a separate disk, keeps its archive protection and
-  rejects in-place class changes.
+  rejects in-place class changes. (2026-12-25: the typed choice, the claim's dependency on the
+  reviewed class, the refusals and the live class check are in `cli/nagare-dsl/test/Spec.hs` and
+  `cli/nagarectl/test/CsiVolumeSpec.hs`; archive extraction and rebuild of such a claim are in the
+  two restore specs. Remaining: the first claim, PV and disk binding evidence, built with M4's.)
 - [ ] M4. Saved reviews create, inspect, restore and prune exact CSI snapshots with tested recovery
   from interruption and replacement.
 - [ ] M5. A packaged candidate proves the complete lifecycle on disposable GCP infrastructure,
@@ -141,6 +144,12 @@ is planned; M5 must show that attached disks still get their `google-*` links.
 2026-12-25. Disabling checks live claims, volumes, snapshots and contents, and Google disks and snapshots
 with the context's name prefix, when the review is saved and again when it is applied. The installed
 driver stays, and the status then reads "disabled for new use".
+
+2026-12-25. Read a claim's storage from its dependency on the reviewed class, not from its rendered
+bytes. The accepted scope alone then shows a class change, for claims a removed volume left behind as
+well as current ones. Turning the capability off refuses new disks but keeps an accepted application
+deployable. The live class is read again whenever such a claim is created, at review, at admission and
+before the write. Site previews refuse these volumes, because each branch would bill a disk.
 
 
 ## Outcomes & Retrospective

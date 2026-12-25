@@ -82,6 +82,7 @@ import Nagare.Cli.Options
   , DepLogsOpts
   )
 import Nagare.Cli.Runtime.Config (provisionGhcEnv)
+import Nagare.Cli.Runtime.CsiSnapshots (requireGcePdVolumes)
 import Nagare.Cli.Runtime.Error (dieT)
 import Nagare.Cli.Runtime.Posture (activeHostShape)
 import Nagare.Cli.Runtime.Rendered (loadApplicationInput)
@@ -284,6 +285,7 @@ runAppDeployPlan mctx params appOptions output = do
   unless (appOptions ^. #dryRun || transfer) $ do
     stoppedOwnDeploy active appScope >>= mapM_ (\(transaction, review) -> runInventoryClose mctx transaction review Nothing False)
   snapshot <- Inventory.loadTargetSnapshot active
+  requireGcePdVolumes active snapshot (maybe [] (^. #volumes) (app ^. #service) <> concatMap (^. #volumes) (app ^. #workers))
   (transferFrom, identityScope) <- either dieT pure (standaloneServiceTransfer transfer snapshot appScope app)
   cdnBinding <-
     reviewedCdnBinding

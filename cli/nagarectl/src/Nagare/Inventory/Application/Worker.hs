@@ -46,6 +46,7 @@ import Nagare.Inventory.Application.Environment
   )
 import Nagare.Inventory.Application.Policy (configDigestOf)
 import Nagare.Inventory.Application.Types (DatabaseBinding (..))
+import Nagare.Inventory.CsiVolume (volumeStorageDependencies)
 import Nagare.Inventory.Digest (contentDigest)
 import Nagare.Inventory.Kubernetes (bindKubernetesObject)
 import Nagare.Resource.Application
@@ -446,7 +447,7 @@ compileWorkersWithOwner scopeOwner app rollout cluster namespaceId imageId recov
           volumeId
           lifecycle
           (maybe Stateless Durable recovery)
-          [OrderedAfter namespaceId]
+          (OrderedAfter namespaceId : volumeStorageDependencies cluster volume)
           volumeSource
           bytes
       expected <-

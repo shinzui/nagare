@@ -13,6 +13,10 @@ body to `/uploads/<name>`, `GET /files/<name>` serves it back, `GET /` lists the
 The durable volume is one line in [`nagare/Config.hs`](nagare/Config.hs):
 `attachVolume "uploads" "1Gi" "/uploads"`.
 
+[`nagare/CsiConfig.hs`](nagare/CsiConfig.hs) runs the same image as `uploads-csi` with `/uploads` on a
+`10Gi` Compute Engine disk of its own, for a cloud context with CSI snapshots enabled. An upload is
+acknowledged only once it is on the disk, so a disk snapshot taken after a `201` holds the file.
+
 
 ## Deploy, verify durability, snapshot, restore
 

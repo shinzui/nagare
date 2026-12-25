@@ -28,6 +28,7 @@ import ContentDomainContextSpec (contentDomainContextTests)
 import ContentRouteSpec (contentRouteTests)
 import CsiCloudAccessSpec (csiCloudAccessTests)
 import CsiSnapshotsSpec (csiSnapshotsTests)
+import CsiVolumeSpec (csiVolumeTests)
 import Data.ByteString qualified as BS
 import DataFenceSpec (dataFenceTests)
 import DomainBindingSpec (domainBindingTests)
@@ -276,6 +277,7 @@ main = do
             , bucketCloudAccessTests
             , csiCloudAccessTests
             , csiSnapshotsTests
+            , csiVolumeTests
             , bucketCloudScopeTests
             , objectBucketBindingTests
             , inventoryIncarnationTests

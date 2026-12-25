@@ -40,6 +40,7 @@ import Nagare.Cli.Options
   , WorkerDeployOpts (..)
   )
 import Nagare.Cli.Runtime.Config (provisionGhcEnv)
+import Nagare.Cli.Runtime.CsiSnapshots (requireGcePdVolumes)
 import Nagare.Cli.Runtime.Error (dieT)
 import Nagare.Cli.Runtime.Rendered (loadWorkerInput)
 import Nagare.Cli.Runtime.Target
@@ -139,6 +140,7 @@ runWorkerPlan mctx options output = do
   active <- activeTarget mctx
   (_, workspace) <- resolvePlatformWorkspace (active ^. #contextName)
   snapshot <- Inventory.loadTargetSnapshot active
+  requireGcePdVolumes active snapshot (worker ^. #volumes)
   (cluster, namespaceId) <-
     either
       dieT

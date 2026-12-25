@@ -42,7 +42,8 @@ import Nagare.Dsl.Types
   , EnvVar (EnvSecretRef)
   , RetentionPolicy (Delete, Retain)
   , Volume
-    ( Volume
+    ( GcePdVolume
+    , Volume
     , accessMode
     , logicalKey
     , mountPath
@@ -99,7 +100,7 @@ import Nagare.Test.Support.Assertions (unsafe)
 import Nagare.Test.Support.Profiles (initProfile)
 import Nagare.Test.Support.Site (baseSite)
 import Test.Tasty (TestTree)
-import Test.Tasty.HUnit (assertBool, testCase, (@?=))
+import Test.Tasty.HUnit (assertBool, assertFailure, testCase, (@?=))
 
 -- ---------------------------------------------------------------------------
 -- Fixtures
@@ -489,6 +490,19 @@ previewSiteInventoryTests =
                 source
             )
         )
+      let separateDisk =
+            GcePdVolume
+              (unsafe (mkVolumeName "data"))
+              Nothing
+              (unsafe (mkQuantity "10Gi"))
+              (unsafe (mkMountPath "/data"))
+              ReadWriteOnce
+              False
+              Delete
+          onDisk = serverInputs {ServerDeploy.site = serverSite & #volumes .~ [separateDisk]}
+      case compileServerSitePreviewScopeWithBuild Nothing Set.empty onDisk "branch" cluster namespaceId imageId deps Map.empty Map.empty source of
+        Left errors -> assertBool "another refusal" (any (("cannot use a gce-pd volume" `T.isInfixOf`) . (^. #message)) errors)
+        Right _ -> assertFailure "a preview took a billed disk (EP-299)"
       assertBool
         "preview accepted a mixed Build/Preview Secret"
         ( isLeft

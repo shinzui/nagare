@@ -38,6 +38,7 @@ import Nagare.Cli.Inventory.Planning (inventoryPlanRegistryWithNative)
 import Nagare.Cli.Move.Carry (withMovedRoutes)
 import Nagare.Cli.Options (SiteCommonOpts, SiteDeployOpts, SiteRollbackOpts)
 import Nagare.Cli.Runtime.Config (provisionGhcEnv)
+import Nagare.Cli.Runtime.CsiSnapshots (requireGcePdVolumes)
 import Nagare.Cli.Runtime.Error (dieT)
 import Nagare.Cli.Runtime.Rendered (loadSiteInput)
 import Nagare.Cli.Runtime.Target
@@ -55,7 +56,7 @@ import Nagare.Dsl.Load qualified as Load
 import Nagare.Dsl.Prelude
 import Nagare.Dsl.Server.Types (ServerSite)
 import Nagare.Dsl.Static.Types (StaticSite, siteNameText)
-import Nagare.Dsl.Types (SecretName, imageRefText, namespaceText)
+import Nagare.Dsl.Types (SecretName, Volume, imageRefText, namespaceText)
 import Nagare.Image (qualifyImage)
 import Nagare.Inventory.Application
   ( AccessBinding
@@ -178,6 +179,7 @@ runStaticSiteDeployPlan mctx tp options config site bd output = do
     tag
     (site ^. #cdn)
     (site ^. #access)
+    []
     False
     ( \cdn access _ _ tls cluster namespaceId imageId ->
         compileStaticSiteScopeWith RecordRelease cdn access inputs cluster namespaceId imageId tls
@@ -224,6 +226,7 @@ runServerSiteDeployPlan mctx tp options config original bd output = do
     tag
     (site ^. #cdn)
     (site ^. #access)
+    (site ^. #volumes)
     True
     ( \cdn access buildSecrets bindings tls cluster namespaceId imageId ->
         compileServerSiteScopeWith
@@ -253,6 +256,7 @@ runReviewedSiteDeployPlan ::
   Text ->
   Maybe Cdn ->
   Maybe AccessPolicy ->
+  [Volume] ->
   Bool ->
   ( Maybe ReviewedCdnBinding ->
     Maybe AccessBinding ->
@@ -274,7 +278,7 @@ runReviewedSiteDeployPlan ::
   (Text -> ByteString -> Either Text (StaticReleaseLog, StaticRelease)) ->
   Maybe FilePath ->
   IO ()
-runReviewedSiteDeployPlan mctx options config siteName ns imageName url tag cdnIntent accessIntent bindBuildInputs compile importLegacy output = do
+runReviewedSiteDeployPlan mctx options config siteName ns imageName url tag cdnIntent accessIntent volumes bindBuildInputs compile importLegacy output = do
   unless
     (null (options ^. #sitePreviewEnvResources))
     (dieT "production site review has no preview environment resources")
@@ -296,6 +300,7 @@ runReviewedSiteDeployPlan mctx options config siteName ns imageName url tag cdnI
   active <- activeTarget mctx
   (_, workspace) <- resolvePlatformWorkspace (active ^. #contextName)
   snapshot <- Inventory.loadTargetSnapshot active
+  requireGcePdVolumes active snapshot volumes
   cdnBinding <-
     reviewedCdnBinding
       active
@@ -564,6 +569,7 @@ runReviewedSiteRollbackPlan mctx tp options config bd rid output = do
             source
         )
     Load.SiteServer original -> do
+      requireGcePdVolumes active snapshot (original ^. #volumes)
       buildSecrets <-
         either
           dieT

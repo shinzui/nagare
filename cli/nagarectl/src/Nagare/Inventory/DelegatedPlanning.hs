@@ -5,11 +5,13 @@
 module Nagare.Inventory.DelegatedPlanning
   ( profileActor
   , delegatedCandidate
+  , contextAdmits
   , reservedNamespaceAdmits
   , attributeReview
   )
 where
 
+import Data.Foldable (toList)
 import Data.Generics.Labels ()
 import Data.List.NonEmpty (NonEmpty)
 import Data.Map.Strict (Map)
@@ -18,6 +20,7 @@ import Data.Text qualified as T
 import Nagare.Dsl.Prelude
 import Nagare.Inventory.Actor (Actor (..), ReviewSource, actorFromNames)
 import Nagare.Inventory.CsiCloudAccess (csiProposalConflicts, csiReservationConflicts, holdsCsiIdentity)
+import Nagare.Inventory.CsiVolume (volumeStorageAdmits)
 import Nagare.Inventory.DeployerDelegation
 import Nagare.Inventory.Plan.Types (InventoryHistory (..), ReviewBundle (..), ReviewDocument (..), historyReservations)
 import Nagare.Inventory.Store (ScopeRevision (revisionGeneration))
@@ -47,7 +50,7 @@ delegatedCandidate (DeployerActor deployer) history candidate = do
         other -> other
   restamped <- first (T.pack . show) (composeInventory snapshot (fmap stamp (candidateChanges candidate)))
   unless (candidateBase restamped == candidateBase candidate) (Left "the deployer's candidate was composed against another accepted head")
-  let changes = toList' (candidateChanges restamped)
+  let changes = toList (candidateChanges restamped)
   first
     renderViolations
     ( checkDelegatedProposal
@@ -63,11 +66,20 @@ delegatedCandidate (DeployerActor deployer) history candidate = do
   pure restamped
   where
     accepted = fmap snd (historyAccepted history)
-    toList' = foldr (:) []
 
 attributeReview :: Actor -> Maybe ReviewSource -> ReviewBundle -> ReviewBundle
 attributeReview actor source bundle =
   bundle {bundleDocument = (bundleDocument bundle) {reviewActor = actor, reviewSource = source}}
+
+-- | What every candidate must respect in this context besides its actor's bounds.
+contextAdmits :: TargetProfile -> InventoryHistory -> CompositionCandidate -> Either Text ()
+contextAdmits profile history candidate = do
+  reservedNamespaceAdmits enabled accepted retained candidate
+  volumeStorageAdmits enabled accepted retained (toList (candidateChanges candidate))
+  where
+    enabled = profile ^. #csiSnapshotsEnabled
+    accepted = fmap snd (historyAccepted history)
+    retained = fmap snd (historyRetained history)
 
 -- | EP-299: nobody's candidate, an operator's included, may take the disk CSI
 -- controller's namespace once its Google identity is accepted. While it is only

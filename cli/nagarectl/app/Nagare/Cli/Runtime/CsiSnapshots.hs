@@ -3,29 +3,36 @@ module Nagare.Cli.Runtime.CsiSnapshots
   ( gatherCsiStatus
   , csiSnapshotProbes
   , requireCsiDisableClear
+  , requireGcePdVolumes
   )
 where
 
 import Control.Concurrent.Async (Concurrently (..))
 import Data.ByteString (ByteString)
+import Data.Foldable (traverse_)
 import Data.Generics.Labels ()
 import Data.Map.Strict qualified as Map
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
+import Data.Text.IO qualified as TIO
 import Nagare.Cli.Runtime.Cluster (guardKubernetesContext)
 import Nagare.Cli.Runtime.Error (dieT)
 import Nagare.Cli.Runtime.Target (activeTarget)
 import Nagare.Dsl.Prelude
+import Nagare.Dsl.Types (Volume)
 import Nagare.Inventory.Command qualified as Inventory
 import Nagare.Inventory.Components.CsiSnapshots (csiSnapshotClassName, csiSnapshotsScopeId, csiStorageClassName)
 import Nagare.Inventory.CsiCloudAccess (csiNamespace, csiResourcePrefix)
+import Nagare.Inventory.CsiVolume (gcePdNotice, gcePdVolumesAvailable)
 import Nagare.Inventory.KubernetesTransport (KubernetesRuntimeConfig (..), invokeKubectl)
 import Nagare.Inventory.Store (HeadManifest (..), readHead)
 import Nagare.Ops.CsiSnapshots
 import Nagare.Ops.Probe (Probe, captureTool)
+import Nagare.Resource.Inventory (ScopeSnapshot, snapshotScopes)
 import Nagare.Resource.Types qualified as Resource
 import Nagare.Target (ActiveTarget, Mode (Cloud), contextNameText)
 import System.Exit (ExitCode (ExitSuccess))
+import System.IO (stderr)
 
 -- | Whether the accepted head has the driver. A local context never does.
 installed :: ActiveTarget -> IO (Either Text Bool)
@@ -70,6 +77,13 @@ gatherCsiStatus active =
   where
     profile = active ^. #profile
     assess = assessCsi (profile ^. #csiSnapshotsEnabled) CsiExpectation {region = profile ^. #region, zone = profile ^. #zone}
+
+-- | Say what each separate disk costs, then stop unless this context can provide it. Every
+-- deploy command asks before it compiles, so a dry run answers it too.
+requireGcePdVolumes :: ActiveTarget -> ScopeSnapshot -> [Volume] -> IO ()
+requireGcePdVolumes active snapshot volumes = do
+  traverse_ (TIO.hPutStrLn stderr) (gcePdNotice volumes)
+  either dieT pure (gcePdVolumesAvailable (active ^. #profile) (Map.keys (snapshotScopes snapshot)) volumes)
 
 -- | Doctor's and server status's line; none for a context without the capability.
 csiSnapshotProbes :: Maybe String -> IO [Probe]

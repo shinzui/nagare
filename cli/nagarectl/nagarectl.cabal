@@ -235,6 +235,7 @@ library
     Nagare.Inventory.Components.ReleaseImage
     Nagare.Inventory.Components.Upstream
     Nagare.Inventory.CsiCloudAccess
+    Nagare.Inventory.CsiVolume
     Nagare.Inventory.DataFence.CompletedJob
     Nagare.Inventory.DataFence.DatabaseShutdown
     Nagare.Inventory.DataFence.DeploymentWriter
@@ -755,6 +756,7 @@ test-suite nagarectl-test
     ContextReviewSpec
     CsiCloudAccessSpec
     CsiSnapshotsSpec
+    CsiVolumeSpec
     DataFenceSpec
     DomainBindingSpec
     EventsBackupSpec

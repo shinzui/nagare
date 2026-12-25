@@ -93,6 +93,14 @@ inventoryVolumeRestorePinTests =
             bytes = restoreJobBytes native
         assertBool "unpinned script changed" (not (any (`BC.isInfixOf` bytes) ["OBJECT_VERSION", "RECEIPT_VERSION", "NAGARE_VOLUME_RESTORE_MANIFEST", "--version-id"]))
         assertBool "unpinned script lost its hash checks" (all (`BC.isInfixOf` bytes) ["RECEIPT_SHA256", "ARCHIVE_SHA256"])
+    , testCase "an archive of a separate disk extracts to a scratch volume; an unknown class refuses (EP-299)" $ do
+        let restored storageClass =
+              let (scope, native) = sourceOf storageClass
+                  (_, backup) = ok (compileVolumeSnapshotScope snapshotRequest scope native)
+               in compileVolumeRestoreScopeWithPins (Just pins) restoreRequest scope (Map.union backup native)
+            (_, separate) = ok (restored "nagare-pd")
+        assertBool "scratch destination changed" (any (BC.isInfixOf "\"storageClassName\":\"local-path\"" . snd) (Map.elems separate))
+        assertBool "an unknown class was accepted" (isLeft (restored "premium-rwo"))
     , testCase "local pinned download asserts the exact MinIO version" $ do
         let ref = MinioRef "http://minio.nagare-system.svc.cluster.local:9000" "nagare-backups" "nagare-minio-credentials"
             rendered =
@@ -202,7 +210,10 @@ pvcId = mintResourceId appOwner (ok (mkLogicalKey "data")) (ok (mkName "pvc"))
 
 sourceScope :: ScopeDeclaration
 sourceNative :: Map ResourceId (ManagedResource, ByteString)
-(sourceScope, sourceNative) =
+(sourceScope, sourceNative) = sourceOf "local-path"
+
+sourceOf :: Text -> (ScopeDeclaration, Map ResourceId (ManagedResource, ByteString))
+sourceOf storageClass =
   let value =
         object
           [ "apiVersion" .= ("v1" :: Text)
@@ -211,7 +222,7 @@ sourceNative :: Map ResourceId (ManagedResource, ByteString)
           , "spec"
               .= object
                 [ "accessModes" .= ["ReadWriteOnce" :: Text]
-                , "storageClassName" .= ("local-path" :: Text)
+                , "storageClassName" .= storageClass
                 , "resources" .= object ["requests" .= object ["storage" .= ("1Gi" :: Text)]]
                 ]
           ]

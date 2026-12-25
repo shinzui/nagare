@@ -26,6 +26,23 @@ def safe_path(name):
     return os.path.join(UPLOADS, name)
 
 
+def store(dest, data):
+    """Return only once the file and its directory entry are on the disk.
+
+    A disk snapshot holds what reached the disk, not what is still in the page
+    cache, so a 201 sent earlier could acknowledge an upload a restore lacks.
+    """
+    with open(dest, "wb") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    directory = os.open(os.path.dirname(dest), os.O_RDONLY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
 class Handler(BaseHTTPRequestHandler):
     def _send(self, code, body, ctype="text/plain; charset=utf-8"):
         payload = body if isinstance(body, bytes) else body.encode()
@@ -42,8 +59,10 @@ class Handler(BaseHTTPRequestHandler):
             if not dest:
                 return self._send(400, "bad name\n")
             length = int(self.headers.get("Content-Length", "0"))
-            with open(dest, "wb") as f:
-                f.write(self.rfile.read(length))
+            try:
+                store(dest, self.rfile.read(length))
+            except OSError as failure:
+                return self._send(500, f"not stored: {failure}\n")
             return self._send(201, f"stored {name} ({length} bytes)\n")
         self._send(404, "not found\n")
 

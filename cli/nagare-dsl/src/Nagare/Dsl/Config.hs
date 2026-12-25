@@ -399,6 +399,8 @@ volumeJSON v =
     , "retention" .= retentionToken (v ^. #retention)
     ]
       <> maybe [] (\key -> ["logicalKey" .= logicalKeyText key]) (v ^. #logicalKey)
+      -- Emitted only for the opt-in, so every earlier config keeps its bytes.
+      <> ["storage" .= ("gce-pd" :: Text) | volumeStorage v == GcePdStorage]
   where
     accessModeToken ReadWriteOnce = "ReadWriteOnce" :: Text
     retentionToken Retain = "Retain" :: Text

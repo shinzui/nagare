@@ -29,6 +29,7 @@ import Data.Yaml qualified as Yaml
 import Nagare.Cluster.GcsJob (MinioRef (..), StoreBackend (..), storeObjectUrl)
 import Nagare.Database.Backup (volumeBackupKeyPrefix)
 import Nagare.Dsl.Prelude hiding ((.=))
+import Nagare.Dsl.Render (storageClassName)
 import Nagare.Dsl.Types (mkServiceName)
 import Nagare.Inventory.Backup (manualBackupJobReceiptExpectation, parseBackupReceipt)
 import Nagare.Inventory.Digest (contentDigest)
@@ -508,9 +509,9 @@ scratchRestoreTarget invalid scratchTarget target native = do
       , Just (Object resources) <- KM.lookup "resources" specValue
       , Just (Object requests) <- KM.lookup "requests" resources
       , Just (String selected) <- KM.lookup "storage" requests
-      , KM.lookup "storageClassName" specValue == Just (String "local-path") ->
+      , KM.lookup "storageClassName" specValue `elem` map (Just . String . storageClassName) [minBound .. maxBound] ->
           Right selected
-    _ -> Left (invalid "accepted target PVC lacks a local-path storage request")
+    _ -> Left (invalid "accepted target PVC lacks a storage request of a class Nagare provisions")
   cluster <- case targetPvc ^. #address of
     Kubernetes selected _ _ _ _ -> Right selected
     _ -> Left (invalid "target PVC has no Kubernetes address")

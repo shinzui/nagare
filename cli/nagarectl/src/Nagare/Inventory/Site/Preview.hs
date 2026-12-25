@@ -25,7 +25,7 @@ import Nagare.Dsl.Prelude
 import Nagare.Dsl.Render (managedConfigMapName, managedSecretName, pvcName)
 import Nagare.Dsl.Server.Render qualified as ServerRender
 import Nagare.Dsl.Static.Types (siteNameText)
-import Nagare.Dsl.Types (EnvScope (Preview, Runtime), EnvVar (..), ScopedEnvVar (..), SecretName, Volume (..), VolumeName, mkDomains, mkNamespace, mkServiceName, namespaceText, volumeNameText)
+import Nagare.Dsl.Types (EnvScope (Preview, Runtime), EnvVar (..), ScopedEnvVar (..), SecretName, Volume (..), VolumeName, VolumeStorage (GcePdStorage), mkDomains, mkNamespace, mkServiceName, namespaceText, volumeNameText, volumeStorage)
 import Nagare.Dsl.Types qualified as Dsl
 import Nagare.Inventory.Application (AccessBinding)
 import Nagare.Inventory.ProtectedRoute (ProtectedRoute (..), ProtectedRoutes (..), composeProtectedRoutes, siteAccessPolicy)
@@ -160,6 +160,10 @@ compileServerSitePreviewScopeWithBuild accessBinding buildSecrets inputs raw clu
         ServerRender.renderServerVolumeClaims
           site
           (ServerRender.ServerDeployContext (inputs ^. #imageTag) (Just previewName))
+  -- A preview is throwaway; a billed disk per branch is not.
+  when
+    (any ((== GcePdStorage) . volumeStorage) (site ^. #volumes))
+    (Left (invalid "a site preview cannot use a gce-pd volume"))
   unless
     (length volumeBytes == length (site ^. #volumes))
     (Left (invalid "server preview volume renderer changed membership"))

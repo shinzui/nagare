@@ -9,7 +9,7 @@ import Data.Aeson.Key qualified as K
 import Data.Aeson.KeyMap qualified as KM
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
-import Data.Either (isLeft)
+import Data.Either (isLeft, isRight)
 import Data.Foldable (traverse_)
 import Data.Generics.Labels ()
 import Data.IORef
@@ -105,6 +105,8 @@ inventoryRebuildRestoreTests =
         traverse_
           (\marker -> assertBool ("the volume Job lacks " <> T.unpack marker) (marker `T.isInfixOf` job))
           ["refusing to restore over data", "mkdir /restore/.nagare-rebuild-rebuild_1", "NAGARE_VOLUME_PLACE", "NAGARE_VOLUME_RESTORE_MANIFEST"]
+        -- EP-299: a claim on a separate disk is rebuilt from the same archive.
+        assertBool "a rebuilt separate disk was refused" (isRight (uncurry (compileVolumeRebuildRestoreScope volumeRequest) (volumeScope "nagare-pd")))
         Map.lookup "volume-restore.rebuild.predecessor" (scopeOverrides restoreScope) @?= Just "uid-old-pvc"
         [pins | (_, bytes) <- Map.elems restoreNative, Right (Just pins) <- [volumeRestoreJobSourcePins bytes]]
           @?= [[(volumeClaim, uid "uid-rebuilt-pvc")]]
@@ -268,8 +270,8 @@ engineRequest engine =
 volumeClaim :: ResourceId
 volumeClaim = mintResourceId Fixtures.appScope (Fixtures.ok (mkLogicalKey "uploads")) (Fixtures.ok (mkName "pvc"))
 
-volumeScope :: (ScopeDeclaration, Map ResourceId (ManagedResource, ByteString))
-volumeScope =
+volumeScope :: Text -> (ScopeDeclaration, Map ResourceId (ManagedResource, ByteString))
+volumeScope storageClass =
   let bound = Fixtures.bindMemberWith Fixtures.volumePolicy volumeClaim claimValue
    in (Fixtures.ok (mkScopeDeclaration Fixtures.appScope [ResourceBundle [Managed (fst bound)] [] [] [] [] []]), Map.singleton volumeClaim bound)
   where
@@ -279,11 +281,11 @@ volumeScope =
         [ "apiVersion" .= ("v1" :: Text)
         , "kind" .= ("PersistentVolumeClaim" :: Text)
         , "metadata" .= object ["name" .= ("nagare-vol-web-uploads" :: Text), "namespace" .= ("personal" :: Text)]
-        , "spec" .= object ["accessModes" .= ["ReadWriteOnce" :: Text], "storageClassName" .= ("local-path" :: Text), "resources" .= object ["requests" .= object ["storage" .= ("1Gi" :: Text)]]]
+        , "spec" .= object ["accessModes" .= ["ReadWriteOnce" :: Text], "storageClassName" .= storageClass, "resources" .= object ["requests" .= object ["storage" .= ("1Gi" :: Text)]]]
         ]
 
 volumeCompile :: VolumeRebuildRestoreRequest -> Either (NonEmpty InventoryError) (ScopeDeclaration, Map ResourceId (ManagedResource, ByteString))
-volumeCompile request = uncurry (compileVolumeRebuildRestoreScope request) volumeScope
+volumeCompile request = uncurry (compileVolumeRebuildRestoreScope request) (volumeScope "local-path")
 
 snapshotObject, snapshotReceipt :: Text
 snapshotObject = storeObjectUrl testBackend "manual-volumes/personal/web/uploads/snap-1.tar.gz"
@@ -404,7 +406,7 @@ scratchRequest =
     }
 
 scratchCompile :: ScheduledVolumeRestoreRequest -> Either (NonEmpty InventoryError) (ScopeDeclaration, Map ResourceId (ManagedResource, ByteString))
-scratchCompile request = uncurry (compileScheduledVolumeRestoreScope request) volumeScope
+scratchCompile request = uncurry (compileScheduledVolumeRestoreScope request) (volumeScope "local-path")
 
 isJob :: Value -> Bool
 isJob = \case

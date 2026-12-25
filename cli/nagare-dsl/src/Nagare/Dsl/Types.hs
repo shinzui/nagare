@@ -134,13 +134,16 @@ module Nagare.Dsl.Types
 
     -- * Volume
   , Volume (..)
+  , VolumeStorage (..)
+  , volumeStorage
+  , checkVolumeSize
 
     -- * Deployment
   , Deployment (..)
   )
 where
 
-import Data.Char (isAscii, isAsciiLower, isDigit, isLower, isSpace)
+import Data.Char (digitToInt, isAscii, isAsciiLower, isDigit, isLower, isSpace)
 import Data.Generics.Labels ()
 import Data.Map (Map)
 import Data.Set (Set)
@@ -812,16 +815,54 @@ data RetentionPolicy = Retain | Delete
 -- smart constructor, so an illegal mount path or size cannot be written down.
 -- Uniqueness of names and mount paths /within an app/ is a cross-field
 -- invariant enforced at load time (see 'Nagare.Dsl.Load'), not here.
-data Volume = Volume
-  { name :: !VolumeName
-  , logicalKey :: !(Maybe LogicalKey)
-  , size :: !Quantity
-  , mountPath :: !MountPath
-  , accessMode :: !AccessMode
-  , readOnly :: !Bool
-  , retention :: !RetentionPolicy
-  }
+--
+-- The constructor chooses the storage: 'Volume' is a directory on the node's shared
+-- data disk, 'GcePdVolume' a Compute Engine persistent disk of its own, which can be
+-- snapshotted (EP-299). Both have the same fields; read the choice with 'volumeStorage'.
+data Volume
+  = Volume
+      { name :: !VolumeName
+      , logicalKey :: !(Maybe LogicalKey)
+      , size :: !Quantity
+      , mountPath :: !MountPath
+      , accessMode :: !AccessMode
+      , readOnly :: !Bool
+      , retention :: !RetentionPolicy
+      }
+  | GcePdVolume
+      { name :: !VolumeName
+      , logicalKey :: !(Maybe LogicalKey)
+      , size :: !Quantity
+      , mountPath :: !MountPath
+      , accessMode :: !AccessMode
+      , readOnly :: !Bool
+      , retention :: !RetentionPolicy
+      }
   deriving stock (Generic, Eq, Show)
+
+data VolumeStorage = LocalPathStorage | GcePdStorage
+  deriving stock (Generic, Eq, Ord, Show, Enum, Bounded)
+
+volumeStorage :: Volume -> VolumeStorage
+volumeStorage = \case
+  Volume {} -> LocalPathStorage
+  GcePdVolume {} -> GcePdStorage
+
+-- | Any quantity for the shared disk. A persistent disk is billed and created in whole
+-- GiB, from 10Gi to 65536Gi (64Ti) for the balanced type.
+checkVolumeSize :: VolumeStorage -> Quantity -> Either Text ()
+checkVolumeSize LocalPathStorage _ = Right ()
+checkVolumeSize GcePdStorage quantity
+  | Just gibibytes <- whole, gibibytes >= 10 && gibibytes <= 65536 = Right ()
+  | otherwise = Left ("a gce-pd volume needs a whole size from 10Gi to 64Ti, not " <> text)
+  where
+    text = quantityText quantity
+    whole = ((* 1024) <$> digitsBefore "Ti") <|> digitsBefore "Gi"
+    digitsBefore unit = do
+      digits <- Text.stripSuffix unit text
+      if not (Text.null digits) && Text.length digits <= 6 && Text.all isDigit digits
+        then Just (Text.foldl' (\total digit -> total * 10 + digitToInt digit) 0 digits)
+        else Nothing
 
 -- | A fully-specified Nagare deployment. Assemble with a record literal after
 -- constructing each field through its smart constructor. There is no hidden

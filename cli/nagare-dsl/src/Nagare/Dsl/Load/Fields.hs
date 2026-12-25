@@ -65,6 +65,7 @@ import Nagare.Dsl.Types
   , ScopedEnvVar
   , Volume (..)
   , WebProbes (..)
+  , checkVolumeSize
   , mkAppDatabaseName
   , mkBucketName
   , mkDomains
@@ -80,6 +81,7 @@ import Nagare.Dsl.Types
   , scopedEnv
   , serviceNameText
   , volumeNameText
+  , volumeStorage
   , withTlsSecret
   )
 import Nagare.Resource.Types (mkLogicalKey)
@@ -118,6 +120,7 @@ data JsonVolume = JsonVolume
   , accessMode :: !(Maybe Text)
   , readOnly :: !Bool
   , retention :: !(Maybe Text)
+  , storage :: !(Maybe Text)
   }
   deriving stock (Generic, Eq, Show)
 
@@ -131,6 +134,7 @@ instance FromJSON JsonVolume where
       <*> o .:? "accessMode"
       <*> o .:? "readOnly" .!= False
       <*> o .:? "retention"
+      <*> o .:? "storage"
 
 -- | The @build@ sub-object: a @"kind"@ discriminator plus the per-kind fields.
 -- A 'PrebuiltImage' carries @tag@; a @DockerfileBuild@ carries
@@ -432,16 +436,13 @@ toVolume jv = do
     "Retain" -> Right Retain
     "Delete" -> Right Delete
     other -> Left (MarshalError "volumes.retention" ("unknown retention policy: " <> other))
-  Right
-    Volume
-      { name = vn
-      , logicalKey = logicalKey'
-      , size = sz
-      , mountPath = mp
-      , accessMode = am
-      , readOnly = jv ^. #readOnly
-      , retention = rp
-      }
+  constructor <- case jv ^. #storage of
+    Nothing -> Right Volume
+    Just "gce-pd" -> Right GcePdVolume
+    Just other -> Left (MarshalError "volumes.storage" ("unknown storage: " <> other))
+  let volume = constructor vn logicalKey' sz mp am (jv ^. #readOnly) rp
+  first (MarshalError "volumes.size") (checkVolumeSize (volumeStorage volume) sz)
+  Right volume
 
 -- | Re-validate the @volumes@ array and enforce the two cross-field uniqueness
 -- invariants (no duplicate volume name, no duplicate mount path) that the pure

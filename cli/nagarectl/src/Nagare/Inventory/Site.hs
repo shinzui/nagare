@@ -58,6 +58,7 @@ import Nagare.Dsl.Types (DomainSpec (..), DomainTls (..), EnvScope (Runtime), En
 import Nagare.Dsl.Types qualified as Dsl
 import Nagare.Inventory.Application (AccessBinding (..), CloudflareCdnBinding (..), GoogleCdnBinding (..), ReviewedCdnBinding (..))
 import Nagare.Inventory.Application.Policy (configDigestOf)
+import Nagare.Inventory.CsiVolume (volumeStorageDependencies)
 import Nagare.Inventory.PreviewOwnership (sitePreviewRetirementScope)
 import Nagare.Inventory.ProtectedRoute (ProtectedRoute (..), ProtectedRoutes (..), composeProtectedRoutes, protectedHosts, siteAccessPolicy)
 import Nagare.Inventory.Site.Member (bindOne, checkAddress, reviewedBuildReference, siteSecretDependency)
@@ -592,7 +593,7 @@ compileSiteRenderedScope
                 volumeId
                 lifecycle
                 policy
-                [OrderedAfter namespaceId]
+                (OrderedAfter namespaceId : volumeStorageDependencies cluster volume)
                 volumeSource
                 bytes
             checkAddress

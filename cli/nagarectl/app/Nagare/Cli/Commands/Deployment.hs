@@ -43,6 +43,7 @@ import Nagare.Cli.Inventory.Planning
 import Nagare.Cli.Move.Carry (withMovedRoutes)
 import Nagare.Cli.Options (DeployOpts)
 import Nagare.Cli.Runtime.Config (provisionGhcEnv)
+import Nagare.Cli.Runtime.CsiSnapshots (requireGcePdVolumes)
 import Nagare.Cli.Runtime.Error (dieT)
 import Nagare.Cli.Runtime.Posture (activeHostShape)
 import Nagare.Cli.Runtime.Target
@@ -166,6 +167,7 @@ runDeployPlan mctx options output = do
   active <- activeTarget mctx
   (_, workspace) <- resolvePlatformWorkspace (active ^. #contextName)
   snapshot <- Inventory.loadTargetSnapshot active
+  requireGcePdVolumes active snapshot (service ^. #volumes)
   let namespaceName = namespaceText (service ^. #namespace)
   (cluster, namespaceId) <-
     either

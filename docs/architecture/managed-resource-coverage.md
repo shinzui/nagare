@@ -25,7 +25,7 @@ authority.
 | `EnvCommand` | 4 | none |
 | `SecretCommand` | 4 | none |
 | `EnTenantCommand` | 1 | none |
-| `StorageCommand` | 9 | none |
+| `StorageCommand` | 10 | none |
 | `DbCommand` | 20 | none |
 | `AppDatabaseCommand` | 15 | none |
 | `BrokerCommand` | 6 | none |

@@ -83,7 +83,7 @@ ROUTES = {
     # EP-262: bind writes a tenant's keys into a runtime Secret as a reviewed Secret change.
     "EnTenantCommand": {"reviewed": "EnTenantBind"},
     "StorageCommand": {
-        "read": "StorageList StorageInspect",
+        "read": "StorageList StorageInspect StorageCsiStatus",
         "reviewed": "StorageSnapshot StorageRestore StoragePrune StorageRestoreRebuilt StorageBackupReceipts StoragePruneScheduledBackups",
         "recovery": "StorageRecoverScheduledPrune",
     },
