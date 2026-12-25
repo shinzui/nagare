@@ -10,6 +10,23 @@ provenance:
     model: "gpt-6.3-astra"
     harness: "codex-cli"
     at: 2026-12-25T20:17:00Z
+  reviews:
+    - model: "gpt-6.3-astra"
+      harness: "codex-cli"
+      at: 2026-12-25T20:46:19Z
+      verdict: "changes-requested"
+      note: "Reserve the controller identity, enforce regional storage, separate prune authority from collection and repair the staged drill and audit command."
+    - model: "gpt-6.3-astra"
+      harness: "codex-cli"
+      at: 2026-12-25T20:50:24Z
+      verdict: "approved"
+      note: "Rechecked revised milestones, controller and storage safeguards, proof recovery, drill commands, local citations and baseline tests. Native CSI verification remains M5."
+  revisions:
+    - model: "gpt-6.3-astra"
+      harness: "codex-cli"
+      at: 2026-12-25T20:46:27Z
+      mode: "update"
+      note: "Clarify controller trust, bootstrap sequencing, regional snapshots, evidence and deletion controls, and make the packaged drill reproducible."
 ---
 
 # Support CSI volume snapshots in Nagare
@@ -29,7 +46,7 @@ inspection, and remove the copies through reviewed operations. Prove this by upl
 a snapshot, writing `after`, and reading `before` from scratch while the running app still serves
 `after`.
 
-Both choices are explicit. With no opt-in, a context provisions no snapshot infrastructure and
+Both choices are explicit. A context that has never opted in provisions no snapshot infrastructure and
 applications keep their existing storage and backup behavior. Enabling a context alone moves no data
 and buys no application disks.
 
@@ -39,9 +56,9 @@ and buys no application disks.
 - [ ] M1. Context reviews and cloud plans provision a dedicated keyless controller identity only when
   requested, including on a fresh context without buckets.
 - [ ] M2. Reviewed bootstrap and upgrades install a working snapshot service on k3s and report its
-  health. Disabled contexts remain unchanged.
+  health. Contexts that never opted in remain unchanged.
 - [ ] M3. A typed application volume provisions a separate disk, keeps its archive protection and
-  refuses in-place class changes.
+  rejects in-place class changes.
 - [ ] M4. Saved reviews create, inspect, restore and prune exact CSI snapshots with tested recovery
   from interruption and replacement.
 - [ ] M5. A packaged candidate proves the complete lifecycle on disposable GCP infrastructure,
@@ -49,6 +66,15 @@ and buys no application disks.
 
 
 ## Surprises & Discoveries
+
+2026-12-25. `buildCloudStageCandidate` admits one dependency layer per review. A fixed pair of
+bootstrap applies can stop before the platform stage. The current `reservedNamespace` also permits
+`nagare-csi` as a delegated application or build namespace. A name-based federation grant would
+therefore trust a subject the platform might not control.
+
+2026-12-25. The uploads fixture closes the file without requesting durable writes. An immediate HTTP
+read can succeed from memory even if the snapshot misses the write. The drill needs an explicit flush
+before the server acknowledges the upload.
 
 
 ## Decision Log
@@ -67,6 +93,10 @@ cross-cluster imports are outside this plan.
 2026-12-25. Use a dedicated federated controller identity. The node's metadata service is reachable
 from application pods. Giving its account disk permissions would extend those permissions to workloads
 that never requested them.
+
+2026-12-25. Keep snapshots in the context region under ADR 28. Give expiry-checked CSI prune its own
+reviewed operation because ordinary collection authorizes only retained stateless resources. Keep
+disposable restore claims on the existing collection path with additional disk checks.
 
 
 ## Outcomes & Retrospective
@@ -113,7 +143,9 @@ requires recorded identities on reads and explicit rebuild lineage.
 [ADR 26](../adr/0026-stopped-transactions-close-by-per-operation-proof.md) requires evidence for each
 interrupted operation.
 [ADR 28](../adr/0028-the-intranet-stays-single-node-with-hourly-recovery-points-and-a-four-hour-rebuild.md)
-retains hourly protection for included volumes and the four-hour rebuild objective.
+retains hourly protection for included volumes, the four-hour rebuild objective and regional backup
+storage. [ADR 43](../adr/0043-scheduled-recovery-points-may-form-signed-chains.md) grades and prunes
+scheduled recovery points with their dependencies. Manual CSI copies never enter that chain.
 
 [ADR 35](../adr/0035-a-delegated-deployer-is-trusted-and-repository-content-is-not.md) requires
 authorization at review and admission.
@@ -161,9 +193,12 @@ The provider trusts the cluster token issuer and its public signing keys (JWKS).
 initial cloud stage before a Kubernetes API exists. In
 `cli/nagarectl/app/Nagare/Cli/Bootstrap/Sequence.hs`, defer only the CSI identity additions until the
 host and guarded kubeconfig are accepted. Then plan the cloud additions before the platform needs them.
-An existing cluster can start at this second cloud review. Preserve accepted cloud resources during
-temporary API failure. Include key rotation in cloud drift detection and refresh federation after a
-cluster rebuild. Exercise the same catalog and inputs through
+On each invocation derive one catalog and configuration from the same accepted head. Before the first
+accepted kubeconfig, omit the new registrations and their derived inputs from both. Afterwards let
+`buildCloudStageCandidate` plan each missing dependency layer ahead of the platform. A failed issuer
+read on an established cluster stops planning and preserves accepted cloud resources. Include key
+rotation in cloud drift detection and refresh federation after a cluster rebuild. Exercise the same
+catalog and inputs through
 `cli/nagarectl/app/Nagare/Cli/Platform/Upgrade.hs` and
 `cli/nagarectl/src/Nagare/Platform/Transition.hs`.
 
@@ -174,6 +209,15 @@ permission list, project-wide exposure and supported resource restrictions in th
 Restrict mutation to the target VM and CSI-managed resources where Google allows conditions. Never
 grant editor, compute admin, a downloaded key or new node rights. Refuse a mismatched project,
 namespace, issuer, audience or missing identity. Keep these platform mutations operator-only.
+
+Before granting impersonation, check accepted and retained namespace ownership, delegations and the
+live namespace, service account and role bindings. On first install require the names free or already
+owned by this installation. While requested or installed, reserve `nagare-csi` against application,
+build and delegation requests at review and admission, including
+`cli/nagarectl/src/Nagare/Inventory/DeployerDelegation.hs`. Preserve decoding of existing delegations
+and block enablement on a conflict. Test a prior grant, a stale delegation review and a foreign
+account. None may produce a usable controller grant. Verify the pool has no other provider capable
+of issuing the same subject.
 
 Prove all four bucket/CSI combinations in `cli/nagarectl/test/InventoryCloudSpec.hs`,
 `cli/nagarectl/test/InventoryFoundationSpec.hs` and `infra/pulumi/test/resourceProgramParity.test.ts`.
@@ -195,11 +239,17 @@ ordinary scope composition, private native bytes and final version stamp in
 `cli/nagarectl/src/Nagare/Inventory/Bootstrap.hs`. Refuse foreign ownership of shared definitions,
 drivers, classes or controllers. Install the three v1 custom resource definitions (CRDs, which add
 snapshot object types to Kubernetes). Wait for Established and successful API discovery before planning
-dependent custom objects. Split the next bootstrap stage if discovery is needed at review time. Declare
-the snapshot controller, namespace, accounts, minimal role bindings, CSIDriver registration, PD
+dependent custom objects. Declare the snapshot controller, namespace, accounts, minimal role bindings,
+CSIDriver registration, PD
 controller with provisioner, attacher and snapshotter helper containers, and the node plugin with its
 registrar. Run the node plugin as a DaemonSet, one pod per eligible node. Bound resources, grant
 privileged mounts only to the node components that require them and keep every image pinned.
+
+Give the definitions a separate complete `platform:csi-snapshot-crds` scope. Reuse the existing
+`crdEstablished` check, then discover all three v1 resources through the guarded client. Preserve that
+scope on subsequent reviews. Only issue the dependent stage after discovery succeeds. Keep the final
+platform stamp pending until both scopes converge. Exercise the release transition's foreign-owner
+preflight on a cluster without these APIs using the definitions stage first.
 
 Use the projected token and external account configuration pattern in
 `cli/nagarectl/src/Nagare/Inventory/BucketCloudScope.hs` for the Google-facing controller. Verify the
@@ -207,13 +257,21 @@ selected driver actually consumes these credentials, and that broken federation 
 privileges. Verify node metadata, VM name, zone, disk device links, kubelet socket paths and mount
 propagation against `nixos/hosts/nagare-01/k3s.nix` and `nixos/hosts/nagare-01/storage.nix`. If a host
 change is needed, gate it through `nixos/modules/nagare-host.nix`, test it in `nixos/flake.nix` and use
-the reviewed host stage. Never format or reassign the shared disk. Test that a new attachment does not
-cause `infra/pulumi/src/components/NagareInstance.ts` to detach it on the next cloud review. Keep the
-protected data-disk check intact.
+the reviewed host stage. Never format or reassign the shared disk.
+
+`infra/pulumi/src/components/NagareInstance.ts` declares only `nagare-data` in `attachedDisks`.
+Compare live Compute attachments with reviewed VM and disk identities before and after cloud changes.
+Guard previews in `cli/nagarectl/src/Nagare/Inventory/Adapters/PulumiRuntime.hs`. Test both stale
+and refreshed stack state with an attached PD and an unrelated VM update. Refuse a plan that can detach, replace or
+reassign either disk. Fail closed on a missing or substituted `nagare-data` even if the preview is
+empty. A bootstrap that skips Pulumi cannot establish this property by itself.
 
 Declare non-default `nagare-pd` (zonal pd-balanced, ext4, WaitForFirstConsumer, reclaim policy Delete)
 and `nagare-pd-snapshot` (standard snapshots, deletion policy Delete) for `pd.csi.storage.gke.io`. The
-first defers allocation until a consuming pod is scheduled. Both Delete policies take effect only when
+first defers allocation until a consuming pod is scheduled. Set the snapshot class parameter
+`storage-locations` to the single context region and validate it against the selected zone. Check
+[Google's location parameter](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/persistent-volumes/backup-pd-volume-snapshots)
+against the pinned driver. Refuse an absent or different location. Both Delete policies take effect when
 the corresponding Kubernetes claim or snapshot is deleted. Nagare retains the source claim by default.
 Surface the cost and deletion consequences in review. Confirm the node advertises the driver's topology
 and the selected zone.
@@ -223,7 +281,8 @@ Extend `cli/nagarectl/src/Nagare/Inventory/Adapters/KubernetesKinds.hs`,
 `cli/nagarectl/src/Nagare/Inventory/Adapters/KubernetesRuntime.hs` for the new readiness checks.
 Require a current observed generation, nonzero expected nodes and a ready updated DaemonSet, available
 controllers, driver registration on the selected CSINode, served v1 resources and matching classes.
-Support versioned controller updates with existing conditional writes. Refuse incompatible immutable
+Add DaemonSet to the conditional update and readiness tables and test the runtime's kind-to-API
+mapping. Support versioned controller updates with conditional writes. Refuse incompatible immutable
 changes. Report disabled, pending, ready or degraded and the specific failed check in
 `nagarectl storage csi-status` and `cli/nagarectl/app/Nagare/Cli/Runtime/PlatformStatus.hs`. Off
 without installed state performs no CSI probes.
@@ -259,13 +318,25 @@ disk cost. Check all entry points sharing this renderer, including
 reject unsupported uses explicitly. Do not broaden delegated permissions in
 `cli/nagarectl/src/Nagare/Inventory/DeployerDelegation.hs`.
 
+Keep PVC creation and disk verification separate. Record the returned claim UID at creation. Let
+the scheduled consumer trigger provisioning, then verify the claim, PV and disk binding before
+reporting the volume eligible. Store the PV UID, volume handle and numeric disk ID with that claim
+incarnation. Use the same evidence mechanism described in M4 for this first binding. Reject a
+same-name disk substitution even on the first snapshot. For a rebuild, let the authorized archive
+restore Job be the first consumer and keep the service fenced until restore succeeds. Test a Pending
+claim becoming Bound only after its consumer appears.
+
 Keep `cli/nagarectl/src/Nagare/Inventory/Application/VolumeBackup.hs` scheduling archives for retained
 volumes. In `cli/nagarectl/src/Nagare/Inventory/VolumeRestore.hs` accept the verified managed class
 alongside local-path when extracting the original storage request for archive restore. Keep the
 existing archive scratch destination and object-version checks. Verify
 `cli/nagarectl/src/Nagare/Inventory/VolumeRebuildRestore.hs` still consumes only the exact authorized
 archive. Add the fixture `cluster/examples/uploads-volume/nagare/CsiConfig.hs` using the existing image
-and HTTP handlers with a distinct service name.
+and HTTP handlers with a distinct service name. In `cluster/examples/uploads-volume/app.py` flush
+the file buffer, call `os.fsync` on the file and sync its containing directory before returning 201.
+Test that a failed sync cannot return success. This makes the drill's single write durable without
+promising application consistency for other workloads. See
+[Compute Engine snapshot consistency](https://docs.cloud.google.com/compute/docs/disks/snapshot-best-practices).
 
 Prove old fixtures and a mixed two-volume service round-trip through the packaged config loader. Only
 the selected claim renders `nagare-pd`. A missing capability, local target, changed claim class,
@@ -286,6 +357,11 @@ accepted ownership and namespace from inventory. A config file can select a volu
 access. Allow list, restore and prune by accepted application and namespace when the original config is
 gone. Bind restore to the original claim record, and refuse substitution of a newly deployed
 application at the same name.
+
+Support an explicit `--namespace` for these config-free CSI reads and reviews. Bypass the default
+`nagare/Config.hs` lookup in that case and refuse a conflicting explicit config. Require operator
+authority for CSI operations. Register both read commands in `scripts/audit-managed-commands.py`,
+keep mutations in the reviewed group and include the drill recipe in the audit where applicable.
 
 Start with one complete create-to-restore case through the real compiler, saved review, adapter and
 simulated controllers. Add pure compilers in `cli/nagarectl/src/Nagare/Inventory/CsiSnapshot.hs` and
@@ -308,34 +384,63 @@ Poll with a bounded deadline. Require `status.readyToUse=true`, no outstanding e
 `status.boundVolumeSnapshotContentName`. Read the named cluster-wide VolumeSnapshotContent, the
 controller's record of the physical snapshot. Verify its reverse reference by namespace, name and
 snapshot UID, source volume handle, driver, policy, class, readiness and snapshot handle. Confirm the
-Google snapshot belongs to this project, its sourceDiskId matches the reviewed disk and it is ready.
+Google snapshot belongs to this project, its `sourceDiskId` matches the reviewed disk, its
+`storageLocations` contains exactly the approved region and its status is `READY`. Check the
+numeric ID as well as the handle whenever reloading an accepted snapshot.
 Save the returned snapshot UID, content UID, handles, provider IDs, time and restore size in versioned
 private completion evidence. Bind a digest of that evidence to `verifiedProof` and make it reloadable
 after restart. An opaque digest alone cannot supply the pins needed later. Recheck the source after
 binding because the Kubernetes request names a claim without a UID. Treat delays and transient
 controller errors as pending, never successful. Refuse changed or incomplete bindings.
 
-For restore, re-read that exact accepted snapshot, content and cloud identity. Create a fresh
+For restore, re-read that exact accepted snapshot, content and cloud identity. Refuse a new restore
+at or after expiry, both during planning and immediately before PVC creation. After a confirmed
+create, finish observing that same attempt even if the deadline passes. Create a fresh
 same-namespace PVC with the snapshot as its data source. Request the larger of the recorded source
 capacity and minimum restore size, rounding up to whole GiB. Compare parsed byte quantities, refuse
 unknown capacity or incompatible volume mode and leave the live PVC untouched. Include a fixed,
 tokenless Job mounting only the scratch claim read-only to trigger deferred binding. Order it after PVC
-creation without making all PVC creation wait for binding. Require Job success, a distinct bound disk
+creation without making all PVC creation wait for binding. Let the scheduler choose the node as
+required by [delayed binding](https://kubernetes.io/docs/concepts/storage/storage-classes/#volume-binding-mode).
+Require Job success, a distinct bound disk
 and Google's `sourceSnapshotId` matching the recorded snapshot. Report the scratch name. A name swap
-during provisioning must prevent acceptance. The Job must have no other mounts or cloud access. For the
-drill, use its read-only mount to compute a checksum of the fixture file and record the result
-privately. Never attach scratch to the live application.
+during provisioning must prevent acceptance. The Job must have no other mounts or cloud access.
+Disabling Kubernetes token mounting alone leaves the VM metadata service reachable. Apply a reviewed
+egress deny policy selecting the Job before it starts, check for overlapping allows and verify denial
+of metadata and external access on the actual host. Refuse the restore if isolation cannot be enforced.
+For the drill, bind a fixed probe for `/scratch/probe` into the review using `--verify-upload-probe`
+on CSI restore. Read a regular file only, reject symlinks, and store only its SHA-256 privately.
+Ordinary restores test the read-only mount without reading a user-selected file. Never attach scratch
+to the live application.
 
-For cleanup, retire and collect the scratch Job and claim first, checking consumers, claim UID and
-backing disk. For CSI prune require the reviewed finite expiry to have passed and no pending, accepted,
-retained or live restore reference. Omitted expiry means retain. Add the narrow snapshot delete path in
-`cli/nagarectl/src/Nagare/Inventory/Adapters/KubernetesCollection.hs` and enforce policy in
-`cli/nagarectl/src/Nagare/Inventory/CollectionPolicy.hs` and the apply adapter. Generic collection must
-never bypass expiry or turn durable claims into stateless resources. Use the exact UID and
+Own the Job and scratch claim as disposable `Stateless`, `DeleteWhenUnreferenced` members of the
+restore scope. Keep the Job's dependency on the claim and the claim's dependency on the snapshot
+through retirement. Collect the Job first, wait for its pods to disappear, then check consumers, claim
+UID, PV and disk again before claim deletion. Wait for detachment and confirmed absence of the PV and
+disk before releasing the dependency. Apply the same disk safeguards when collecting an application
+PD explicitly declared disposable. A retained source stays durable. Keep the deny policy in force
+until all selected pods are gone. Own it in the restore scope with a unique selector and have the
+Job depend on it. Extend the collection policy, API path and model only for this disposable
+`networking.k8s.io/v1` NetworkPolicy, checking the recorded identity before deletion.
+
+For CSI prune require a finite expiry at or before the current UTC time and no pending, accepted,
+retained or live restore reference. Omitted expiry means retain. Make `storage prune-snapshot` issue
+a dedicated prune decision for the accepted snapshot scope with its exact revision and evidence.
+Check expiry first so an early request consistently reports that reason. After expiry report any
+blocking restore by ID. Unknown dependency state blocks deletion.
+Use `cli/nagarectl/src/Nagare/Inventory/Lifecycle.hs` and
+`cli/nagarectl/src/Nagare/Inventory/Plan/Lifecycle.hs` to distinguish it from ordinary
+`CollectRetained`, which requires a previously retired stateless member. Bind the decision into the
+saved review and re-evaluate expiry, dependencies and the full identity chain under lock and just
+before deletion. Reject generic retirement or collection that would lose the pins or bypass prune,
+including in `cli/nagarectl/src/Nagare/Inventory/CollectionPolicy.hs` and the apply adapter.
+
+In `cli/nagarectl/src/Nagare/Inventory/Adapters/KubernetesCollection.hs` use the exact UID and
 resourceVersion for the namespaced delete. Let the controller remove content and provider snapshot
 under the recorded Delete policy. Prove both gone before completion. Never delete a content object
 directly, clear a finalizer (Kubernetes' cleanup interlock), or accept a replacement as the original.
-Surface orphaned disks or snapshots and block destructive context teardown until accounted for.
+Keep a terminal record of the pruned ID and proof in history so replay cannot recreate it. Surface
+orphaned disks or snapshots and block destructive context teardown until accounted for.
 
 Extend `cli/nagarectl/test/Nagare/Test/World/Kinds.hs`,
 `cli/nagarectl/test/Nagare/Test/World/Kubernetes.hs` and
@@ -357,7 +462,9 @@ sanitized. Start with one disk, one snapshot and one restore. Verify this throug
 before testing retries, expiry and reconfiguration in the cloud. Include a pre-existing local-path
 volume, a cloud replan while the PD is attached and a post-cleanup check for billable leftovers.
 Simulate fresh installs and both federation consumers before confirming the existing-context path on
-GCP.
+GCP. Register the example in `fixtures/inventory-release/local/fixture-smoke.json` with directory
+`../../../cluster/examples/uploads-volume`, port 8080, no bindings and a 200 probe on `/healthz`.
+Use a Docker daemon isolated from running clusters for `just fixture-smoke`.
 
 Update `docs/user/contexts.md`, `docs/user/cluster-bootstrap.md`, `docs/user/config-reference.md`,
 `docs/user/persistent-storage.md`, `docs/user/backups-and-disaster-recovery.md` and
@@ -381,7 +488,7 @@ cabal test nagarectl-test --project-dir=cli/nagarectl --test-show-details=direct
 cabal test nagare-dsl-test --project-dir=cli/nagare-dsl --test-show-details=direct
 cabal test nagare-harness-test --project-dir=cli/nagare-harness --test-show-details=direct
 (cd cli/nagarectl && cabal run exe:nagarectl -- storage snapshot --help)
-scripts/test-managed-command-audit.sh
+bash scripts/test-managed-command-audit.sh
 just user-documentation-validate
 git diff --check
 just gate-commit
@@ -398,18 +505,22 @@ just mutation-check HEAD "${BASE:?commit before implementation}"
 just gate-fast HEAD
 just gate HEAD
 just gate-verify HEAD
+just fixture-smoke
 export NAGARECTL="$(nix build --no-link --print-out-paths .#nagarectl)/bin/nagarectl"
 "$NAGARECTL" version
 just csi-snapshot-drill "${CTX:?set the approved disposable GCP context}"
 ```
 
-The following is the command contract for that drill, not an additional run. Use Bash at the repository
+The Bash excerpts below specify the public commands the harness orchestrates. Use the repository
 root with the packaged binary, a bootstrapped disposable context pinned to the candidate and an
 accepted `personal` namespace. Set `PROJECT` to the verified context project ID, `REGISTRY` to its
 Artifact Registry path and `URL` to the deployed fixture's HTTPS address once ready. Assert the active
 project number, kubeconfig server, node and context binding before any mutation. Keep the run directory
-private and reuse it on restart. Inspect each review before applying it. Stop on any unexpected
-replacement, unrelated change or identity mismatch.
+private and reuse it on restart. Before enabling CSI, save a full baseline of attachments, disks,
+snapshots, claims, the existing local-path volume and its sentinel. Inspect each review before applying
+it. Stop on any unexpected replacement, unrelated change or identity mismatch. Persist the run path,
+context, candidate, tag, image digest, expiry and each stage's review and result. On restart load these
+values and resume the first incomplete operation. The creation commands below describe the first run.
 
 ```bash
 set -euo pipefail
@@ -420,18 +531,36 @@ project_number=$(gcloud projects describe "$PROJECT" --format='value(projectNumb
   --project-number "$project_number" --save-plan "$run/context"
 "$NAGARECTL" context apply "$run/context" --yes
 nagare_candidate() { "$NAGARECTL" --context "$CTX" "$@"; }
-nagare_candidate platform bootstrap plan --out "$run/cloud"
-nagare_candidate platform bootstrap apply "$run/cloud" --yes
-nagare_candidate platform bootstrap plan --out "$run/platform"
-nagare_candidate platform bootstrap apply "$run/platform" --yes
+```
+
+Use the bounded loop in `cli/nagare-harness/src/Nagare/Harness/Release/TransitionDrill.hs` as a
+model. For each increasing stage number `n` starting at 1, plan to a fresh directory. Read it with
+`readReviewCounts` from `cli/nagare-harness/src/Nagare/Harness/Release/Review.hs`. Stop without
+applying when `isConverged AllOperations` holds, meaning zero operations, reaccepted scopes other
+than the stamp and outstanding validations. Otherwise verify the stage against the expected cloud
+layers, optional host change, definitions and controllers, apply once and repeat. Fail on a repeated
+unchanged work set or deadline. Never apply a failed or unrecognized review.
+
+```bash
+stage="$run/stage-${n:?current stage number}"
+nagare_candidate platform bootstrap plan --out "$stage"
+```
+
+Only for a verified pending stage run the following command.
+
+```bash
+nagare_candidate platform bootstrap apply "$stage" --yes
+```
+
+After convergence check the installation.
+
+```bash
 nagare_candidate storage csi-status
 nagare_candidate platform status --json
 ```
 
-Each bootstrap plan selects the next pending stage. If installation split out the CRDs, repeat the plan
-and apply pair with a fresh directory after establishment. Verify the review's actual stage each time.
 Expect a ready controller and node, the two non-default classes and no change in the existing
-local-path claim UID. A second plan must have no pending changes.
+local-path claim UID or sentinel.
 
 Build `cluster/examples/uploads-volume/nagare/CsiConfig.hs` from
 `cluster/examples/uploads-volume/nagare/Config.hs` with this deployment expression, keeping its
@@ -462,7 +591,10 @@ nagare_candidate storage inspect csi-uploads uploads --config "$config"
 The claim must bind to its own zonal PD. Record its UID, disk ID and the original shared disk ID. Use
 the returned URL and a future UTC expiry recorded once at the start of capture. The harness sets it far
 enough ahead for the restore, then waits until expiry before the positive prune check. An expired
-snapshot during restore is a refused run.
+snapshot before restore admission is a refused run. While the source is attached, compare the live
+attachments to the baseline and run a guarded read-only cloud preview against refreshed observations.
+Assert no proposed detach, disk replacement or other change. Preserve the exact IDs for the final
+check.
 
 ```bash
 curl -fsS --data-binary before "$URL/upload/probe"
@@ -474,17 +606,28 @@ nagare_candidate inventory apply "$run/capture" --yes
 nagare_candidate storage snapshots csi-uploads uploads --config "$config" --backend csi
 curl -fsS --data-binary after "$URL/upload/probe"
 nagare_candidate storage restore csi-uploads uploads point1 --config "$config" \
-  --backend csi --restore-id copy1 --save-plan "$run/restore"
+  --backend csi --restore-id copy1 --verify-upload-probe --save-plan "$run/restore"
 nagare_candidate inventory apply "$run/restore" --yes
 test "$(curl -fsS "$URL/files/probe")" = after
 ```
 
 Compare the restore Job's private checksum of `probe` to the checksum of the six bytes `before`. Limit
 fixture-specific verification to the drill. Do not expose file contents or require any particular file
-in ordinary restores. Record the scratch scope and exact Job and PVC resource IDs from the accepted
-review as `RESTORE_SCOPE`, `JOB_ID` and `PVC_ID`. First prove prune refuses while protected. Retire the
-scratch scope, collect the Job and then the claim. Check the detached scratch disk disappears. After
-expiry, apply the snapshot prune.
+in ordinary restores. Record the scratch scope and exact Job, PVC and NetworkPolicy resource IDs from
+the accepted review as `RESTORE_SCOPE`, `JOB_ID`, `PVC_ID` and `POLICY_ID`. Run the following negative
+check before expiry, then wait with a bounded deadline until the recorded expiry and repeat while the
+restore still exists. Set `phase` to `early` and `dependent` respectively. Require the corresponding
+expiry and consumer diagnostics, no issued review and no mutation. A transport failure fails the drill.
+
+```bash
+if nagare_candidate storage prune-snapshot csi-uploads uploads point1 --config "$config" \
+  --backend csi --save-plan "$run/rejected-$phase" 2>"$run/$phase.err"; then
+  exit 1
+fi
+```
+
+Retire scratch, collect the Job, wait for its pods to disappear and collect the claim and policy.
+Check the detached scratch disk disappears before issuing the positive prune review.
 
 ```bash
 nagare_candidate inventory retire --scope "$RESTORE_SCOPE" --out "$run/retire"
@@ -493,40 +636,64 @@ nagare_candidate inventory collect --resource "$JOB_ID" --out "$run/job"
 nagare_candidate inventory apply "$run/job" --yes
 nagare_candidate inventory collect --resource "$PVC_ID" --out "$run/claim"
 nagare_candidate inventory apply "$run/claim" --yes
+nagare_candidate inventory collect --resource "$POLICY_ID" --out "$run/policy"
+nagare_candidate inventory apply "$run/policy" --yes
 nagare_candidate storage prune-snapshot csi-uploads uploads point1 --config "$config" \
   --backend csi --save-plan "$run/prune"
 nagare_candidate inventory apply "$run/prune" --yes
+test "$(curl -fsS "$URL/files/probe")" = after
+nagare_candidate storage snapshot csi-uploads uploads --config "$config" \
+  --snapshot-id archive1 --save-plan "$run/archive"
+nagare_candidate inventory apply "$run/archive" --yes
+nagare_candidate storage restore csi-uploads uploads archive1 --config "$config" \
+  --restore-id archivecopy --save-plan "$run/archive-restore"
+nagare_candidate inventory apply "$run/archive-restore" --yes
 nagare_candidate platform bootstrap plan --out "$run/recheck"
 ```
 
-End the run with a concise summary derived from observations. These are expected assertions, not
-recorded results.
+Verify the archive receipt and the size and SHA-256 of `after` in the restore Job manifest, as in
+`scripts/lib/smoke-readback.sh`, using the guarded client and the accepted Job UID. Account for
+the archive, its scratch objects and the retained source in the disposal record. Re-read the legacy
+sentinel, source and shared disk IDs and compare complete listings with the baseline. Require
+`isConverged AllOperations` for `recheck`. Derive the final summary from observations. The following
+lines describe expected results.
 
 ```text
 CSI ready, local-path unchanged
 snapshot ready, source disk verified
 scratch=before live=after
 scratch disk and snapshot removed, source unchanged
+archive restore=after, scheduled protection registered
 bootstrap changes=0
 ```
 
 
 ## Validation and Acceptance
 
-M1 and M2 pass when the registration and bootstrap tests demonstrate both opt-ins, a safe first
-install, a bucket-only regression case, key refresh and a stable repeat. Contexts that have never opted
-in gain no service account, role, pod, storage class or background probe. A disabled or broken
-installation must explain what prevents capture. Validate the controller's actual Google principal from
-cloud evidence and verify the VM account and ordinary workloads gained no disk authority.
+M1 passes when the four registration cases agree across both programs, issuer reads wait for an
+accepted kubeconfig, key refresh changes only the necessary resources and a repeated plan is empty.
+Conflicting controller ownership or delegation must prevent impersonation. Contexts that have never
+opted in gain no CSI service account, role, pod, storage class or background probe.
 
-M3 and M4 pass when the old configuration goldens and archive tests pass unchanged and the new tests
-demonstrate typed provisioning and independent snapshot, restore and deletion. Exercise the same ID in
-the two backends without cross-selection. Test an unready snapshot, swapped content, same-name new
-source, source change during restore, wrong project, expired source, retained dependent, interrupted
-prune and no-response create. No negative case may touch the source, fall back to an archive, weaken
-retention or mark an unverified effect complete.
+M2 passes when the simulated first install, upgrade and repeat prove stage order, discovery,
+readiness, preservation of attachments and the final no-op. Disabled, retained and broken
+installations must explain what prevents capture. A wrong snapshot region must prevent readiness.
 
-M5 requires the actual GCP round trip and a checked cleanup record. Record commit, context, versions,
+M3 passes when the old configuration goldens and archive tests pass unchanged, the mixed service
+gets exactly one new PD and class substitutions fail before mutation. Prove scheduled protection,
+manual archive restore and fenced rebuild with the delayed-binding consumer.
+
+M4 passes when the simulation demonstrates independent capture, restore and deletion, including a
+restart after each evidence write. Exercise the same ID in the two backends without cross-selection.
+Test an unready snapshot, swapped content, same-name new
+source, source change during restore, wrong project or location, expired source, retained dependent,
+interrupted prune and no-response create. Test generic collection bypass attempts and the expiry
+boundary with a controlled clock and no dependents. No negative case may modify the source, fall
+back to an archive, weaken retention or mark an unverified effect complete.
+
+M5 requires the actual GCP round trip and a checked cleanup record. Validate the controller's actual
+Google principal from cloud evidence, confirm regional placement, prove scratch network isolation
+and verify the VM account and ordinary workloads gained no disk authority. Record commit, context, versions,
 regions, sanitized operation counts, identities and results in this plan. A local fake cannot establish
 that a self-managed driver attaches and mounts disks on NixOS. If cloud access is unavailable, retain
 the off-cloud evidence and leave M5 open. Prove a normal archive capture and scratch restore still work
@@ -542,8 +709,10 @@ Use the same review and stable IDs on retry. Identical accepted intent yields th
 without a second write. Reusing an ID for different bytes, source or policy refuses. Re-read identities
 before every mutation. On an ambiguous response, reconcile exact native evidence first. A name, label
 or matching contents alone cannot establish ownership. A known create with pending readiness resumes
-observation. An unrecorded replacement requires reviewed recovery. A pending delete waits for the same
-objects to disappear, and an unreadable provider stays unresolved.
+observation. If a create loses its reply before its UID is recorded, refuse automatic adoption and
+duplicate creation. Use the ADR 26 reviewed close and ADR 27 identity recovery path, keeping the
+unproved object visible for investigation. A pending delete waits for the same objects to disappear.
+An unreadable provider stays unresolved.
 
 Run from the root with the interrupted transaction ID from inventory history. Use the second command
 only when resume cannot progress and the reviewed close digest is available. Closing accepts no new
@@ -570,8 +739,20 @@ inventory modules. Keep proof constructors private. Trace the accepted completio
 `cli/nagarectl/src/Nagare/Inventory/Execute/Journal.hs` to
 `cli/nagare-core/src/Nagare/Inventory/Journal.hs` and load it through
 `cli/nagarectl/src/Nagare/Inventory/Execute/Incarnations.hs`. Separate read-only provider observations
-from pure validation and reviewed mutation. Persist optional, versioned evidence compatibly with
-pre-CSI journals. The controller owns dynamically generated PVs, disks, VolumeSnapshotContents and
+from pure validation and reviewed mutation.
+
+The journal decoder accepts only version 1 ordinary events and version 2 convergence events.
+Keep those bytes unchanged. For CSI operations store a private, immutable, versioned evidence
+document by content digest before appending `Completed`. Include the operation identity, parent
+UID, normal completion proof and the verified binding. Use the document digest as the completion
+proof and keep `eventPhysical` for the parent UID. Load only from the accepted operation, verify
+the digest, version and identity and fail closed on missing or corrupt bytes. Carry these objects
+through store export and recovery. Simulate failure before and after publishing the document and
+before committing the head. In particular, `sameCompletion` can preserve an earlier completion
+with a different digest. Reload the winning event's evidence and refuse conflicting identities.
+Unreferenced bytes alone never authorize a retry or delete.
+
+The controller owns dynamically generated PVs, disks, VolumeSnapshotContents and
 provider snapshots. Inventory owns the parent claims and snapshot requests and observes the children.
 Pulumi owns only static cloud prerequisites.
 
@@ -621,3 +802,9 @@ integration. Nagare runs self-managed k3s. The
 (`mori://kubernetes-sigs/gcp-compute-persistent-disk-csi-driver`, project-relative `README.md`,
 artifact URI pending) state that Google does not officially support manual deployment. Treat this as a
 Nagare-maintained integration and demonstrate compatibility on the actual host.
+
+## Revision Notes
+
+2026-12-25. Review clarified controller ownership, regional storage, staged installation and
+recoverable deletion. The drill now distinguishes durable writes, expiry and dependency checks,
+and verifies the default archive path separately from CSI.
