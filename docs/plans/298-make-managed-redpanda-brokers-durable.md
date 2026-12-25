@@ -46,10 +46,7 @@ one pod replacement, the same disk and topic positions, and the same records in 
 - [x] M1 (2026-12-25). All 597 DSL tests passed, including the unchanged legacy fixture and goldens. Old declarations still render identically, and a typed durable broker round-trips through configuration and renders a tested, fail-closed startup sequence.
 - [x] M2 (2026-12-25). All 36 nagarectl shards passed. Help, invalid options, flags and typed previews passed. Planner and adapter tests cover a pinned key, both topic shapes, missing evidence, lost reply, failed readiness and a replacement UID. The commit gate passed.
 - [x] M3 (2026-12-25). Two local runs passed, including `s1225171949` with packaged v0.34.0 and `f07add0f`. Both histories ran v26.1.8 with one core, 1G broker memory and a 1536Mi limit. The final drill also refused an omitted-mode downgrade and an owned preview. The command audit passed.
-- [ ] M4. Operators can follow the validated guide to select a mode, migrate safely and verify exactly which acknowledgements they can rely on.
-2026-12-25. The packaged CLI previewed the checked-in `events` example as
-durable with no writes. Strict validation passed for 48 user concepts and two
-guides. ADR 28 records the single-node contract. The committed gate remains.
+- [x] M4 (2026-12-25). The packaged CLI previewed the checked-in `events` example as durable with no writes. Strict validation passed for 48 user concepts and two guides. ADR 28 records the single-node contract. `just gate-fast HEAD` passed at `c466dd64` for nagarectl, the DSL and the API server.
 
 ## Surprises & Discoveries
 
@@ -61,7 +58,6 @@ configuration and Admin API in the drill. On v26.1.8 the startup log reports
 `redpanda.developer_mode:0` and the node API reports a JSON boolean. The cluster
 query returns `Bad Request, Unknown property {developer_mode}`. The cache
 query emits a quoted string and the topic uses `DEFAULT_CONFIG`.
-
 
 2026-12-25. Both packaged CLIs refused a combined first broker and topic review
 with `observation-unavailable` because topic inspection runs inside the pod.
@@ -75,8 +71,8 @@ topic observation and ownership checks on both versions. The transition itself
 must still have exactly one write.
 
 2026-12-25. Keep development as the default for new and legacy declarations. A silent default
-change would restart existing installations on an ordinary replan, and the small-node production
-checks have yet to be demonstrated. Make durability explicit and recommend it for event streams.
+change would restart existing installations on an ordinary replan. Make durability explicit
+and recommend it for event streams.
 Require separate review for any mode change and refuse to weaken an accepted durable broker
 through omission.
 
@@ -102,6 +98,12 @@ Private evidence is under the drill's state home in
 
 [FRIC-31](../friction-log/31-fresh-broker-review-cannot-observe-a-topic-before-its-pod-exists.md)
 was accepted. The two-stage setup keeps the live topic ownership check.
+
+The drill confirmed startup and record continuity on a clean rollout. The flush
+guarantee still requires `acks=all`, inherited uncached writes and surviving
+storage that honors flushes. No power failure was simulated. The broker guide
+covers these limits and the reviewed migration. Release and downstream rollout
+remain separate work.
 
 
 ## Context and Orientation
