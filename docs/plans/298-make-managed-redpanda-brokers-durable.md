@@ -47,6 +47,9 @@ one pod replacement, the same disk and topic positions, and the same records in 
 - [x] M2 (2026-12-25). All 36 nagarectl shards passed. Help, invalid options, flags and typed previews passed. Planner and adapter tests cover a pinned key, both topic shapes, missing evidence, lost reply, failed readiness and a replacement UID. The commit gate passed.
 - [x] M3 (2026-12-25). Two local runs passed, including `s1225171949` with packaged v0.34.0 and `f07add0f`. Both histories ran v26.1.8 with one core, 1G broker memory and a 1536Mi limit. The final drill also refused an omitted-mode downgrade and an owned preview. The command audit passed.
 - [ ] M4. Operators can follow the validated guide to select a mode, migrate safely and verify exactly which acknowledgements they can rely on.
+2026-12-25. The packaged CLI previewed the checked-in `events` example as
+durable with no writes. Strict validation passed for 48 user concepts and two
+guides. ADR 28 records the single-node contract. The committed gate remains.
 
 ## Surprises & Discoveries
 

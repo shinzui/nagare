@@ -20,7 +20,7 @@ okf_version: "0.2"
 - [Installing Nagare](installation.md) - Install, select, upgrade, and remove released Nagare commands with Nix.
 - [Using kubefwd for development](kubefwd-development.md) - Reach cluster services from a development machine with kubefwd and the active Nagare context.
 - [Managed databases](managed-databases.md) - Declare, provision, connect, back up, restore, and operate Nagare-managed databases.
-- [Messaging brokers](messaging-brokers.md) - Provision, bind, size, observe, and operate Kafka-compatible messaging brokers on Nagare.
+- [Messaging brokers](messaging-brokers.md) - Choose an acknowledgement policy, migrate a single Redpanda broker and bind workloads to its topics.
 - [In-cluster Nix binary cache](nix-binary-cache.md) - Enable, use, operate, rotate, and recover Nagare's optional Attic cache.
 - [Observability](observability.md) - Install, access, emit to, and verify Nagare metrics, logs, traces, and Grafana dashboards.
 - [Bounded one-shot jobs](one-shot-jobs.md) - Define, run, observe, and safely constrain deadline-bounded one-shot jobs on Nagare.

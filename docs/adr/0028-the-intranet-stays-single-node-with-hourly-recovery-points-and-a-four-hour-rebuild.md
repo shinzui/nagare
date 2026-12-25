@@ -4,6 +4,7 @@ status: accepted
 date: 2026-10-10
 authors: [shinzui]
 related:
+  - docs/plans/298-make-managed-redpanda-brokers-durable.md
   - docs/use-cases/003-operate-nagare-as-a-team-run-intranet-paas.md
   - [docs/plans/162-define-team-operating-requirements-and-decide-availability-for-the-intranet-paas.md](https://github.com/shinzui/nagare/blob/940c1481caa27e7b267f070b623201c5da31e64f/docs/plans/162-define-team-operating-requirements-and-decide-availability-for-the-intranet-paas.md)
   - docs/plans/183-close-the-intranet-gaps-left-by-v0-4-0-https-login-volume-backups-retention-and-service-rebuild.md
@@ -112,3 +113,19 @@ of downtime after the VM is lost.
   later, plus the GCS soft-delete window. This keeps EP-99's protection against a compromised node
   wiping backups. It also means personal data in a pruned run lingers that long; shortening the
   window is a bucket-policy decision for the operator.
+
+## Amendment (2026-12-25, EP-298) — Redpanda acknowledgements on a surviving disk
+
+A retained PVC protects the identity and lifetime of the volume. A producer that treats
+an acknowledgement as permission to discard its copy also needs a disk flush. Keep the
+legacy development mode as the default so an unchanged declaration does not roll the
+only broker. For event streams select durable mode explicitly and require producers to
+use `acks=all`. This assumes the storage honors flushes and survives the failure.
+
+The reviewed StatefulSet owns both controls. Disable developer mode before the launcher
+selects its defaults, then verify the cluster's live `write_caching_default=false` during
+startup, including on initialized storage. A topic must inherit this default. Per-topic
+overrides are unsupported. Keep the topic adapter limited to creation and reviewed
+retention changes. Require a saved review for either direction and explicit intent to
+downgrade. A mode change rolls the single pod in place and interrupts service. It does
+not add another replica, recover previously lost records or establish a backup policy.

@@ -1,5 +1,8 @@
 # Bundle Update Log
 
+## 2026-12-25
+* **Update**: DOC-22 covers durable Redpanda startup, producer acknowledgements, migration and verification (IR-69).
+
 ## 2026-12-21
 * **Update**: DOC-45: read the newest lifecycle events with `events list --last` and walk back with `--before` (IR-67).
 * **Update**: DOC-12: a converged deploy deletes the finished Pods of a task's superseded pre-deploy hook Jobs and keeps the Jobs (IR-66).

@@ -1,9 +1,10 @@
 ---
 type: Guide
 title: "Messaging brokers"
-description: "Provision, bind, size, observe, and operate Kafka-compatible messaging brokers on Nagare."
+description: "Choose an acknowledgement policy, migrate a single Redpanda broker and bind workloads to its topics."
 docId: DOC-22
-tags: [messaging, kafka, redpanda, brokers]
+tags: [messaging, kafka, redpanda, brokers, durability]
+timestamp: 2026-12-25T17:10:00Z
 generated:
   by: human:nadeem
   at: 2026-06-21T17:58:55Z
@@ -34,49 +35,57 @@ Nagare's user-facing contract is provider-neutral:
 Redpanda is the v1 provider. Tansu is reserved as a future provider; see
 [Tansu migration readiness](#tansu-migration-readiness).
 
+## Choose an acknowledgement policy
+
+For an event stream, use **durable** and configure every producer with `acks=all`
+(`-1`). With one replica, Redpanda then waits for the batch to flush to the
+broker disk before acknowledging it. This can increase latency. The disk must
+honor flushes and survive the crash. A producer using leader-only acknowledgements
+(`acks=1`) or no acknowledgements (`acks=0`) cannot rely on this guarantee.
+
+**Development** is the default for new brokers and old declarations. Omitting
+`--durability` or passing `--durability development` selects `dev-container`,
+which can bypass disk flushes. A persistent volume claim (PVC) retains the disk
+across pod replacements in both modes. It cannot save acknowledged records that
+are still only in memory when a node fails.
+
+Durable startup disables developer mode before starting Redpanda, runs its
+startup checks and verifies `write_caching_default=false` before the pod becomes
+ready. The hook changes a true default on existing storage and checks it again.
+An unavailable Admin API, unrecognized value or failed readback can prevent
+readiness. The broker default covers existing and future topics that inherit it.
+Nagare does not manage per-topic cache overrides. An override of `true` breaks
+the guarantee. Verify inheritance before admitting writers and after changes.
+
+This is a single broker. Disk loss, replication, backups and exactly-once
+delivery are outside this acknowledgement policy.
+
 ## Provision a broker
 
-The smallest reviewed broker includes explicit recovery intent:
+Create the broker first. Once it is ready, add the topics in a second review.
+Planning a topic uses `rpk` inside the running broker to confirm the name is
+available. Including `--topic` before that pod exists fails with
+`observation-unavailable`. In Bash, reuse the same flags for both reviews.
 
 ```bash
-nagarectl broker create redpanda events \
-  --namespace personal \
-  --topic jobs \
-  --topic-partitions 1 \
-  --topic-retention-ms 86400000 \
-  --recovery-backup redpanda-backup \
-  --recovery-key broker-key \
-  --recovery-key-version v1
-```
-
-This creates a single-replica StatefulSet, a ClusterIP Service, a durable
-`local-path` PVC, and topic `jobs`. The broker is internal only:
-
-The reviewed inventory path saves a plan before changing the cluster, including
-the broker's declared topics:
-
-```bash
-nagarectl broker create redpanda events \
-  --topic jobs \
-  --topic-partitions 1 \
-  --topic-retention-ms 86400000 \
-  --recovery-backup redpanda-backup \
-  --recovery-key broker-key \
-  --recovery-key-version v1 \
-  --save-plan ./events-review
+broker=(broker create redpanda events
+  --namespace personal --version v26.1.8 --size 5Gi
+  --durability durable --redpanda-smp 1 --redpanda-memory 1G --memory 1536Mi
+  --recovery-backup redpanda-backup
+  --recovery-key broker-key --recovery-key-version v1)
+nagarectl "${broker[@]}" --save-plan ./events-review
 nagarectl inventory apply ./events-review --yes
+
+nagarectl "${broker[@]}" --topic jobs --topic-partitions 1 \
+  --topic-retention-ms 86400000 --save-plan ./jobs-review
+nagarectl inventory apply ./jobs-review --yes
 ```
 
-For a standard create or update, omit `--save-plan` while supplying all three
-recovery options. The command publishes and reloads its immutable review,
-prints the public operations, and applies them through the inventory journal:
-
-```bash
-nagarectl broker create redpanda events \
-  --topic jobs --topic-partitions 1 --topic-retention-ms 86400000 \
-  --recovery-backup redpanda-backup \
-  --recovery-key broker-key --recovery-key-version v1
-```
+Inspect each review before applying it. The first creates a single-replica
+StatefulSet, an internal ClusterIP Service and a `local-path` PVC. The second
+adds `jobs`. Initial creation without topics can also omit `--save-plan` to
+publish, reload and apply the review in one command. Changing an accepted
+broker's mode or adding a topic requires separate review and apply.
 
 For a broker already accepted into a standalone scope, review retirement with
 `nagarectl broker retire events --save-plan ./events-retire`, then run
@@ -148,7 +157,7 @@ import Nagare.Dsl.Types (mkNamespace, mkQuantity)
 
 broker :: Broker
 broker =
-  Broker
+  DurableBroker
     { name = unsafe (mkBrokerName "events")
     , logicalKey = Nothing
     , provider = Redpanda
@@ -170,12 +179,96 @@ unsafe (Right a) = a
 unsafe (Left e) = error (Text.unpack e)
 ```
 
-Create from the config:
+Use `Broker` for development or `DurableBroker` for durability. You can also
+use `withBrokerDurability BrokerDurable existingBroker`. The checked-in example
+uses the default process sizing without an explicit container memory limit.
+Choose either `--config` or `--durability`. Combining them is refused, including
+for a preview. For a new broker, first set `topics = []` and apply the
+following command with a fresh review directory. Then restore the topic list
+and repeat with another directory, as shown here for the second review.
 
 ```bash
 nagarectl broker create redpanda events \
-  --config cluster/examples/broker-worker/nagare/Broker.hs
+  --config cluster/examples/broker-worker/nagare/Broker.hs \
+  --recovery-backup redpanda-backup \
+  --recovery-key broker-key --recovery-key-version v1 \
+  --save-plan ./events-topics
+nagarectl inventory apply ./events-topics --yes
 ```
+
+## Move an existing broker to durable
+
+Schedule a single-node outage. Pause producers, drain outstanding requests and
+verify a recoverable copy. Record the StatefulSet, Service and PVC UIDs, bound
+volume, pod UID, partition high watermarks and a sample of offset/value pairs.
+Keep the context fixed throughout. In the following example `CTX` names the
+Nagare and Kubernetes context and `events` has one partition on `jobs`.
+
+```bash
+kube() { kubectl --context "$CTX" -n personal "$@"; }
+broker_rpk() {
+  kube exec pod/events-0 -- rpk "$@" -X brokers=events.personal.svc.cluster.local:9092
+}
+kube get sts/events svc/events pvc/nagare-broker-events-data pod/events-0 -o json
+broker_rpk topic describe jobs -p
+# For a stream with at least three retained records
+broker_rpk topic consume jobs -o start -n 3 --format '%o %v\n'
+```
+
+First save the unchanged declaration and check it has no writes. Preserve the
+name, namespace, logical key, image, volume, sizing, complete topic list,
+retention and recovery options. Change only the mode. For typed config change
+the constructor in the same file and keep `logicalKey` unchanged. For flags,
+this example assumes the exact small broker shape above in development mode.
+
+```bash
+nagarectl --context "$CTX" broker create redpanda events \
+  --namespace personal --version v26.1.8 --size 5Gi \
+  --redpanda-smp 1 --redpanda-memory 1G --memory 1536Mi \
+  --topic jobs --topic-partitions 1 --topic-retention-ms 86400000 \
+  --recovery-backup redpanda-backup \
+  --recovery-key broker-key --recovery-key-version v1 \
+  --durability durable --save-plan ./events-durable
+jq '.operations' ./events-durable/review.json
+```
+
+Expect `development -> durable`, one in-place StatefulSet update and the cache
+default change on startup. Stop for any other write, especially to storage or
+topics. Apply the saved review once. The template update replaces the pod.
+No additional restart is needed.
+
+```bash
+nagarectl --context "$CTX" inventory apply ./events-durable --yes
+kube rollout status sts/events --timeout=5m
+kube exec pod/events-0 -- cat /proc/1/cmdline | tr '\000' '\n'
+kube logs events-0 | grep -E 'redpanda\.developer_mode:[01][[:space:]]'
+kube get --raw /api/v1/namespaces/personal/pods/events-0:9644/proxy/v1/node_config |
+  jq -e '.developer_mode == false'
+broker_rpk cluster config get write_caching_default
+broker_rpk topic describe jobs -c
+```
+
+Verify the Redpanda process runs without development mode or enabled
+`--unsafe-bypass-fsync`. Look for `redpanda.developer_mode:0` at startup and
+`developer_mode` false from the node Admin API. The YAML file can omit false.
+On v26.1.8, `rpk cluster config get developer_mode` reports
+`Unknown property {developer_mode}` because the setting belongs to the node. Require
+`write_caching_default` false and `write.caching false DEFAULT_CONFIG` on **every**
+declared topic. Stop on an override. Repeat the identity and data checks before
+writing. Expect one new pod with zero restarts, the same controller, Service,
+PVC and volume, and identical high watermarks and ordered records. Save the
+durable declaration again in a new directory and require no writes. Resume
+producers with `acks=all` only after these checks pass.
+
+If startup fails, keep writers paused and preserve the disk. Inspect pod events,
+logs and `nagarectl inventory store status`. Follow
+[inventory recovery](resource-inventory.md#interruptions-and-recovery) to resolve
+the original transaction. The cache setting may already have persisted. Avoid
+manual edits or a second restart. An explicit downgrade requires
+`--durability development --save-plan DIR` with the full matching flag declaration.
+Omission and a legacy config cannot authorize it. If flags cannot represent
+your pinned key, keep it and fix forward. Reverting loses the flush guarantee,
+leaves any persisted settings in place and cannot recover lost messages.
 
 ## Bind a workload to a topic
 
@@ -232,7 +325,7 @@ one broker, one replica, `5Gi` storage by default in CLI examples, Redpanda
 `smp=1`, and modest process memory. This is enough for personal queues and
 small streams, not high availability.
 
-Larger VM example:
+For a new broker on a larger VM, create the broker without topics first.
 
 ```bash
 nagarectl broker create redpanda events \
@@ -242,9 +335,8 @@ nagarectl broker create redpanda events \
   --memory 5Gi \
   --redpanda-smp 2 \
   --redpanda-memory 4G \
-  --topic jobs \
-  --topic-partitions 3 \
-  --topic-retention-ms 604800000
+  --durability durable --recovery-backup redpanda-backup \
+  --recovery-key broker-key --recovery-key-version v1
 ```
 
 These flags change the generated Kubernetes resources and Redpanda runtime
