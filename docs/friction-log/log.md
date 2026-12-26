@@ -1,5 +1,8 @@
 # Bundle Update Log
 
+## 2026-12-26
+* **Update**: FRIC-32 accepted: Accepted: a second machine contract for one harness caller is not worth its upkeep.
+
 ## 2026-12-25
 
 * **Addition**: FRIC-32 records detour interface friction with mori://shinzui/nagare: platform bootstrap apply has no contract outcome

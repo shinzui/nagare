@@ -6,13 +6,18 @@ generated:
   by: "claude-code/claude-opus-5-6"
   at: "2026-12-25T22:40:35Z"
 frictionId: FRIC-32
-status: logged
+status: "accepted"
 impact: detour
 kind: interface
 origin: "mori://shinzui/nagare"
 affects: "mori://shinzui/nagare"
 plan: "docs/plans/299-support-csi-volume-snapshots-in-nagare.md"
 workaround: "Read the 'ambiguous TX at OP' line as the transition drill does, then resume with inventory resume --contract 1"
+resolution: "The stop line names the transaction and inventory resume --contract 1 takes it from there; only a harness meets this, and two drills already read the line."
+amended:
+  - by: "claude-code/claude-opus-5-6"
+    at: "2026-12-26T06:18:44Z"
+    change: "Accepted: a second machine contract for one harness caller is not worth its upkeep."
 ---
 # platform bootstrap apply has no contract outcome
 

@@ -15,8 +15,8 @@ related:
 
 ## Status
 
-Accepted with [EP-299](../plans/299-support-csi-volume-snapshots-in-nagare.md). Its native
-confirmation on Google Cloud is that plan's M5.
+Accepted with [EP-299](../plans/299-support-csi-volume-snapshots-in-nagare.md) and confirmed on Google
+Cloud on 2026-12-25 with the code released as v0.35.1. v0.35.0 could not install, restore or prune.
 
 ## Context
 
@@ -44,7 +44,9 @@ controllers rather than by Nagare, and they cost money and outlive the cluster.
    gone, and leaves a terminal record so its ID is never used again. Generic retirement and collection
    refuse it.
 6. **A restore is always beside the live volume.** It gets a new disk, and a Job without network access
-   or credentials reads it. There is no overwrite in place.
+   or credentials reads it. There is no overwrite in place. Only a completed connection counts as
+   network access, because k3s enforces the deny policy by rejecting. A failed Job stays collectable, so
+   a failed restore never strands its billed disk.
 7. **Nothing is stranded silently.** Turning the capability off, and destroying the infrastructure, are
    refused while a claim, volume or copy exists. `storage csi-status` lists Google disks and copies that
    no cluster object names.

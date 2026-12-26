@@ -82,14 +82,20 @@ and buys no application disks.
   substitutions, forged content, denied reads, the expiry instant, a prune closed and run again, and a
   store fault at every write of capture, restore and prune. The full suite passes. The live kubectl
   and gcloud reads in `cli/nagarectl/app/Nagare/Cli/Runtime/CsiReads.hs` are proved only by M5.)
-- [ ] M5. A packaged candidate proves the complete lifecycle on disposable GCP infrastructure,
+- [x] M5. A packaged candidate proves the complete lifecycle on disposable GCP infrastructure,
   including cleanup, unchanged legacy volumes and a no-op replan. Operators have a tested guide.
-  (2026-12-25, off-cloud part done: `just csi-snapshot-drill CONTEXT PROJECT` runs whole against a
-  simulated project in `cli/nagare-harness/test/CsiSnapshotsSpec.hs`, with a resumed apply and a leaked
-  disk; the guide is in `docs/user/persistent-storage.md` and the decisions in ADR 44. Remaining: the
-  GCP run itself, which needs the operator's approval of a disposable context. It must also check by hand
-  the controller's Google principal, the scratch pod's network isolation on the real host, and the
-  `google-*` disk links on NixOS.)
+  (2026-12-25: `just csi-snapshot-drill ep299 tan-nb-exp` passed on packaged CLIs, installing with
+  `02da6e77` and running capture through prune with `62f8e18d`, on k3s v1.35.9+k3s1, zone `us-west1-a`, snapshots in `us-west1`. Source disk `1941581312557221875`
+  was unchanged throughout; the restore's scratch disk `8084836025739963025` held the old bytes
+  (`6db7d803…`) while the live volume held the new ones; the prune was refused before its expiry and
+  while the restore used the copy, then removed Google's copy. The file archive of the same volume
+  restored too, the replan was empty, 32 of 32 scopes converged, and the project's snapshot list ended
+  equal to its baseline. By hand: every disk and snapshot call in the audit log came from the
+  controller's own account, and the VM's account holds only `artifactregistry.writer` and `dns.reader`;
+  the restore pod reached no network while a control pod did; `google-*` links appeared for the
+  attached disks. The installation's two database backup CronJobs stayed registered and ran.
+  Teardown removed the installation, its fixture disk included, and left the project's disk and snapshot
+  lists equal to the baseline.)
 
 
 ## Surprises & Discoveries
@@ -107,6 +113,13 @@ before the server acknowledges the upload.
 could not be resumed: the active review still expected the member among the retained ones, although its
 own collection had already recorded the tombstone
 (`cli/nagarectl/src/Nagare/Inventory/Plan/Validation.hs`). The check now defers to the tombstone.
+
+2026-12-25. The GCP run found four defects that every simulated run had passed: the upstream
+definitions carry a `status` that inventory refuses; k3s enforces a deny policy by rejecting, which the
+restore check read as an open path; a failed Job could not be collected, which stranded a failed
+restore's disk; and the prune command supplied the planner a member it accepts only when declared. The
+simulation drove the compilers and planner, not the packaged command, the real definitions or the real
+network. All four are fixed in v0.35.1.
 
 ## Decision Log
 
@@ -193,6 +206,15 @@ applies every review without asking again. It reaches the application by name at
 disposable context needs no public DNS.
 
 ## Outcomes & Retrospective
+
+2026-12-25. A cloud context can opt in to disk snapshots, and an operator can capture, restore beside the
+live volume and prune one through saved reviews, proved on Google Cloud and released in v0.35.1. v0.35.0
+shipped the capability before that run, and none of install, restore or prune worked in it; no context
+had turned it on. The lesson is that the simulation proved the planner and not the packaged command, so a
+capability is announced as usable only after its native run. The intranet runs v0.35.1 with 612 of 612
+scopes converged and snapshots off; turning them on there is a separate decision. Scheduled disk
+snapshots, moving existing volumes and other drivers stay out of scope. FRIC-32 is accepted. The durable
+rules, among them what counts as network access and that a failed Job stays collectable, are in ADR 44.
 
 
 ## Context and Orientation
