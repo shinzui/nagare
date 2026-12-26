@@ -3,6 +3,7 @@
 Nagare uses semantic versions and immutable `v<major>.<minor>.<patch>` Git tags. Each release's
 notes are its changelog entry.
 
+- [0.35.0](docs/releases/v0.35.0.md) - 2026-12-25
 - [0.34.0](docs/releases/v0.34.0.md) - 2026-12-22
 - [0.33.0](docs/releases/v0.33.0.md) - 2026-12-04
 - [0.32.0](docs/releases/v0.32.0.md) - 2026-12-01
