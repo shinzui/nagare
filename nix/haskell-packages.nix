@@ -187,10 +187,13 @@ let
                 test/InventoryObservabilitySpec.hs test/InventoryCacheSpec.hs \
                 test/InventoryAccessSpec.hs test/InventoryAdminApiSpec.hs \
                 test/ReleaseImageSelectionSpec.hs test/InventoryAuthTenantsSpec.hs \
+                test/InventoryBrokerDurabilitySpec.hs \
                 --replace-fail "../../cluster/" "${sourceForTests}/cluster/"
               substituteInPlace test/AppDeploySpec.hs test/InventoryApplicationSpec.hs \
+                test/InventoryBrokerDurabilitySpec.hs \
                 --replace-fail "../nagare-dsl/test/fixtures/" "${../cli/nagare-dsl/test/fixtures}/"
               substituteInPlace test/InventoryCloudSpec.hs test/ContentDomainContextSpec.hs \
+                test/CsiCloudAccessSpec.hs \
                 --replace-fail "../../infra/pulumi/resource-catalog.json" "${../infra/pulumi/resource-catalog.json}"
               substituteInPlace \
                 test/InventoryUpstreamSpec.hs test/InventoryObservabilitySpec.hs \
@@ -198,6 +201,7 @@ let
                 test/PlatformTransitionTableSpec.hs test/Nagare/Test/Contract.hs \
                 test/ReleaseImageSelectionSpec.hs test/InventoryCloudflareTunnelSpec.hs \
                 test/InventoryAuthTenantsSpec.hs test/InventoryLifecycleEventsSpec.hs \
+                test/CsiSnapshotsSpec.hs \
                 --replace-fail '"../.."' '"${sourceForTests}"'
               substituteInPlace test/PlatformTransitionTableSpec.hs \
                 --replace-fail 'sourceCompileRoot = sourceRoot' 'sourceCompileRoot = "${transitionFixtureForTests}"'

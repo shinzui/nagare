@@ -130,7 +130,7 @@ settings() {
   kube exec "$name-0" -- cat /etc/redpanda/redpanda.yaml > "$file.yaml"
   # The yaml writer omits false. The startup log prints the loaded boolean as 0/1.
   kube logs "$name-0" | grep -E 'redpanda\.developer_mode:[01][[:space:]]' > "$file.loaded"
-  [[ $(wc -l < "$file.loaded") -eq 1 ]] && grep -Eq "redpanda\\.developer_mode:$bit[[:space:]]" "$file.loaded" ||
+  [[ $(wc -l < "$file.loaded") -eq 1 ]] && grep -Eq "redpanda\\.developer_mode:${bit}[[:space:]]" "$file.loaded" ||
     fail "wrong loaded developer_mode"
   if rpk cluster config get developer_mode > "$file.developer" 2>&1; then
     [[ $(cat "$file.developer") == "$expected" ]] || fail "wrong developer_mode"
