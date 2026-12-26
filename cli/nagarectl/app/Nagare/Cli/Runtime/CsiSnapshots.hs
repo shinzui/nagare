@@ -3,6 +3,7 @@ module Nagare.Cli.Runtime.CsiSnapshots
   ( gatherCsiStatus
   , csiSnapshotProbes
   , gatherCsiOrphans
+  , gatherPinDependents
   , requireCsiDisableClear
   , requireCsiTeardownClear
   , requireGcePdVolumes
@@ -25,6 +26,7 @@ import Nagare.Dsl.Types (Volume)
 import Nagare.Inventory.Command qualified as Inventory
 import Nagare.Inventory.Components.CsiSnapshots (csiDeletingSnapshotClassName, csiSnapshotClassName, csiSnapshotsScopeId, csiStorageClassName)
 import Nagare.Inventory.CsiCloudAccess (csiNamespace, csiResourcePrefix)
+import Nagare.Inventory.CsiPin (PinDependents (..))
 import Nagare.Inventory.CsiVolume (gcePdNotice, gcePdVolumesAvailable)
 import Nagare.Inventory.KubernetesTransport (KubernetesRuntimeConfig (..), invokeKubectl)
 import Nagare.Inventory.Store (HeadManifest (..), readHead)
@@ -144,6 +146,23 @@ readDependents active = do
       <*> list "volumesnapshotcontents.snapshot.storage.k8s.io"
       <*> googleList active "disks"
       <*> googleList active "snapshots"
+
+-- | What may still hold a disk made from a pinned snapshot of this namespace.
+gatherPinDependents :: ActiveTarget -> Text -> IO PinDependents
+gatherPinDependents active namespace = do
+  kubectl <- kubectlReader active
+  let list kind = kubectl ["get", kind, "-n", T.unpack namespace, "-o", "json"]
+      proofs = "volumeproofs.storage.kotei.dev"
+      requests =
+        kubectl ["get", "customresourcedefinitions.apiextensions.k8s.io", proofs, "--ignore-not-found", "-o", "name"] >>= \case
+          -- Without the definition Kotei can have made no request.
+          Just "" -> pure (Just "{\"items\":[]}")
+          Just _ -> list proofs
+          Nothing -> pure Nothing
+      project = "--project=" <> T.unpack (active ^. #profile . #project)
+      -- A disk outlives its claim, and anyone in the project may have made one.
+      disks = fmap (\found -> "{\"items\":" <> found <> "}") <$> captureTool "gcloud" ["compute", "disks", "list", project, "--filter=sourceSnapshotId:*", "--format=json(name,sourceSnapshotId)"]
+  runConcurrently (PinDependents <$> Concurrently (list "persistentvolumeclaims") <*> Concurrently requests <*> Concurrently disks)
 
 -- | Names under this context's own prefix only.
 googleList :: ActiveTarget -> String -> Concurrently (Maybe ByteString)

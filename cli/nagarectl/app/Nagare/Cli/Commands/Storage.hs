@@ -13,7 +13,7 @@ import Data.Text.IO qualified as TIO
 import Data.Time (UTCTime, getCurrentTime)
 import Data.Time.Format (defaultTimeLocale, parseTimeM)
 import Nagare.Cli.Application.Config (resolveStorageDep)
-import Nagare.Cli.Data.CsiSnapshots (csiSubject, listCsiSnapshots, planCsiPrune, planCsiRestore, planCsiSnapshot)
+import Nagare.Cli.Data.CsiSnapshots (csiSubject, listCsiSnapshots, planCsiPin, planCsiPrune, planCsiRestore, planCsiSnapshot, planCsiUnpin)
 import Nagare.Cli.Data.ScheduledPrune (runReviewedScheduledPrunePlan, runReviewedScheduledPruneRecoveryPlan)
 import Nagare.Cli.Data.ScheduledReceipts (IngestSelection (..), runListVolumeReceipts, runReviewedVolumeReceiptPlan)
 import Nagare.Cli.Data.VolumeRebuildRestore (runScheduledVolumeRestorePlan, runVolumeRebuildRestorePlan)
@@ -237,6 +237,12 @@ runStorage mctx = \case
     when (isJust bucket) (dieT "--backend csi takes no --bucket")
     subject <- csiSubject copts choice (T.pack vol)
     planCsiPrune mctx subject (T.pack snapshotId) output
+  StoragePin copts vol snapshotId receipt quantum output choice -> do
+    subject <- csiSubject copts choice (T.pack vol)
+    planCsiPin mctx subject (T.pack snapshotId) receipt (T.pack quantum) output
+  StorageUnpin copts vol snapshotId output choice -> do
+    subject <- csiSubject copts choice (T.pack vol)
+    planCsiUnpin mctx subject (T.pack snapshotId) output
   StoragePrune copts vol backupId bucket output choice -> do
     archiveOnly choice False
     dep <- resolveStorageDep copts

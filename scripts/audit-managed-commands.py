@@ -84,7 +84,7 @@ ROUTES = {
     "EnTenantCommand": {"reviewed": "EnTenantBind"},
     "StorageCommand": {
         "read": "StorageList StorageInspect StorageCsiStatus StorageSnapshots",
-        "reviewed": "StorageSnapshot StorageRestore StoragePrune StorageRestoreRebuilt StorageBackupReceipts StoragePruneScheduledBackups",
+        "reviewed": "StorageSnapshot StorageRestore StoragePrune StoragePin StorageUnpin StorageRestoreRebuilt StorageBackupReceipts StoragePruneScheduledBackups",
         "recovery": "StorageRecoverScheduledPrune",
     },
     "DbCommand": {

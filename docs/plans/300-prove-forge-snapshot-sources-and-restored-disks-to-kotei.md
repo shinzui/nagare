@@ -106,6 +106,13 @@ Unpinning, or pruning the pinned snapshot, is refused while any disk made from i
   Rationale: Kotei must also work without Nagare.
   Date: 2026-12-26 (operator)
 
+- Decision: A pin takes Kotei's receipt file itself, and its record is one ConfigMap in `nagare-csi` that the inventory
+  owns. Unpin's checks run when its review is saved.
+  Rationale: the approval is the receipt's digest, so a file cannot be mistyped, and its other fields can be compared
+  with Nagare's evidence. The verifier can read the ConfigMap without any right to the inventory store. A restore that
+  starts between review and apply is harmless: its approval stays on record, and a prune checks for live claims again.
+  Date: 2026-12-26
+
 - Decision: The operator approves a snapshot for Forge by applying the reviewed pin of M2.
   Rationale: Kotei asks for an approver independent of the publisher.
   Date: 2026-12-26 (operator)
@@ -190,11 +197,13 @@ records the snapshot, the manifest and approval digests, the allocation quantum 
 namespace and the snapshot's Kubernetes name, because two volumes' IDs can form the same name. Unpin replaces it with a
 terminal record that keeps the approval, as a prune does (ADR 44), and that name is never pinned again. `pruneChanges`
 refuses a pinned snapshot. Unpin is refused while a claim, volume or Google disk made from the copy exists, while
-a request that names it has not reached `deleted`, or while any of that cannot be read; Google's `sourceSnapshotId` finds a disk whose Kubernetes objects are gone.
+a request that names it has not reached `deleted`, or while any of that cannot be read. Google's `sourceSnapshotId` finds
+a disk whose Kubernetes objects are gone.
 
 An expired pin stops new restores only. It does not allow a prune, because a running build may still hold a disk, and the
-proofs of claims already made keep working. The quantum is whole GiB and no less than the disk type's minimum, because
-Kotei requires the claim's and the volume's capacity to equal the requested bytes exactly.
+proofs of claims already made keep working. The quantum is whole GiB, because
+Kotei requires the claim's and the volume's capacity to equal the requested bytes exactly and Google rounds other
+sizes. It needs no minimum: a request is never smaller than the snapshot, whose own disk already met it.
 
 ### M3. The verifier
 

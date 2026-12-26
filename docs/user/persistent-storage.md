@@ -288,6 +288,20 @@ Google's copy itself. The other class, `nagare-pd-snapshot`, deletes Google's co
 A context that had the driver before the second class was added gets it from its next `platform bootstrap`;
 until then `csi-status` reports that class as absent and new copies are refused.
 
+**Keep a copy for Kotei's Forge.** Forge restores build disks from a snapshot that you approved. Kotei
+writes a receipt for the snapshot; the pin checks it against the evidence Nagare recorded, and applying
+the review is your approval:
+
+```bash
+nagarectl storage pin-snapshot APP VOLUME SNAPSHOT_ID --receipt ./receipt.json --quantum 10Gi --save-plan ./pin
+nagarectl storage unpin-snapshot APP VOLUME SNAPSHOT_ID --save-plan ./unpin
+```
+
+A pinned copy cannot be pruned, even after its expiry. Unpinning is refused while a claim, an unfinished
+Forge request or a Google disk made from the copy exists, or while one of those lists cannot be read. A
+snapshot has one approval for good: to approve a new receipt, take a new snapshot. Nagare does not serve
+the proofs that Forge waits for yet, so a pin alone does not enable it.
+
 If the application's repository is gone, add `--namespace NS`; the commands then work from the accepted
 inventory and need no config.
 

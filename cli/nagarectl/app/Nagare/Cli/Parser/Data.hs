@@ -479,6 +479,38 @@ storageSubparser =
               )
               (progDesc "Save expiry-gated exact volume snapshot pruning for separate apply")
           )
+        <> command
+          "pin-snapshot"
+          ( info
+              ( Storage
+                  <$> ( StoragePin
+                          <$> storeCommonOptsParser
+                          <*> strArgument (metavar "VOLUME" <> help "Volume the disk snapshot was taken of")
+                          <*> strArgument (metavar "SNAPSHOT_ID" <> help "Accepted disk snapshot ID")
+                          <*> strOption (long "receipt" <> metavar "FILE" <> help "Kotei's receipt for this snapshot, unchanged; applying the review approves it")
+                          <*> strOption (long "quantum" <> metavar "SIZE" <> help "Step that restored disk sizes are rounded up to, a whole number of GiB such as 10Gi")
+                          <*> strOption (long "save-plan" <> metavar "DIR" <> help "Write the reviewed pin")
+                          <*> (CsiChoice True <$> namespaceOpt)
+                      )
+                    <**> helper
+              )
+              (progDesc "Review keeping a disk snapshot for Kotei's Forge, which restores build disks from it")
+          )
+        <> command
+          "unpin-snapshot"
+          ( info
+              ( Storage
+                  <$> ( StorageUnpin
+                          <$> storeCommonOptsParser
+                          <*> strArgument (metavar "VOLUME" <> help "Volume the disk snapshot was taken of")
+                          <*> strArgument (metavar "SNAPSHOT_ID" <> help "Pinned disk snapshot ID")
+                          <*> strOption (long "save-plan" <> metavar "DIR" <> help "Write the reviewed release")
+                          <*> (CsiChoice True <$> namespaceOpt)
+                      )
+                    <**> helper
+              )
+              (progDesc "Review releasing a pinned disk snapshot once no disk made from it is left")
+          )
     )
 
 -- | EP-299: @--backend csi@ selects disk snapshots; without it a copy is a file archive.

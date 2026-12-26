@@ -237,6 +237,7 @@ library
     Nagare.Inventory.Components.Upstream
     Nagare.Inventory.CsiCloudAccess
     Nagare.Inventory.CsiEvidence
+    Nagare.Inventory.CsiPin
     Nagare.Inventory.CsiPrune
     Nagare.Inventory.CsiRecords
     Nagare.Inventory.CsiRestore
@@ -647,6 +648,7 @@ executable nagarectl
     Nagare.Cli.Options.Move
     Nagare.Cli.Options.NixCache
     Nagare.Cli.Options.Site
+    Nagare.Cli.Options.Storage
     Nagare.Cli.Parser
     Nagare.Cli.Parser.Access
     Nagare.Cli.Parser.AppDatabase

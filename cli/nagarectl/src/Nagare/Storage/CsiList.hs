@@ -15,6 +15,7 @@ import Data.Time (UTCTime, diffUTCTime)
 import Data.Time.Format (defaultTimeLocale, parseTimeM)
 import Nagare.Dsl.Prelude
 import Nagare.Inventory.CsiEvidence (SnapshotRecord, wholeGibibytes)
+import Nagare.Inventory.CsiPin (pinHeld, pinsOf)
 import Nagare.Inventory.CsiScopes (isCsiRestoreScope, isCsiSnapshotScope)
 import Nagare.Inventory.CsiSnapshot (SnapshotExpiry (ExpiresAt), parseExpiry, scopePruned)
 import Nagare.Resource.Inventory (ScopeDeclaration, scopeId, scopeOverrides)
@@ -46,6 +47,7 @@ csiSnapshotRows now (namespace, app, volume) scopes =
   , (field scope "namespace", field scope "app", field scope "volume") == (namespace, app, volume)
   , let state
           | scopePruned scope = "pruned"
+          | any pinHeld (pinsOf owner (fst <$> Map.elems scopes)) = "pinned"
           | isJust recorded = "ready"
           | otherwise = "unfinished"
         created = ((^. #snapshot . #createdAt) <$> recorded) <|> Map.lookup "csi-snapshot.removed.created" (scopeOverrides scope)

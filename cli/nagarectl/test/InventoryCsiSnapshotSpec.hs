@@ -30,6 +30,8 @@ import Nagare.Inventory.Adapters.CsiSnapshots
 import Nagare.Inventory.CollectionPolicy (collectionWaves)
 import Nagare.Inventory.Components.CsiSnapshots (csiDeletingSnapshotClassName, csiDriverName, csiSnapshotClassName, csiSnapshotsScopeId, csiStorageClassId, csiStorageClassName)
 import Nagare.Inventory.CsiEvidence
+import Nagare.Inventory.CsiPin hiding (disks)
+import Nagare.Inventory.CsiPin qualified as Pin
 import Nagare.Inventory.CsiPrune
 import Nagare.Inventory.CsiRecords
 import Nagare.Inventory.CsiRestore
@@ -137,6 +139,61 @@ inventoryCsiSnapshotTests =
         modifyIORef' (cloud run) (#unanswered .~ False)
         resumed run >>= converged
         copies run >>= (@?= 0)
+    , testCase "a pinned snapshot is kept until it is released, and its approval stays for good" $ do
+        run <- deployed []
+        capture run "one" (ExpiresAt later) >>= converged
+        receipt <- receiptFor run "one"
+        pin run "one" receipt >>= converged
+        history <- loadInventoryHistory (store run) >>= expectRight
+        map (^. #status) (csiSnapshotRows start ("personal", "uploads", "data") (Map.map ((,Nothing) . snd) (historyAccepted history))) @?= ["pinned"]
+        expire run
+        prune run "one" >>= refusedWith "is pinned for Forge"
+        change run (RetireScope pinned RetainResources :| []) decideRetirement >>= refusedWith "storage unpin-snapshot releases it"
+        modifyIORef' (cloud run) (#now .~ start)
+        pin run "one" (setAt ["runnerDigest"] (String "another") receipt) >>= refusedWith "one approval for good"
+        unpin run >>= converged
+        kept <- acceptedScope run pinned
+        (pinHeld kept, pinField "approval" kept) @?= (False, Just (digestText (contentDigest (encoded receipt))))
+        pin run "one" receipt >>= refusedWith "one approval for good"
+        expire run
+        prune run "one" >>= converged
+        copies run >>= (@?= 0)
+        acceptedScope run pinned >>= (@?= kept)
+    , testCase "a prune reviewed before the pin deletes nothing after it" $ do
+        run <- deployed []
+        capture run "one" (ExpiresAt later) >>= converged
+        receipt <- receiptFor run "one"
+        expire run
+        reviewed <- pruning run "one"
+        modifyIORef' (cloud run) (#now .~ start)
+        pin run "one" receipt >>= converged
+        expire run
+        applied run reviewed >>= unfinished "a prune under a pin"
+        copies run >>= (@?= 1)
+    , testCase "a receipt for anything but the recorded snapshot is refused" $ do
+        run <- deployed []
+        capture run "one" (ExpiresAt later) >>= converged
+        receipt <- receiptFor run "one"
+        forM_ ["namespace", "snapshot", "uid", "content", "contentUid", "driver", "storageClass", "snapshotClass", "origin", "backing"] $ \name ->
+          pin run "one" (setAt [name] (String "other") receipt) >>= refusedWith ("differ from its evidence: " <> name)
+        pin run "one" (setAt ["restoreBytes"] (Number 1) receipt) >>= refusedWith "differ from its evidence: restoreBytes"
+        pin run "one" (setAt ["expiresAt"] (String "2026-12-25T00:00:00Z") receipt) >>= refusedWith "receipt has expired"
+        pinning run "one" receipt "10G" >>= applied run >>= refusedWith "whole number of GiB"
+    , testCase "anything that may hold a disk made from the snapshot, or an unread list, blocks its release" $ do
+        run <- deployed []
+        capture run "one" (ExpiresAt later) >>= converged
+        receiptFor run "one" >>= pin run "one" >>= converged
+        scope <- acceptedScope run pinned
+        let items found = Just (encoded (object ["items" .= (found :: [Value])]))
+            named name = "metadata" .= object ["name" .= (name :: Text)]
+            source name = object ["dataSource" .= object ["name" .= (name :: Text)]]
+            request name deleted = object ([named name, "spec" .= object ["source" .= ("nagare-snap-uploads-data-one" :: Text)]] <> ["status" .= object ["deleted" .= True] | deleted])
+            clear = PinDependents (items [object [named "other", "spec" .= source "another"]]) (items [request "done" True, object [named "snapshot's own", "spec" .= object []]]) (items [object ["name" .= ("elsewhere" :: Text), "sourceSnapshotId" .= ("99" :: Text)]])
+        pinBlockers scope clear @?= []
+        pinBlockers scope (clear & #claims .~ items [object [named "forge-1", "spec" .= source "nagare-snap-uploads-data-one"]]) @?= ["claim forge-1"]
+        pinBlockers scope (clear & #requests .~ items [request "forge-1" False]) @?= ["unfinished request forge-1"]
+        pinBlockers scope (clear & #disks .~ items [object ["name" .= ("pvc-1" :: Text), "sourceSnapshotId" .= ("2" :: Text)]]) @?= ["disk pvc-1"]
+        pinBlockers scope (PinDependents Nothing (Just "[]") Nothing) @?= ["claims could not be listed", "Kotei's requests could not be read", "Google disks could not be listed"]
     , testCase "retirement and collection never remove a snapshot" $ do
         run <- deployed []
         capture run "one" (ExpiresAt later) >>= converged
@@ -608,8 +665,62 @@ restoring run identity snapshot probe = do
 restore :: Run -> Text -> Text -> Bool -> IO Outcome
 restore run identity snapshot probe = restoring run identity snapshot probe >>= applied run
 
+pinned :: ScopeId
+pinned = ok (mkScopeId Standalone "csi-pin-personal-nagare-snap-uploads-data-one")
+
+-- | What Kotei's publisher writes about one captured snapshot.
+receiptFor :: Run -> Text -> IO Value
+receiptFor run identity = do
+  recorded <- snapshotEvidence run identity
+  let bound = recorded ^. #snapshot
+      sha256 = digestText . contentDigest . TE.encodeUtf8
+  pure $
+    object
+      [ "version" .= (1 :: Int)
+      , "runnerDigest" .= ("runner" :: Text)
+      , "manifest" .= T.replicate 64 "b"
+      , "namespace" .= ("personal" :: Text)
+      , "snapshot" .= ("nagare-snap-uploads-data-" <> identity)
+      , "uid" .= (bound ^. #snapshotUid)
+      , "content" .= (bound ^. #contentName)
+      , "contentUid" .= (bound ^. #contentUid)
+      , "driver" .= csiDriverName
+      , "storageClass" .= csiStorageClassName
+      , "snapshotClass" .= csiSnapshotClassName
+      , "origin" .= sha256 (recorded ^. #source . #volumeHandle)
+      , "backing" .= sha256 (bound ^. #snapshotHandle)
+      , "restoreBytes" .= (bound ^. #restoreBytes)
+      , "expiresAt" .= ("2026-12-26T00:00:00Z" :: Text)
+      ]
+
+encoded :: Value -> ByteString
+encoded = ok . canonicalValue
+
+pinning :: Run -> Text -> Value -> Text -> IO Reviewed
+pinning run identity receipt quantum = do
+  source <- acceptedScope run (snapshotScope identity)
+  recorded <- snapshotEvidence run identity
+  time <- (^. #now) <$> readIORef (cloud run)
+  case compileCsiPinScope CsiPinRequest {receipt = encoded receipt, quantum = quantum, record = recorded, now = time, location = SourceLocation "test" "pin"} source of
+    Left errors -> pure (Left (shown errors))
+    Right (scope, members) -> do
+      modifyIORef' (known run) (Map.union members)
+      savedReview run (ReplaceScope scope :| []) noDecisions
+
+pin :: Run -> Text -> Value -> IO Outcome
+pin run identity receipt = pinning run identity receipt "10Gi" >>= applied run
+
+unpin :: Run -> IO Outcome
+unpin run = do
+  (scope, members) <- ok . releasedPinScope (SourceLocation "test" "unpin") <$> acceptedScope run pinned
+  modifyIORef' (known run) (Map.union members)
+  change run (ReplaceScope scope :| []) noDecisions
+
 prune :: Run -> Text -> IO Outcome
-prune run identity = do
+prune run identity = pruning run identity >>= applied run
+
+pruning :: Run -> Text -> IO Reviewed
+pruning run identity = do
   history <- loadInventoryHistory (store run) >>= expectRight
   now <- (^. #now) <$> readIORef (cloud run)
   recorded <- case Map.lookup (snapshotScope identity) (historyAccepted history) of
@@ -617,7 +728,7 @@ prune run identity = do
     _ -> pure Nothing
   case pruneChanges now history (snapshotScope identity) recorded of
     Left reason -> pure (Left reason)
-    Right changes -> change run changes decidePrune
+    Right changes -> savedReview run changes decidePrune
 
 collectRestore :: Run -> Text -> IO ()
 collectRestore run identity = do
