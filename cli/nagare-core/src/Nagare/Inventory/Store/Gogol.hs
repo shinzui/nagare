@@ -23,7 +23,7 @@ module Nagare.Inventory.Store.Gogol
   )
 where
 
-import Conduit (runConduit, (.|))
+import Conduit (ConduitT, await, runConduit, (.|))
 import Conduit qualified
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (mapConcurrently, race)
@@ -36,7 +36,8 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as LBS
 import Data.Char (isAsciiLower, isControl, isDigit)
-import Data.IORef (modifyIORef', newIORef, readIORef)
+import Data.Conduit (sealConduitT, ($$++))
+import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
 import Data.Int (Int64)
 import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
@@ -52,12 +53,14 @@ import Gogol.Storage.Objects.Get qualified as Get
 import Gogol.Storage.Objects.Insert qualified as Insert
 import Gogol.Storage.Objects.List qualified as List
 import Nagare.Dsl.Prelude
-import Nagare.Inventory.ScheduledStore (StoredObject (..), VersionedObject (..), VersionedReader (..))
+import Nagare.Inventory.ScheduledStore (StoredObject (..), VersionedObject (..), VersionedReader (..), digestFold)
 import Nagare.Inventory.Store.Counters (ObjectClass (..), WireRequest (..), objectClass, traceWire)
 import Nagare.Inventory.Store.ObjectOps
 import Network.HTTP.Client qualified as HTTP
 import Network.HTTP.Client.TLS (tlsManagerSettings)
 import Network.HTTP.Types (statusCode, urlEncode)
+import Streamly.Data.Stream (Stream)
+import Streamly.Data.Stream qualified as Stream
 import System.Directory (getFileSize)
 import System.IO (hClose)
 import System.IO.Temp (withSystemTempFile)
@@ -432,8 +435,9 @@ gogolLocation = location
 -- receiving: it fails after @stallLimit@ microseconds without a byte. Under a
 -- total deadline an archive of a few GB could never be read (IR-68).
 gogolVersionedReader :: Int -> IO StorageEnv -> Text -> Maybe Text -> VersionedReader
-gogolVersionedReader stallLimit environment bucket quota = VersionedReader list readAt
+gogolVersionedReader stallLimit environment bucket quota = VersionedReader list readAt digestAt
   where
+    advancing :: IORef Integer -> IO a -> IO (Maybe a)
     advancing received action = either (const Nothing) Just <$> race watch action
       where
         watch = do
@@ -467,22 +471,34 @@ gogolVersionedReader stallLimit environment bucket quota = VersionedReader list 
           updated <- maybe (Left "backup object update time is missing") Right object.updated
           unless (gen > 0) (Left "backup object generation is invalid")
           pure (VersionedObject name (T.pack (show gen)) (toInteger size) (G.unDateTime updated))
-    readAt key version path = case reads (T.unpack version) of
+    readAt key version path = media key version $ \body -> do
+      runConduit (body .| Conduit.sinkFile path)
+      StoredObject version <$> liftIO (getFileSize path)
+    digestAt key version = media key version (Stream.fold (digestFold version) . fromConduit)
+    -- The body goes to its consumer as it arrives: a backup archive can be
+    -- larger than the lifecycle worker's memory limit (a 999 MiB one
+    -- OOM-killed it at 2Gi).
+    media :: Text -> Text -> (ConduitT () ByteString (Conduit.ResourceT IO) () -> Conduit.ResourceT IO a) -> IO (Either Text a)
+    media key version consume = case reads (T.unpack version) of
       [(gen, "")] | gen > (0 :: Int64) -> do
-        -- Stream the body to the file: a backup archive can be larger than the
-        -- lifecycle worker's memory limit (a 999 MiB one OOM-killed it at 2Gi).
         received <- newIORef (0 :: Integer)
         result <-
-          traced MediaRequest BucketObjects (Just . fromIntegral) . attemptWithin (advancing received) $ do
+          traced MediaRequest BucketObjects (Just . fromIntegral . fst) . attemptWithin (advancing received) $ do
             env <- Env.configure (G.serviceTimeout ?~ 20) <$> environment
             G.runResourceT $ do
               body <- G.download env ((S.newStorageObjectsGet bucket (encodePart key)) {Get.generation = Just gen, Get.userProject = quota})
-              runConduit (body .| Conduit.iterMC (\chunk -> liftIO (modifyIORef' received (+ toInteger (BS.length chunk)))) .| Conduit.sinkFile path)
-              liftIO (getFileSize path)
-        case result of
-          Left _ -> pure (Left "backup object generation could not be downloaded")
-          Right size -> pure (Right (StoredObject version size))
+              consumed <- consume (body .| Conduit.iterMC (\chunk -> liftIO (modifyIORef' received (+ toInteger (BS.length chunk)))))
+              (,consumed) <$> liftIO (readIORef received)
+        pure (either (const (Left "backup object generation could not be downloaded")) (Right . snd) result)
       _ -> pure (Left "backup object generation is invalid")
+
+-- | gogol answers a download as a conduit; everything after it is streamly.
+fromConduit :: (Monad m) => ConduitT () a m () -> Stream m a
+fromConduit = Stream.unfoldrM step . sealConduitT
+  where
+    step source = do
+      (rest, chunk) <- source $$++ await
+      pure ((,rest) <$> chunk)
 
 -- | How long a backup download may receive nothing: the deadline of any other
 -- storage call.

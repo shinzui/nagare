@@ -3,6 +3,8 @@
 -- port-forward; curl receives SigV4 credentials on stdin, never on argv.
 module Nagare.Inventory.ScheduledStore
   ( StoredObject (..)
+  , ObjectDigest (..)
+  , digestFold
   , ListedObject (..)
   , ObjectReader (..)
   , VersionedObject (..)
@@ -21,9 +23,13 @@ module Nagare.Inventory.ScheduledStore
 where
 
 import Control.Exception (IOException, bracket, catch, try)
+import Crypto.Hash (Digest, SHA256, hashFinalize, hashInit, hashUpdate)
+import Crypto.Hash qualified as Hash
 import Data.Aeson (Value (..), eitherDecodeStrict)
 import Data.Aeson.Key qualified as K
 import Data.Aeson.KeyMap qualified as KM
+import Data.ByteString (ByteString)
+import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BC
 import Data.Char (isAlphaNum)
 import Data.Set qualified as Set
@@ -35,6 +41,7 @@ import Data.Time.Format (defaultTimeLocale, parseTimeM)
 import Nagare.Cluster.GcsJob (MinioRef (..))
 import Nagare.Dsl.Prelude
 import Nagare.Inventory.Store.FileIO (readPrivateFile)
+import Streamly.Data.Fold qualified as Fold
 import System.Exit (ExitCode (..))
 import System.IO (Handle, hClose, hGetLine)
 import System.IO.Temp (withSystemTempDirectory)
@@ -56,6 +63,22 @@ data StoredObject = StoredObject
   , storedLength :: !Integer
   }
   deriving stock (Eq, Show)
+
+-- | What an object version's bytes came to, once all of them were read.
+data ObjectDigest = ObjectDigest
+  { stored :: !StoredObject
+  , sha256 :: !Text
+  }
+  deriving stock (Eq, Show, Generic)
+
+-- | The length and checksum of the version named, from its body's chunks. It
+-- keeps a counter and a hash state, whatever the body's size.
+digestFold :: (Monad m) => Text -> Fold.Fold m ByteString ObjectDigest
+digestFold version = Fold.teeWith digest size hashed
+  where
+    digest total hash = ObjectDigest (StoredObject version total) (T.pack (show hash))
+    size = Fold.foldl' (\total chunk -> total + toInteger (BS.length chunk)) 0
+    hashed = (hashFinalize :: Hash.Context SHA256 -> Digest SHA256) <$> Fold.foldl' hashUpdate hashInit
 
 data ListedObject = ListedObject
   { listedKey :: !Text
@@ -80,11 +103,14 @@ data VersionedObject = VersionedObject
   deriving stock (Eq, Show)
 
 -- | In-process reads of one backup bucket (EP-233): a complete listing of
--- the live versions under a bucket-relative prefix, and a read of one exact
+-- the live versions under a bucket-relative prefix, and reads of one exact
 -- version whose response names the version it returned. No subprocess runs.
+-- An archive can be larger than any scratch volume, so it is only digested,
+-- as its bytes arrive; 'readVersionToFile' is for receipts.
 data VersionedReader = VersionedReader
   { listLiveVersions :: !(Text -> IO (Either Text [VersionedObject]))
   , readVersionToFile :: !(Text -> Text -> FilePath -> IO (Either Text StoredObject))
+  , digestVersion :: !(Text -> Text -> IO (Either Text ObjectDigest))
   }
 
 -- | The callback must consume files before returning; the port-forward and

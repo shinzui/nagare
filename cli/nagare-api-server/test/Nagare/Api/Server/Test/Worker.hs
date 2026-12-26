@@ -64,7 +64,7 @@ workerTests =
         world <- newWorld
         commit world [deploy "a"] []
         stopping <- newEmptyMVar
-        let failingBackups = BackupAccess (MinioBackend (MinioRef "http://minio:9000" "b" "s")) (VersionedReader (\_ -> pure (Left "injected listing failure")) (\_ _ _ -> pure (Left "unused"))) "s3://b/" (\_ -> pure (Left "unused"))
+        let failingBackups = BackupAccess (MinioBackend (MinioRef "http://minio:9000" "b" "s")) (VersionedReader (\_ -> pure (Left "injected listing failure")) (\_ _ _ -> pure (Left "unused")) (\_ _ -> pure (Left "unused"))) "s3://b/" (\_ -> pure (Left "unused"))
         config <- (\c -> c & #backups ?~ failingBackups & #stopping .~ stopping) <$> configOf world Nothing
         -- Collection was never activated: every receipt cycle fails.
         _ <- activateFresh (config & #backups .~ Nothing)
@@ -388,4 +388,4 @@ storedReview n =
 
 -- | Backups enabled, over an empty bucket.
 emptyBackups :: BackupAccess
-emptyBackups = BackupAccess (MinioBackend (MinioRef "http://minio:9000" "b" "s")) (VersionedReader (\_ -> pure (Right [])) (\_ _ _ -> pure (Left "unused"))) "s3://b/" (\_ -> pure (Left "unused"))
+emptyBackups = BackupAccess (MinioBackend (MinioRef "http://minio:9000" "b" "s")) (VersionedReader (\_ -> pure (Right [])) (\_ _ _ -> pure (Left "unused")) (\_ _ -> pure (Left "unused"))) "s3://b/" (\_ -> pure (Left "unused"))

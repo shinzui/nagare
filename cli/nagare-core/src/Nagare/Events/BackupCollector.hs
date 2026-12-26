@@ -75,7 +75,7 @@ import Nagare.Inventory.Backup (ScheduledBackupReceipt (..), ScheduledReceiptExp
 import Nagare.Inventory.BackupChain (resolveChainWith)
 import Nagare.Inventory.BackupFreshness (BackupFreshness (..), RecoveryPointObjective (..), backupFreshness)
 import Nagare.Inventory.ScheduledReceipt
-import Nagare.Inventory.ScheduledStore (StoredObject, VersionedObject (..), VersionedReader (..))
+import Nagare.Inventory.ScheduledStore (ObjectDigest, StoredObject, VersionedObject (..), VersionedReader (..))
 import Nagare.Resource.Types
 
 -- | Why a run did not verify: for good, for a reason a later cycle may clear
@@ -399,7 +399,7 @@ collectOnce store binding ops budget schedules = do
                 }
         Just (Left failed) -> pure (Left failed)
         Nothing -> pure (Left (RunFailure (RetryableFailure "the signing key was not read") "the signing key cannot be read"))
-    readArchive byKey run' checked = either (Failed . archiveFailure) verifiedRun <$> verifyCheckedArchiveAt (readAt ops) checked
+    readArchive byKey run' checked = either (Failed . archiveFailure) verifiedRun <$> verifyCheckedArchiveAt (digestAt ops) checked
       where
         verifiedRun evidence = Verified (VerifiedRun evidence (versionedModified . (^. #receipt) <$> Map.lookup (runKey run') byKey))
     -- EP-288: each schedule's newest verified point counts only when every
@@ -508,9 +508,14 @@ address :: CollectorOps -> Text -> Text
 address ops key = ops ^. #bucketAddress <> key
 
 readAt :: CollectorOps -> Text -> Text -> FilePath -> IO (Either Text StoredObject)
-readAt ops fullAddress version path = case T.stripPrefix (ops ^. #bucketAddress) fullAddress of
-  Just key -> readVersionToFile (ops ^. #objects) key version path
-  Nothing -> pure (Left "a receipt names an object outside the backup bucket")
+readAt ops fullAddress version path = withinBucket ops fullAddress (\key -> readVersionToFile (ops ^. #objects) key version path)
+
+digestAt :: CollectorOps -> Text -> Text -> IO (Either Text ObjectDigest)
+digestAt ops fullAddress version = withinBucket ops fullAddress (\key -> digestVersion (ops ^. #objects) key version)
+
+withinBucket :: CollectorOps -> Text -> (Text -> IO (Either Text a)) -> IO (Either Text a)
+withinBucket ops fullAddress continue =
+  maybe (pure (Left "a receipt names an object outside the backup bucket")) continue (T.stripPrefix (ops ^. #bucketAddress) fullAddress)
 
 -- | Every live object under the schedules' key-space roots, one complete
 -- listing per root.

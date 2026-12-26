@@ -11,7 +11,7 @@ module Nagare.Inventory.Store.S3
   , S3Response (..)
   , S3Transport
   , s3HttpTransport
-  , S3Download
+  , S3Download (..)
   , s3HttpDownload
   , s3ObjectOps
   , s3ObjectOpsWith
@@ -46,11 +46,12 @@ import Data.Text.Encoding qualified as TE
 import Data.Time (UTCTime, defaultTimeLocale, formatTime, getCurrentTime)
 import Data.Time.Format (parseTimeM)
 import Nagare.Dsl.Prelude
-import Nagare.Inventory.ScheduledStore (StoredObject (..), VersionedObject (..), VersionedReader (..))
+import Nagare.Inventory.ScheduledStore (StoredObject (..), VersionedObject (..), VersionedReader (..), digestFold)
 import Nagare.Inventory.Store.ObjectOps
 import Network.HTTP.Client qualified as HTTP
 import Network.HTTP.Types (Method, methodGet, methodPut, statusCode)
 import Streamly.Data.Fold qualified as Fold
+import Streamly.Data.Stream (Stream)
 import Streamly.Data.Stream qualified as Stream
 import System.IO (IOMode (WriteMode), withBinaryFile)
 import System.Posix.Files (fileMode, getFileStatus)
@@ -180,30 +181,25 @@ s3HttpTransport reach credentials = do
         pure (first requestFailure result)
 
 -- | One signed GET whose body, once its status and lower-cased headers are
--- accepted, goes to a file as it arrives: the bytes written, or why nothing
--- or not all of it was. A refused answer's body is not read.
-type S3Download = Text -> [(Text, Text)] -> (Int -> [(ByteString, ByteString)] -> Either Text FilePath) -> IO (Either Text Integer)
+-- accepted, goes to a consumer as it arrives: what that made of the whole
+-- body, or why it was not read. A refused answer's body is not read.
+newtype S3Download = S3Download
+  { download :: forall a. Text -> [(Text, Text)] -> (Int -> [(ByteString, ByteString)] -> Either Text (Stream IO ByteString -> IO (Either Text a))) -> IO (Either Text a)
+  }
 
 -- | 'S3Download' over HTTP. A backup archive can be larger than the
 -- lifecycle worker's memory limit, so its body is never held whole (EP-281).
 s3HttpDownload :: IO (Either Text (Text, Text)) -> S3Credentials -> IO S3Download
 s3HttpDownload reach credentials = do
   manager <- s3Manager
-  pure $ \path query accept ->
+  pure $ S3Download $ \path query accept ->
     signedRequest reach credentials methodGet path query [] "" >>= \case
       Left reason -> pure (Left reason)
       Right prepared -> do
         result <- try $ HTTP.withResponse prepared manager $ \response ->
           case accept (statusCode (HTTP.responseStatus response)) (foldedHeaders response) of
             Left reason -> pure (Left reason)
-            Right file -> do
-              -- A connection lost mid-body is an HTTP exception, answered
-              -- below; only the scratch file's own failure is caught here.
-              written <- try $ withBinaryFile file WriteMode $ \handle ->
-                Stream.fold
-                  (Fold.foldlM' (\total chunk -> BS.hPut handle chunk >> pure (total + toInteger (BS.length chunk))) (pure 0))
-                  (Stream.takeWhile (not . BS.null) (Stream.repeatM (HTTP.brRead (HTTP.responseBody response))))
-              pure (first (\(_ :: IOException) -> "an object version could not be written to scratch") written)
+            Right consume -> consume (Stream.takeWhile (not . BS.null) (Stream.repeatM (HTTP.brRead (HTTP.responseBody response))))
         pure (either (Left . requestFailure) id result)
 
 s3Manager :: IO HTTP.Manager
@@ -350,10 +346,9 @@ listedKeys body
 -- | In-process reads of a versioned backup bucket (EP-233): the live
 -- versions under a prefix through paginated ListObjectVersions, and an
 -- exact-version GET whose @x-amz-version-id@ must name the version asked
--- for. A failed or partial answer is an error, never an empty listing. The
--- version's body streams to its scratch file.
+-- for. A failed or partial answer is an error, never an empty listing.
 s3VersionedReader :: S3Transport -> S3Download -> Text -> VersionedReader
-s3VersionedReader request download bucket = VersionedReader list readAt
+s3VersionedReader request (S3Download get) bucket = VersionedReader list readAt digestAt
   where
     list prefix = go (0 :: Int) Nothing []
       where
@@ -373,13 +368,21 @@ s3VersionedReader request download bucket = VersionedReader list readAt
                   Left reason -> pure (Left reason)
                   Right (entries, next) -> maybe (pure (Right (acc <> entries))) (\m -> go (pages + 1) (Just m) (acc <> entries)) next
                 Right (S3Response status _ _) -> pure (Left ("object store version listing answered " <> T.pack (show status)))
-    readAt key version path = do
-      let accept status headers
-            | status /= 200 = Left ("object store version read answered " <> T.pack (show status))
-            | lookup "x-amz-version-id" headers /= Just (TE.encodeUtf8 version) = Left "object store answered another object version"
-            | otherwise = Right path
-      written <- download ("/" <> bucket <> "/" <> key) [("versionId", version)] accept
-      pure (StoredObject version <$> written)
+    readAt key version path = fmap (StoredObject version) <$> exactly key version (writeScratch path)
+    digestAt key version = exactly key version (fmap Right . Stream.fold (digestFold version))
+    exactly :: Text -> Text -> (Stream IO ByteString -> IO (Either Text a)) -> IO (Either Text a)
+    exactly key version consume = get ("/" <> bucket <> "/" <> key) [("versionId", version)] accept
+      where
+        accept status headers
+          | status /= 200 = Left ("object store version read answered " <> T.pack (show status))
+          | lookup "x-amz-version-id" headers /= Just (TE.encodeUtf8 version) = Left "object store answered another object version"
+          | otherwise = Right consume
+    -- A connection lost mid-body is an HTTP exception, which the download
+    -- answers; only the scratch file's own failure is caught here.
+    writeScratch path body = do
+      written <- try $ withBinaryFile path WriteMode $ \handle ->
+        Stream.fold (Fold.foldlM' (\total chunk -> BS.hPut handle chunk >> pure (total + toInteger (BS.length chunk))) (pure 0)) body
+      pure (first (\(_ :: IOException) -> "an object version could not be written to scratch") written)
 
 -- | The live versions of one ListObjectVersions page under @prefix@, and the
 -- markers of the next page. A key whose latest entry is a delete marker is

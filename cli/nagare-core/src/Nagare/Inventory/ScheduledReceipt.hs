@@ -4,14 +4,11 @@
 module Nagare.Inventory.ScheduledReceipt
   ( ScheduledReceiptEvidence (..)
   , inspectScheduledReceipt
-  , inspectScheduledReceiptAt
   , ListedRun (..)
   , CheckedReceipt
   , ReceiptProblem (..)
-  , receiptProblemText
   , checkScheduledReceiptAt
   , ArchiveProblem (..)
-  , archiveProblemText
   , verifyCheckedArchiveAt
   , verifyAcceptedScheduledReceipt
   , verifyAcceptedScheduledReceiptPoint
@@ -43,7 +40,7 @@ import Nagare.Inventory.Backup
 import Nagare.Inventory.BackupChain (ChainLink (..), ChainRun (..))
 import Nagare.Inventory.BackupReceipt (ReceiptRefusal (..), authenticatedReceiptChain, authenticatedReceiptMetadata, checkScheduledBackupReceipt, receiptRefusalText)
 import Nagare.Inventory.Digest (contentDigest)
-import Nagare.Inventory.ScheduledStore (ObjectReader (..), StoredObject (..))
+import Nagare.Inventory.ScheduledStore (ObjectDigest (..), ObjectReader (..), StoredObject (..))
 import Nagare.Resource.Inventory (ScopeDeclaration, scopeOverrides)
 import Nagare.Resource.Types (ContentDigest, mkContentDigest, physicalIdentityText)
 import System.Directory (getFileSize)
@@ -187,27 +184,6 @@ inspectScheduledReceipt reader expectation backupId signingKey =
                                     , scheduledReceiptDigest = contentDigest receiptBytes
                                     }
 
--- | Verify one run at the exact receipt and archive versions a listing
--- named (EP-233): each version is read once, by a reader whose response
--- names the version it returned, and checked exactly as
--- 'inspectScheduledReceipt' checks it. The receipt is authenticated before
--- the archive is downloaded, so an unauthenticated receipt costs no archive
--- bytes.
-inspectScheduledReceiptAt ::
-  (Text -> Text -> FilePath -> IO (Either Text StoredObject)) ->
-  ScheduledReceiptExpectation ->
-  Text ->
-  Text ->
-  Text ->
-  Text ->
-  IO (Either Text ScheduledReceiptEvidence)
-inspectScheduledReceiptAt readAt expectation backupId signingKey receiptVersion objectVersion = do
-  let objectAddress = scheduledObjectPrefix expectation <> backupId <> "." <> scheduledFormat expectation
-  checked <- checkScheduledReceiptAt readAt [expectation] signingKey (ListedRun backupId objectAddress objectVersion receiptVersion)
-  case checked of
-    Left problem -> pure (Left (receiptProblemText problem))
-    Right receipt -> first archiveProblemText <$> verifyCheckedArchiveAt readAt receipt
-
 -- | One run as a listing names it: its archive's address and the exact
 -- versions of the archive and of the receipt beside it.
 data ListedRun = ListedRun
@@ -242,13 +218,6 @@ data ReceiptProblem
     -- revision accepted later may.
     MetadataUnresolved !Text
   deriving stock (Eq, Show)
-
-receiptProblemText :: ReceiptProblem -> Text
-receiptProblemText = \case
-  ReceiptUnreadable reason -> reason
-  ReceiptRefused reason -> reason
-  MetadataContradicted reason -> reason
-  MetadataUnresolved reason -> reason
 
 -- | Read a listed run's receipt once, at its exact version, and match its
 -- bytes against every accepted revision that writes the listed address. No
@@ -299,43 +268,32 @@ data ArchiveProblem
     ArchiveRefused !Text
   deriving stock (Eq, Show)
 
-archiveProblemText :: ArchiveProblem -> Text
-archiveProblemText = \case
-  ArchiveUnreadable reason -> reason
-  ArchiveRefused reason -> reason
-
--- | Stream a checked receipt's archive to a temporary file at its exact
--- listed version and compare its version, length and checksum. Only this
--- yields evidence of a run.
+-- | Digest a checked receipt's archive at its exact listed version, as its
+-- bytes arrive, and compare its version and checksum. None of it is stored,
+-- so an archive of any size is verified. Only this yields evidence of a run.
 verifyCheckedArchiveAt ::
-  (Text -> Text -> FilePath -> IO (Either Text StoredObject)) ->
+  (Text -> Text -> IO (Either Text ObjectDigest)) ->
   CheckedReceipt ->
   IO (Either ArchiveProblem ScheduledReceiptEvidence)
-verifyCheckedArchiveAt readAt checked =
-  withSystemTempDirectory "nagare-scheduled-archive" $ \scratch -> do
-    let path = scratch <> "/object"
-        version = checked ^. #listed . #objectVersion
-    objectRead <- readAt (checked ^. #listed . #objectAddress) version path
-    case objectRead of
-      Left reason -> pure (Left (ArchiveUnreadable reason))
-      Right info -> do
-        size <- getFileSize path
-        hash <- sha256File path
-        pure $
-          if storedVersion info /= version
-            || storedLength info /= size
-            || hash /= scheduledSha256 (checked ^. #receipt)
-            then Left (ArchiveRefused "scheduled backup version, length, or checksum changed")
-            else
-              Right
-                ScheduledReceiptEvidence
-                  { scheduledReceipt = checked ^. #receipt
-                  , scheduledObjectVersion = version
-                  , scheduledReceiptVersion = checked ^. #listed . #receiptVersion
-                  , scheduledObjectLength = size
-                  , scheduledReceiptLength = checked ^. #receiptLength
-                  , scheduledReceiptDigest = checked ^. #receiptDigest
-                  }
+verifyCheckedArchiveAt digestAt checked = do
+  archiveRead <- digestAt (checked ^. #listed . #objectAddress) version
+  pure $ case archiveRead of
+    Left reason -> Left (ArchiveUnreadable reason)
+    Right digest
+      | storedVersion (digest ^. #stored) /= version || digest ^. #sha256 /= scheduledSha256 (checked ^. #receipt) ->
+          Left (ArchiveRefused "scheduled backup version, length, or checksum changed")
+      | otherwise ->
+          Right
+            ScheduledReceiptEvidence
+              { scheduledReceipt = checked ^. #receipt
+              , scheduledObjectVersion = version
+              , scheduledReceiptVersion = checked ^. #listed . #receiptVersion
+              , scheduledObjectLength = storedLength (digest ^. #stored)
+              , scheduledReceiptLength = checked ^. #receiptLength
+              , scheduledReceiptDigest = checked ^. #receiptDigest
+              }
+  where
+    version = checked ^. #listed . #objectVersion
 
 -- | Accepted history already bound the signing and source proof at ingestion.
 -- Recheck its exact current provider versions and bytes without requiring an

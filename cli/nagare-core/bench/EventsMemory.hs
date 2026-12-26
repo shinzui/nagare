@@ -52,7 +52,7 @@ import Nagare.Events.Store (filesystemObjectOps, newFeedStore)
 import Nagare.Inventory.Backup (scheduledReceiptExpectationFromCronJob)
 import Nagare.Inventory.BackupFreshness (RecoveryPointObjective (HourlyRecoveryPoint))
 import Nagare.Inventory.ScheduledStore (VersionedReader)
-import Nagare.Inventory.Store.Gogol (newGogolVersionedReaderWithToken)
+import Nagare.Inventory.Store.Gogol (mediaStallLimit, newGogolVersionedReaderWithToken)
 import Nagare.Inventory.Store.S3 (S3Credentials (..), s3HttpDownload, s3HttpTransport, s3VersionedReader)
 import Nagare.Resource.Types
 import Nagare.Resource.Wire (canonicalValue)
@@ -126,7 +126,7 @@ main = do
 readerFor :: String -> Int -> IO VersionedReader
 readerFor provider port
   | provider == "gcs" =
-      newGogolVersionedReaderWithToken (pure "fixture-token") (Env.override (S.storageService & G.serviceHost .~ "127.0.0.1" & G.servicePort .~ port & G.serviceSecure .~ False)) "nagare-backups" Nothing
+      newGogolVersionedReaderWithToken mediaStallLimit (pure "fixture-token") (Env.override (S.storageService & G.serviceHost .~ "127.0.0.1" & G.servicePort .~ port & G.serviceSecure .~ False)) "nagare-backups" Nothing
   | otherwise = do
       let endpoint = "127.0.0.1:" <> T.pack (show port)
           reach = pure (Right ("http://" <> endpoint, endpoint))
@@ -264,6 +264,8 @@ scheduleFor i =
     , label = "personal/" <> database
     , owner
     , schedule = ok (mkResourceId ("platform:database-" <> database <> "/" <> database <> "/cronjob"))
+    , graded = True
+    , unusable = []
     , keyPrefix = "databases/" <> database <> "/"
     , objectPrefix = "s3://nagare-backups/databases/" <> database <> "/"
     , expectations = [ok (scheduledReceiptExpectationFromCronJob backend "personal" database statefulIncarnation claimIncarnation (cronNative database))]

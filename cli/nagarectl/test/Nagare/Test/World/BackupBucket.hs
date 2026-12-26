@@ -73,7 +73,7 @@ module Nagare.Test.World.BackupBucket
   )
 where
 
-import Crypto.Hash (SHA256)
+import Crypto.Hash (Digest, SHA256, hash)
 import Crypto.MAC.HMAC (HMAC, hmac, hmacGetDigest)
 import Data.Aeson qualified as Aeson
 import Data.Aeson.Key qualified as Key
@@ -106,7 +106,7 @@ import Nagare.Inventory.Backup (ScheduledReceiptExpectation (..), scheduledRecei
 import Nagare.Inventory.BackupFreshness (RecoveryPointObjective (..))
 import Nagare.Inventory.BackupReceipt (scheduledAppDatabaseReceiptExpectationFromCronJob)
 import Nagare.Inventory.Digest (contentDigest)
-import Nagare.Inventory.ScheduledStore (StoredObject (..), VersionedObject (..), VersionedReader (..))
+import Nagare.Inventory.ScheduledStore (ObjectDigest (..), StoredObject (..), VersionedObject (..), VersionedReader (..))
 import Nagare.Inventory.Store (InventoryStore, initializeStore, newObjectStore)
 import Nagare.Inventory.Store.ObjectOps
 import Nagare.Resource.Types
@@ -223,7 +223,7 @@ armFault world key landing count = writeIORef (world ^. #fault) (Just (key, land
 ops :: World -> CollectorOps
 ops world =
   CollectorOps
-    { objects = VersionedReader (listLive world) (readAt world)
+    { objects = VersionedReader (listLive world) (readAt world) (digestAt world)
     , bucketAddress = "s3://nagare-backups/"
     , signingKey = \_ -> Right . (,) signingKeyHex <$> readIORef (world ^. #secretUid)
     , clock = readIORef (world ^. #now)
@@ -242,17 +242,25 @@ listLive world prefix = do
       modifyIORef' (world ^. #lists) (+ max 1 ((length live + 999) `div` 1000))
       pure (Right live)
 
+-- | Only receipts fit on this worker's scratch volume.
 readAt :: World -> Text -> Text -> FilePath -> IO (Either Text StoredObject)
-readAt world key version path = do
+readAt world key version path
+  | ".receipt.json" `T.isSuffixOf` key = exactBytes world key version >>= traverse (\bytes -> StoredObject version (toInteger (BS.length bytes)) <$ BS.writeFile path bytes)
+  | otherwise = pure (Left "an archive does not fit the scratch volume")
+
+digestAt :: World -> Text -> Text -> IO (Either Text ObjectDigest)
+digestAt world key version = fmap digested <$> exactBytes world key version
+  where
+    digested bytes = ObjectDigest (StoredObject version (toInteger (BS.length bytes))) (T.pack (show (hash bytes :: Digest SHA256)))
+
+exactBytes :: World -> Text -> Text -> IO (Either Text ByteString)
+exactBytes world key version = do
   objects' <- readIORef (world ^. #bucket)
   atomicModifyIORef' (world ^. #readsOf) (\seen -> (Map.insertWith (+) (key, version) 1 seen, ()))
   refused <- ($ key) <$> readIORef (world ^. #unreadable)
   case [bytes | (v, bytes, _) <- Map.findWithDefault [] key objects', v == version] of
     _ | refused -> pure (Left "injected read failure")
-    [bytes] -> do
-      BS.writeFile path bytes
-      atomicModifyIORef' (world ^. #downloaded) (\n -> (n + BS.length bytes, ()))
-      pure (Right (StoredObject version (toInteger (BS.length bytes))))
+    [bytes] -> Right bytes <$ atomicModifyIORef' (world ^. #downloaded) (\n -> (n + BS.length bytes, ()))
     _ -> pure (Left "no such object version")
 
 putObjectAt :: World -> Text -> ByteString -> UTCTime -> IO ()
