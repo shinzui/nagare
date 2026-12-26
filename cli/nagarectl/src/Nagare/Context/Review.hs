@@ -12,6 +12,7 @@ module Nagare.Context.Review
   , profileReviewOriginal
   , profileReviewReplacement
   , profileReviewLocalRoot
+  , profileReviewWithheld
   , profileRemovalMarker
   , saveProfileReview
   , applyProfileReview
@@ -25,9 +26,11 @@ import Data.Aeson (ToJSON (toJSON), eitherDecodeStrict', object, withObject, (.:
 import Data.Aeson.Types (parseEither)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
+import Data.Char (isAlphaNum, isAscii, isControl)
 import Data.Foldable (for_)
 import Data.Generics.Labels ()
 import Data.Map.Strict qualified as Map
+import Data.Maybe (mapMaybe)
 import Data.Set qualified as Set
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
@@ -101,6 +104,10 @@ profileReviewReplacement = replacement
 profileReviewLocalRoot :: ProfileReview -> Maybe FilePath
 profileReviewLocalRoot = localHistoryRoot
 
+-- | The settings Nagare does not know, whose values the review leaves out.
+profileReviewWithheld :: ProfileReview -> [Text]
+profileReviewWithheld review = [T.pack key | line <- T.lines (original review), Just (key, _) <- [foreignSetting line]]
+
 profileReviewBytes :: ProfileReview -> Either Text ByteString
 profileReviewBytes = canonicalValue . toJSON
 
@@ -113,12 +120,54 @@ renderProfileReplacement = renderProfileReplacementPreserving ""
 -- Keep their exact values even though TargetProfile does not model them.
 renderProfileReplacementPreserving :: Text -> TargetProfile -> Either Text Text
 renderProfileReplacementPreserving originalProfile profile = do
-  let fields = Map.toAscList (Map.union (transportFields originalProfile) (parseContextEnv (renderTargetEnv profile)))
+  let kept = [line | line <- T.lines originalProfile, isJust (foreignSetting line)]
+      fields = Map.toAscList (Map.union (transportFields originalProfile) (parseContextEnv (renderTargetEnv profile)))
   for_ fields $ \(_, value) ->
     unless
       (not (T.any (`elem` ("'\n\r\0" :: String)) value))
       (Left "context values cannot contain apostrophes, line breaks or NUL")
-  pure (T.unlines ["export " <> T.pack key <> "='" <> value <> "'" | (key, value) <- fields])
+  pure (T.unlines (["export " <> T.pack key <> "='" <> value <> "'" | (key, value) <- fields] <> kept))
+
+-- | A setting another program keeps in the profile, with its value as written. A name in
+-- Nagare's own namespaces is never foreign: it is a typo or a newer release's field.
+foreignSetting :: Text -> Maybe (String, Text)
+foreignSetting line = case Map.toList (parseContextEnv line) of
+  [(key, _)]
+    | not (any (`T.isPrefixOf` T.pack key) ["NAGARE_", "CLOUDSDK_", "NIX_BUILDER_", "PULUMI_"]) ->
+        Just (key, T.drop 1 (T.dropWhile (/= '=') line))
+  _ -> Nothing
+
+-- | Its value may be a credential, so a review records a fingerprint in its place, salted
+-- with the request. Every other line stays as it is.
+withhold :: Text -> Text -> Text
+withhold request = mapLines $ \line -> case foreignSetting line of
+  Just (key, _) -> "export " <> T.pack key <> "='withheld:" <> digestText (contentDigest (TE.encodeUtf8 (request <> "\n" <> line))) <> "'"
+  Nothing -> line
+
+withholdBytes :: ProfileReview -> ByteString -> ByteString
+withholdBytes review bytes = either (const bytes) (TE.encodeUtf8 . withhold (requestId review)) (TE.decodeUtf8' bytes)
+
+-- | Put the lines of the profile being replaced back where the review withheld them.
+returnWithheld :: ProfileReview -> ByteString -> Text -> Text
+returnWithheld review current = mapLines (\line -> Map.findWithDefault line line known)
+  where
+    known = Map.fromList [(withhold (requestId review) line, line) | Right text <- [TE.decodeUtf8' current], line <- T.splitOn "\n" text, isJust (foreignSetting line)]
+
+mapLines :: (Text -> Text) -> Text -> Text
+mapLines change = T.intercalate "\n" . map change . T.splitOn "\n"
+
+-- | One plain assignment on one line: a value that continued, or ran a command, would leave
+-- part of itself in the review or change what the profile does.
+plainAssignment :: (String, Text) -> Bool
+plainAssignment (key, value) =
+  not (null key)
+    && all (\char -> isAscii char && (isAlphaNum char || char == '_')) key
+    && not (T.any isControl value)
+    && (T.all (\char -> isAscii char && (isAlphaNum char || char `elem` ("_-./:,@%+=" :: String))) value || quoted '\'' "" || quoted '"' "\\$`")
+  where
+    quoted mark special = case T.stripPrefix (T.singleton mark) value >>= T.stripSuffix (T.singleton mark) of
+      Just inner -> not (T.any (`elem` (mark : special)) inner)
+      Nothing -> False
 
 transportKeys :: Set.Set String
 transportKeys =
@@ -139,7 +188,9 @@ newProfileRequest = digestText . contentDigest <$> (getRandomBytes 32 :: IO Byte
 
 prepareProfileReview :: Text -> ContextName -> FilePath -> Text -> Maybe Text -> Maybe FilePath -> HeadManifest -> Either Text ProfileReview
 prepareProfileReview request name location before after selectedRoot headValue = do
-  let review = ProfileReview 1 request (contextNameText name) location before after selectedRoot headValue
+  for_ (T.lines before) $ \line -> for_ (foreignSetting line) $ \setting ->
+    unless (plainAssignment setting) (Left ("context setting " <> T.pack (fst setting) <> " is not one plain assignment; keep it outside the profile"))
+  let review = ProfileReview 1 request (contextNameText name) location (withhold request before) (withhold request <$> after) selectedRoot headValue
   validate review
   pure review
 
@@ -194,10 +245,17 @@ validate review = do
     _ -> pure ()
 
   let originalFields = parseContextEnv (original review)
-      allowedFields = Map.keysSet (parseContextEnv (renderTargetEnv (profileReviewOriginal review))) `Set.union` transportKeys
+      foreignSettings = mapMaybe foreignSetting (T.lines (original review))
+      allowedFields = Set.fromList (map fst foreignSettings) `Set.union` Map.keysSet (parseContextEnv (renderTargetEnv (profileReviewOriginal review))) `Set.union` transportKeys
   unless
     (Map.keysSet originalFields `Set.isSubsetOf` allowedFields)
     (Left "context review refuses unrecognized profile fields; keep credentials outside the profile")
+  unless
+    (all (("'withheld:" `T.isPrefixOf`) . snd) foreignSettings)
+    (Left "context review records the value of a setting Nagare does not know")
+  when
+    (isNothing (replacement review) && not (null foreignSettings))
+    (Left "context removal cannot restore settings whose values it does not record; move them outside the profile first")
   for_ (replacement review) $ \next -> do
     let before = profileReviewOriginal review
         after = profileFromContextMap (parseContextEnv next)
@@ -276,8 +334,9 @@ applyProfileReview location observe review = withProfileLock location $ do
     then pure ()
     else do
       begun <- exactOptional intent bytes
-      current <- readOptional target
-      let before = Just (TE.encodeUtf8 (original review))
+      live <- readOptional target
+      let current = withholdBytes review <$> live
+          before = Just (TE.encodeUtf8 (original review))
           after = TE.encodeUtf8 <$> replacement review
       if begun && current == after
         then do
@@ -292,12 +351,12 @@ applyProfileReview location observe review = withProfileLock location $ do
           when (isJust marker) (fail "context has retained removal authority; restore it before another change")
           publishExact intent bytes
           case after of
-            Just value -> writeProfile location target value
+            Just _ -> writeProfile location target (maybe "" (TE.encodeUtf8 . returnWithheld review (fromMaybe "" live)) (replacement review))
             Nothing -> do
               -- Publish authority before unlink: recovery can prove either side.
               publishExact (profileRemovalMarker location) bytes
               durableRemove location
-          observed <- readOptional target
+          observed <- fmap (withholdBytes review) <$> readOptional target
           unless (observed == after) (fail "context after-state differs; inspect the original review")
           publishExact complete bytes
 

@@ -1405,7 +1405,9 @@ refuse; inventory store migration retains its separate authority protocol.
 Replacement profiles contain only canonical single-quoted exports. The decoder
 rejects extra commands, unrecognized fields and values the profile parser cannot
 round-trip safely; shell substitution remains literal data. Historical original
-bytes stay exact for restoration.
+bytes stay exact for restoration. A setting outside Nagare's own namespaces (amended
+2026-12-26) keeps its line, and the review records its name and a salted fingerprint in
+place of its value, which may be a credential; such a profile cannot be removed by review.
 
 Local control serializes through a process lock and retains an immutable intent,
 completion receipt and original profile. File and directory synchronization order

@@ -97,6 +97,40 @@ contextReviewTests =
           applyProfileReview path observe removal >>= (@?= Right ())
           restoreProfileReview path observe removal >>= (@?= Right ())
           BS.readFile path >>= (@?= TE.encodeUtf8 after)
+    , testCase "settings of other programs keep their lines, and the review never holds their values" $
+        withSystemTempDirectory "context-foreign-settings" $ \root -> do
+          let path = root </> "fixture.env"
+              settings = ["export PORTAL_SWITCH=true", "MEIBO_TOKEN='hunter two'"]
+              before = original <> T.unlines settings
+              edited = T.replace "hunter two" "hunter three" before
+          after <- right (renderProfileReplacementPreserving before (profileFromContextMap (parseContextEnv updated)))
+          plan <- right (prepareProfileReviewAt name path before (Just after) headValue)
+          profileReviewWithheld plan @?= ["PORTAL_SWITCH", "MEIBO_TOKEN"]
+          bytes <- right (profileReviewBytes plan)
+          assertBool "a value was recorded" (not ("hunter" `BS.isInfixOf` bytes))
+          decoded <- right (decodeProfileReview bytes)
+          BS.writeFile path (TE.encodeUtf8 edited)
+          applyProfileReview path observe decoded >>= assertBool "a changed setting was accepted" . isLeft
+          BS.readFile path >>= (@?= TE.encodeUtf8 edited)
+          BS.writeFile path (TE.encodeUtf8 before)
+          applyProfileReview path observe decoded >>= (@?= Right ())
+          BS.readFile path >>= (@?= TE.encodeUtf8 (updated <> T.unlines settings))
+          removeFile (path <> ".reviews" </> T.unpack (digestText (contentDigest bytes)) </> "completed")
+          applyProfileReview path (const (pure (Left "history unavailable after local effect"))) decoded >>= (@?= Right ())
+    , testCase "a setting that cannot be left out safely is refused" $ do
+        let refused label line = do
+              let before = original <> line <> "\n"
+              after <- right (renderProfileReplacementPreserving before (profileFromContextMap (parseContextEnv updated)))
+              assertBool label (isLeft (prepareProfileReviewAt name "/fixture.env" before (Just after) headValue))
+        refused "an unknown Nagare field" "export NAGARE_MISSPELT=1"
+        refused "a value continued on the next line" "export PORTAL_KEY='first\nsecond'"
+        refused "a command" "export PORTAL_KEY=$(cat key)"
+        refused "a second command" "export PORTAL_KEY=1; exit 9"
+        let before = original <> "export PORTAL_SWITCH=true\n"
+        after <- right (renderProfileReplacementPreserving before (profileFromContextMap (parseContextEnv updated)))
+        assertBool "a dropped setting" (isLeft (prepareProfileReviewAt name "/fixture.env" before (Just updated) headValue))
+        assertBool "a changed setting" (isLeft (prepareProfileReviewAt name "/fixture.env" before (Just (T.replace "=true" "=false" after)) headValue))
+        assertBool "a removal that could not be restored" (isLeft (prepareProfileReviewAt name "/fixture.env" before Nothing headValue))
     , testCase "foreign profile and changed history refuse without writing" $
         withSystemTempDirectory "context-refuse" $ \root -> do
           let path = root </> "fixture.env"

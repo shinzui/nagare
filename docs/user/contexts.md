@@ -270,6 +270,12 @@ may change disks and snapshots whose names carry this context's prefix, and atta
 VM. The VM's own account and application workloads gain nothing. See
 [disk snapshots](persistent-storage.md#disk-snapshots-on-google-cloud).
 
+A context file may also hold settings of your own, such as switches your deploys read, as long as their
+names do not start with `NAGARE_`, `CLOUDSDK_`, `NIX_BUILDER_` or `PULUMI_`. A saved change keeps those
+lines as they are, records only their names and a fingerprint, and is refused at apply if one changed
+since. Each must be one plain assignment. `context delete --save-plan` refuses a file that has any,
+because it could not restore them.
+
 ## ACME identity
 
 A cloud cluster serves apps over HTTPS using certificates from **Let's

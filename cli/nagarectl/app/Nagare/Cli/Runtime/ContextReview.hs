@@ -48,6 +48,8 @@ saveContextReview name replacement output = do
   request <- newProfileRequest
   review <- either dieT pure (prepareProfileReview request name location original safeReplacement selectedRoot headValue)
   saveProfileReview output review >>= either dieT pure
+  unless (null (profileReviewWithheld review)) $
+    TIO.putStrLn ("Settings Nagare does not know stay as they are; the review leaves out their values: " <> T.unwords (profileReviewWithheld review))
   TIO.putStrLn ("Saved local context review in " <> T.pack output <> "; provider changes require separate inventory reviews")
 
 runContextReview :: Bool -> FilePath -> Bool -> IO ()
