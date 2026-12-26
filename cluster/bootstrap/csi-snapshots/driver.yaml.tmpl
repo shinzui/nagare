@@ -245,6 +245,17 @@ parameters:
   snapshot-type: snapshots
   storage-locations: '@REGION@'
 ---
+# Google's copy outlives its Kubernetes objects; a reviewed prune removes it.
+apiVersion: snapshot.storage.k8s.io/v1
+kind: VolumeSnapshotClass
+metadata:
+  name: nagare-pd-snapshot-retain
+driver: pd.csi.storage.gke.io
+deletionPolicy: Retain
+parameters:
+  snapshot-type: snapshots
+  storage-locations: '@REGION@'
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:

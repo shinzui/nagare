@@ -112,6 +112,8 @@ simulated root cloud = fake [("HOME", root), ("XDG_CONFIG_HOME", root </> "confi
     "kubectl"
       | has ["jsonpath={.metadata.uid}"] -> ok (T.pack ("uid-" <> words' !! 5))
       | has ["jsonpath={.spec.volumeName}"] -> ok (if "restore" `isInfixOf` unwords words' then "pvc-scratch" else "pvc-source")
+      | has ["jsonpath={.status.boundVolumeSnapshotContentName}"] -> ok "snapcontent-1"
+      | has ["jsonpath={.spec.deletionPolicy}"] -> ok "Retain"
       | has ["persistentvolume"] -> ok ("projects/sandbox/zones/us-central1-a/disks/" <> T.pack (words' !! 5))
       | has ["pods"] -> ok ("{\"version\":1,\"probe\":\"" <> digest "before" <> "\"}")
       | has ["jobs"] -> ok "nagare-csi-verify\nnagare-restore-archivecopy\n"

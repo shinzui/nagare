@@ -23,7 +23,7 @@ import Nagare.Cli.Runtime.Target (activeTarget)
 import Nagare.Dsl.Prelude
 import Nagare.Dsl.Types (Volume)
 import Nagare.Inventory.Command qualified as Inventory
-import Nagare.Inventory.Components.CsiSnapshots (csiSnapshotClassName, csiSnapshotsScopeId, csiStorageClassName)
+import Nagare.Inventory.Components.CsiSnapshots (csiDeletingSnapshotClassName, csiSnapshotClassName, csiSnapshotsScopeId, csiStorageClassName)
 import Nagare.Inventory.CsiCloudAccess (csiNamespace, csiResourcePrefix)
 import Nagare.Inventory.CsiVolume (gcePdNotice, gcePdVolumesAvailable)
 import Nagare.Inventory.KubernetesTransport (KubernetesRuntimeConfig (..), invokeKubectl)
@@ -75,6 +75,7 @@ gatherCsiStatus active =
             <*> named ["nodes"]
             <*> named ["storageclasses.storage.k8s.io", T.unpack csiStorageClassName]
             <*> named ["volumesnapshotclasses.snapshot.storage.k8s.io", T.unpack csiSnapshotClassName]
+            <*> named ["volumesnapshotclasses.snapshot.storage.k8s.io", T.unpack csiDeletingSnapshotClassName]
       pure (Right (assess (Just observed)))
   where
     profile = active ^. #profile

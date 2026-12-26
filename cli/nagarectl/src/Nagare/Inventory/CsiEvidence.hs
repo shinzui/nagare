@@ -11,6 +11,7 @@ module Nagare.Inventory.CsiEvidence
   , RestoreRecord (..)
   , bindClaim
   , claimVolumeName
+  , Purpose (..)
   , bindSnapshot
   , snapshotContentName
   , sameSnapshotClass
@@ -29,7 +30,7 @@ import Data.Generics.Labels ()
 import Data.Text qualified as T
 import Data.Text.Read qualified as TR
 import Nagare.Dsl.Prelude
-import Nagare.Inventory.Components.CsiSnapshots (csiDriverName, csiSnapshotClassName, csiStorageClassName)
+import Nagare.Inventory.Components.CsiSnapshots (csiDeletingSnapshotClassName, csiDriverName, csiSnapshotClassName, csiStorageClassName)
 
 -- | Where the context's disks and snapshots live, and the prefix of their names.
 data CsiTarget = CsiTarget
@@ -167,20 +168,24 @@ snapshotContentName = judged "snapshot" $ \root -> do
       (_, Just name) | ready && not (T.null name) -> Right name
       _ -> Left (Waiting "the snapshot is not ready to use yet")
 
+-- | Whether a copy must still be protected, or a prune may already have begun to release it.
+data Purpose = Keeping | Removing
+  deriving stock (Eq, Show)
+
 -- | The snapshot, its content object and Google's snapshot of the reviewed disk.
-bindSnapshot :: CsiTarget -> (Text, Text) -> ClaimBinding -> Value -> Value -> Value -> Either Trouble SnapshotBinding
-bindSnapshot target (namespace, name) bound snapshot content provider = do
+bindSnapshot :: Purpose -> CsiTarget -> (Text, Text) -> ClaimBinding -> Value -> Value -> Value -> Either Trouble SnapshotBinding
+bindSnapshot purpose target (namespace, name) bound snapshot content provider = do
   contentName <- snapshotContentName snapshot
-  (snapshotUid, createdAt) <- judged' "snapshot" snapshot $ \root -> do
+  (snapshotUid, createdAt, snapshotClass) <- judged' "snapshot" snapshot $ \root -> do
     uid <- uidOf root
     spec <- section "spec" root
     className <- spec .:? "volumeSnapshotClassName"
     claim <- section "source" spec >>= (.:? "persistentVolumeClaimName")
     created <- section "status" root >>= (.:? "creationTime")
     pure $ do
-      require (className == Just csiSnapshotClassName) "the snapshot is of another class"
+      class' <- maybe (Left (Refused "the snapshot is of another class")) Right (className >>= \found -> found <$ lookup found policies)
       require (claim == Just (bound ^. #claimName)) "the snapshot names another claim"
-      (uid,) <$> maybe (Left (Waiting "the snapshot has no creation time yet")) Right created
+      (uid,,class') <$> maybe (Left (Waiting "the snapshot has no creation time yet")) Right created
   (contentUid, handle, restoreBytes) <- judged' "snapshot content" content $ \root -> do
     uid <- uidOf root
     found <- section "metadata" root >>= (.: "name")
@@ -197,11 +202,11 @@ bindSnapshot target (namespace, name) bound snapshot content provider = do
     handle <- status .:? "snapshotHandle"
     size <- status .:? "restoreSize"
     pure $ do
-      live "snapshot content" root
+      when (purpose == Keeping) (live "snapshot content" root)
       require (found == contentName) "the content read is not the one the snapshot names"
       require (holder == (Just namespace, Just name, Just snapshotUid)) "the content belongs to another snapshot"
-      require (driver == Just csiDriverName && className == Just csiSnapshotClassName) "the content was not made by the reviewed snapshot class"
-      require (deletion == Just ("Delete" :: Text)) "the content would keep Google's snapshot when it is deleted"
+      require (driver == Just csiDriverName && className == Just snapshotClass) "the content was not made by the reviewed snapshot class"
+      when (purpose == Keeping) (require (deletion == lookup snapshotClass policies) "the content's deletion policy is not its class's")
       require (origin == Just (bound ^. #volumeHandle)) "the content was taken from another disk"
       when (not ready || isJust (problem :: Maybe Value)) (Left (Waiting "the snapshot content is not ready yet"))
       identity <- maybe (Left (Waiting "the snapshot content has no handle yet")) Right handle
@@ -227,7 +232,7 @@ bindSnapshot target (namespace, name) bound snapshot content provider = do
       numeric "snapshot" identity
   Right SnapshotBinding {snapshotUid, contentName, contentUid, snapshotHandle = handle, providerName, providerId, createdAt, restoreBytes}
 
--- | The live snapshot class still deletes with its object and stores in the region.
+-- | The live snapshot class still keeps Google's copy and stores it in the region.
 sameSnapshotClass :: CsiTarget -> Value -> Either Text ()
 sameSnapshotClass target value = first troubleText $ judged' "snapshot class" value $ \root -> do
   driver <- root .:? "driver"
@@ -235,8 +240,12 @@ sameSnapshotClass target value = first troubleText $ judged' "snapshot class" va
   location <- section "parameters" root >>= (.:? "storage-locations")
   pure $
     require
-      (driver == Just csiDriverName && deletion == Just ("Delete" :: Text) && location == Just (target ^. #region))
+      (driver == Just csiDriverName && deletion == lookup csiSnapshotClassName policies && location == Just (target ^. #region))
       ("the live " <> csiSnapshotClassName <> " class differs from the reviewed one; run platform bootstrap to review it")
+
+-- | The classes a snapshot may be of, and the deletion policy each gives its content.
+policies :: [(Text, Text)]
+policies = [(csiSnapshotClassName, "Retain"), (csiDeletingSnapshotClassName, "Delete")]
 
 -- | Google's identity of the snapshot a disk was made from.
 restoredFrom :: Value -> Either Text (Maybe Text)

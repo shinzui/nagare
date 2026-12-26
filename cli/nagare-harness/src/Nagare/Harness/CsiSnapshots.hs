@@ -118,7 +118,11 @@ csiSnapshotDrill runtime options = do
   _ <- reviewed drill "capture" ["storage", "snapshot", app, volume, "--config", config, "--backend", "csi", "--snapshot-id", point, "--expires-at", T.unpack expiry, "--save-plan"]
   listed <- captureText runtime "the snapshots cannot be listed" (ctl ["storage", "snapshots", app, volume, "--config", config, "--backend", "csi"])
   unless (any (\line -> take 2 (T.words line) == [T.pack point, "ready"]) (T.lines listed)) (refuse ("the snapshot is not listed as ready: " <> listed))
-  say' "snapshot ready, source disk verified"
+  _ <- once drill "copy-policy" $ do
+    content <- kubectl drill ["get", "volumesnapshot", "nagare-snap-" <> app <> "-" <> volume <> "-" <> point, "-o", "jsonpath={.status.boundVolumeSnapshotContentName}"] "the snapshot's content cannot be read"
+    policy <- kubectl drill ["get", "volumesnapshotcontent", T.unpack content, "-o", "jsonpath={.spec.deletionPolicy}"] "the copy's deletion policy cannot be read"
+    policy <$ same "the copy's deletion policy" "Retain" policy
+  say' "snapshot ready, source disk verified, Google's copy kept"
   _ <- once drill "upload-after" (upload drill app "after")
   _ <- reviewed drill "restore" ["storage", "restore", app, volume, point, "--config", config, "--backend", "csi", "--restore-id", copy, "--verify-upload-probe", "--save-plan"]
   scratch <- once drill "scratch-disk" (claimDisk drill ("nagare-csi-restore-" <> app <> "-" <> volume <> "-" <> copy))

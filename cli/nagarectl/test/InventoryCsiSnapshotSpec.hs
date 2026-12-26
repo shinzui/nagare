@@ -28,7 +28,7 @@ import Nagare.Dsl.Render (pvcName)
 import Nagare.Inventory.Adapter
 import Nagare.Inventory.Adapters.CsiSnapshots
 import Nagare.Inventory.CollectionPolicy (collectionWaves)
-import Nagare.Inventory.Components.CsiSnapshots (csiDriverName, csiSnapshotClassName, csiSnapshotsScopeId, csiStorageClassId, csiStorageClassName)
+import Nagare.Inventory.Components.CsiSnapshots (csiDeletingSnapshotClassName, csiDriverName, csiSnapshotClassName, csiSnapshotsScopeId, csiStorageClassId, csiStorageClassName)
 import Nagare.Inventory.CsiEvidence
 import Nagare.Inventory.CsiPrune
 import Nagare.Inventory.CsiRecords
@@ -97,6 +97,46 @@ inventoryCsiSnapshotTests =
         capture run "kept" KeepUntilAsked >>= converged
         expire run
         prune run "kept" >>= refusedWith "without an expiry"
+    , testCase "a snapshot deleted outside Nagare leaves Google's copy" $ do
+        run <- deployed []
+        capture run "one" (ExpiresAt later) >>= converged
+        modifyIORef' (world run) (#server . #objects %~ Map.filterWithKey (\key _ -> key ^. #kind /= "volumesnapshot"))
+        copies run >>= (@?= 1)
+    , testCase "a snapshot of the deleting class is still restored and pruned" $ do
+        run <- deployed []
+        let content = "volumesnapshotcontents.snapshot.storage.k8s.io"
+        tamper run "volumesnapshots.snapshot.storage.k8s.io" ["spec", "volumeSnapshotClassName"] (String csiDeletingSnapshotClassName)
+        tamper run content ["spec", "volumeSnapshotClassName"] (String csiDeletingSnapshotClassName)
+        tamper run content ["spec", "deletionPolicy"] (String "Delete")
+        capture run "one" (ExpiresAt later) >>= converged
+        restore run "back" "one" False >>= converged
+        collectRestore run "back"
+        expire run
+        prune run "one" >>= converged
+        copies run >>= (@?= 0)
+    , testCase "a prune releases only its own snapshot's content"
+        $ forM_
+          [ ("another snapshot's content", ["spec", "volumeSnapshotRef", "uid"], String "another")
+          , ("a content without its finalizer", ["metadata", "finalizers"], Array mempty)
+          ]
+        $ \(what, path, value) -> do
+          run <- deployed []
+          capture run "one" (ExpiresAt later) >>= converged
+          expire run
+          tamper run "volumesnapshotcontents.snapshot.storage.k8s.io" path value
+          prune run "one" >>= unfinished what
+          Set.size . (^. #released) <$> readIORef (cloud run) >>= (@?= 0)
+          copies run >>= (@?= 1)
+    , testCase "a release whose reply was lost resumes to completion" $ do
+        run <- deployed []
+        capture run "one" (ExpiresAt later) >>= converged
+        expire run
+        modifyIORef' (cloud run) (#unanswered .~ True)
+        prune run "one" >>= unfinished "a release without an answer"
+        copies run >>= (@?= 1)
+        modifyIORef' (cloud run) (#unanswered .~ False)
+        resumed run >>= converged
+        copies run >>= (@?= 0)
     , testCase "retirement and collection never remove a snapshot" $ do
         run <- deployed []
         capture run "one" (ExpiresAt later) >>= converged
@@ -120,7 +160,7 @@ inventoryCsiSnapshotTests =
         $ forM_
           [ ("the content's snapshot", "volumesnapshotcontents.snapshot.storage.k8s.io", ["spec", "volumeSnapshotRef", "uid"], String "another")
           , ("the content's disk", "volumesnapshotcontents.snapshot.storage.k8s.io", ["spec", "source", "volumeHandle"], String "projects/p/zones/z/disks/x")
-          , ("a retaining content", "volumesnapshotcontents.snapshot.storage.k8s.io", ["spec", "deletionPolicy"], String "Retain")
+          , ("a content that would delete the copy", "volumesnapshotcontents.snapshot.storage.k8s.io", ["spec", "deletionPolicy"], String "Delete")
           , ("the content's handle", "volumesnapshotcontents.snapshot.storage.k8s.io", ["status", "snapshotHandle"], String "projects/project/global/snapshots/x")
           , ("Google's source disk", "snapshot", ["sourceDiskId"], String "99")
           , ("another region", "snapshot", ["storageLocations"], Array (V.fromList [String "us-central1", String "us"]))
@@ -261,6 +301,9 @@ data Cloud = Cloud
   , now :: !UTCTime
   , tampered :: ![(Text, [Text], Value)]
   , denied :: !(Set.Set Text)
+  , released :: !(Set.Set Text)
+  -- ^ The snapshot UIDs whose content was let go, which a prune does before its delete.
+  , unanswered :: !Bool
   , lingering :: !Bool
   , open :: !Bool
   , pods :: ![Value]
@@ -317,7 +360,7 @@ settleCloud run = do
         | otherwise = state
       collect state
         | state ^. #lingering = state
-        | otherwise = state & #volumes %~ (`Map.restrictKeys` Set.fromList [uid | (_, uid, _) <- claims]) & #captured %~ (`Map.restrictKeys` Set.fromList [uid | (_, uid, _) <- snapshots])
+        | otherwise = state & #volumes %~ (`Map.restrictKeys` Set.fromList [uid | (_, uid, _) <- claims]) & #captured %~ Map.filterWithKey (\uid _ -> uid `elem` [live | (_, live, _) <- snapshots] || Set.notMember uid (state ^. #released))
   modifyIORef' (cloud run) (\state -> collect (foldl' copy (foldl' bind state claims) snapshots))
 
 listToMaybe' :: [a] -> Maybe a
@@ -336,8 +379,8 @@ csiReads run =
         "persistentvolumeclaims" -> bound state <$> get False (ObjectKey "" "persistentvolumeclaim" namespace name) server
         "persistentvolumes" -> listToMaybe' [volumeValue uid volume | (uid, volume) <- Map.toList (state ^. #volumes), provisionedName target' uid == name]
         "volumesnapshots.snapshot.storage.k8s.io" -> get False (ObjectKey "snapshot.storage.k8s.io" "volumesnapshot" namespace name) server
-        "volumesnapshotcontents.snapshot.storage.k8s.io" -> listToMaybe' [contentValue uid copy | (uid, copy) <- Map.toList (state ^. #captured), "snapcontent-" <> uid == name]
-        "volumesnapshotclasses.snapshot.storage.k8s.io" -> Just (object ["driver" .= csiDriverName, "deletionPolicy" .= ("Delete" :: Text), "parameters" .= object ["storage-locations" .= ("us-central1" :: Text)]])
+        "volumesnapshotcontents.snapshot.storage.k8s.io" -> listToMaybe' [contentValue (Set.member uid (state ^. #released)) uid copy | (uid, copy) <- Map.toList (state ^. #captured), "snapcontent-" <> uid == name]
+        "volumesnapshotclasses.snapshot.storage.k8s.io" -> Just (object ["driver" .= csiDriverName, "deletionPolicy" .= ("Retain" :: Text), "parameters" .= object ["storage-locations" .= ("us-central1" :: Text)]])
         "jobs.batch" -> get False (ObjectKey "batch" "job" namespace name) server
         _ -> Nothing
     , listObjects = \kind namespace -> do
@@ -352,6 +395,10 @@ csiReads run =
           _ -> []
     , readDisk = \name -> answered "disk" $ \state _ -> listToMaybe' [diskValue uid volume | (uid, volume) <- Map.toList (state ^. #volumes), provisionedName target' uid == name]
     , readGoogleSnapshot = \name -> answered "snapshot" $ \state _ -> listToMaybe' [copyValue uid copy | (uid, copy) <- Map.toList (state ^. #captured), provisionedName target' uid == name]
+    , releaseContent = \_ uid -> do
+        modifyIORef' (cloud run) (#released %~ Set.insert (T.drop (T.length "content-") uid))
+        lost <- (^. #unanswered) <$> readIORef (cloud run)
+        pure (if lost then Left "no answer" else Right ())
     , readJobReport = \resource _ -> do
         members <- readIORef (known run)
         pure . Right . either (error . show) id . canonicalValue . object $
@@ -389,14 +436,14 @@ csiReads run =
         ( ["name" .= provisionedName target' uid, "id" .= number' (volume ^. #disk), "selfLink" .= ("https://www.googleapis.com/compute/v1/" <> diskHandle uid)]
             <> ["sourceSnapshotId" .= number' source | Just source <- [volume ^. #origin]]
         )
-    contentValue uid copy =
+    contentValue gone uid copy =
       object
-        [ "metadata" .= object ["name" .= ("snapcontent-" <> uid), "uid" .= ("content-" <> uid)]
+        [ "metadata" .= object (["name" .= ("snapcontent-" <> uid), "uid" .= ("content-" <> uid), "finalizers" .= ["bound" :: Text]] <> ["deletionTimestamp" .= ("2026-12-25T01:00:00Z" :: Text) | gone])
         , "spec"
             .= object
               [ "volumeSnapshotRef" .= object ["namespace" .= ("personal" :: Text), "name" .= (copy ^. #name), "uid" .= uid]
               , "driver" .= csiDriverName
-              , "deletionPolicy" .= ("Delete" :: Text)
+              , "deletionPolicy" .= (if gone then "Delete" else "Retain" :: Text)
               , "volumeSnapshotClassName" .= csiSnapshotClassName
               , "source" .= object ["volumeHandle" .= (copy ^. #handle)]
               ]
@@ -433,7 +480,7 @@ deployed faults = do
     Run store'
       <$> newKubeWorld Set.empty
       <*> pure faulty
-      <*> newIORef (Cloud Map.empty Map.empty 1 start [] Set.empty False False [])
+      <*> newIORef (Cloud Map.empty Map.empty 1 start [] Set.empty Set.empty False False False [])
       <*> newIORef Map.empty
   modifyIORef' (known run) (Map.union (snd platform <> snd application))
   change run (ReplaceScope (fst platform) :| []) noDecisions >>= converged

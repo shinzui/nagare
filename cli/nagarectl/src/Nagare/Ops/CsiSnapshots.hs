@@ -25,7 +25,7 @@ import Data.Generics.Labels ()
 import Data.Text qualified as T
 import Nagare.Dsl.Prelude
 import Nagare.Inventory.Adapters.KubernetesReadiness (daemonSetReady, deploymentAvailable)
-import Nagare.Inventory.Components.CsiSnapshots (csiDriverName, csiSnapshotClassName, csiStorageClassName, servesSnapshotApis)
+import Nagare.Inventory.Components.CsiSnapshots (csiDeletingSnapshotClassName, csiDriverName, csiSnapshotClassName, csiStorageClassName, servesSnapshotApis)
 import Nagare.Ops.Probe (Probe (..), ProbeStatus (..))
 
 data CsiState
@@ -67,6 +67,7 @@ data CsiObservation = CsiObservation
   , nodes :: !(Maybe ByteString)
   , storageClass :: !(Maybe ByteString)
   , snapshotClass :: !(Maybe ByteString)
+  , deletingSnapshotClass :: !(Maybe ByteString)
   }
   deriving stock (Eq, Show, Generic)
 
@@ -89,7 +90,8 @@ grade expected observed =
   , check "driver registration" (observed ^. #csiNodes) registered
   , check "node zone" (observed ^. #nodes) inZone
   , check ("storage class " <> csiStorageClassName) (observed ^. #storageClass) storage
-  , check ("snapshot class " <> csiSnapshotClassName) (observed ^. #snapshotClass) snapshot
+  , check ("snapshot class " <> csiSnapshotClassName) (observed ^. #snapshotClass) (snapshot "Retain")
+  , check ("snapshot class " <> csiDeletingSnapshotClassName) (observed ^. #deletingSnapshotClass) (snapshot "Delete")
   ]
   where
     check subject captured judge = CsiCheck subject (either Just (const Nothing) (maybe (Left "could not be read, or is absent") judge captured))
@@ -116,9 +118,9 @@ grade expected observed =
         )
         "its provisioner, policies or parameters differ from the reviewed class"
       require (KM.lookup "storageclass.kubernetes.io/is-default-class" annotations /= Just (String "true")) "it was made the cluster's default class"
-    snapshot bytes = do
+    snapshot policy bytes = do
       (driverName, deletion, params) <- decoded bytes (withObject "VolumeSnapshotClass" (\o -> (,,) <$> o .: "driver" <*> o .: "deletionPolicy" <*> parameters o))
-      require (driverName == csiDriverName && deletion == ("Delete" :: Text)) "its driver or deletion policy differs from the reviewed class"
+      require (driverName == csiDriverName && deletion == (policy :: Text)) "its driver or deletion policy differs from the reviewed class"
       require (KM.lookup "storage-locations" params == Just (String (expected ^. #region))) ("it does not store snapshots in " <> expected ^. #region)
     parameters o = fromMaybe KM.empty <$> o .:? "parameters" :: Parser Object
     zoneKey = "topology.gke.io/zone" :: Text
@@ -213,16 +215,22 @@ listed label captured parser = fromRight [label <> " could not be listed"] (mayb
 googleNames :: Value -> Parser [Text]
 googleNames = withArray "list" (fmap (foldr (:) []) . traverse (withObject "entry" (.: "name")))
 
--- | Google disks and snapshots under this context's prefix that no live volume or content
--- object names. Nothing in the cluster will delete them, and they are billed.
+-- | Google disks and snapshots under this context's prefix that no live volume or snapshot
+-- holds. A kept copy's content object outlives its snapshot, so content alone holds nothing. Nothing in the cluster will delete them, and they are billed.
 csiOrphans :: CsiDependents -> [Text]
 csiOrphans found =
-  unnamed "Google disk" (found ^. #cloudDisks) (found ^. #volumes) (\item -> item .: "spec" >>= handleOf "volumeHandle" . KM.lookup "csi")
-    <> unnamed "Google snapshot" (found ^. #cloudSnapshots) (found ^. #snapshotContents) (handleOf "snapshotHandle" . KM.lookup "status")
+  unnamed "Google disk" (found ^. #cloudDisks) (handles (\item -> item .: "spec" >>= handleOf "volumeHandle" . KM.lookup "csi") =<< captured (found ^. #volumes))
+    <> unnamed "Google snapshot" (found ^. #cloudSnapshots) heldCopies
   where
-    unnamed label cloud cluster handles = listed (label <> "s") cloud $ \value -> do
+    captured = maybe (Left "") Right
+    handles parser bytes = decoded bytes (items parser)
+    heldCopies = do
+      live <- handles (\item -> item .: "metadata" >>= (.: "uid")) =<< captured (found ^. #snapshots)
+      contents <- handles (\item -> (,) <$> (item .: "spec" >>= (.: "volumeSnapshotRef") >>= (.:? "uid")) <*> handleOf "snapshotHandle" (KM.lookup "status" item)) =<< captured (found ^. #snapshotContents)
+      pure [handle | (Just holder, handle) <- contents, holder `elem` (live :: [Text])]
+    unnamed label cloud cluster = listed (label <> "s") cloud $ \value -> do
       names <- googleNames value
-      pure $ case maybe (Left "") (`decoded` items handles) cluster of
+      pure $ case cluster of
         Left _ | not (null names) -> [label <> "s could not be matched to the cluster's objects"]
         Left _ -> []
         Right live -> [label <> " " <> name | name <- names, Just name `notElem` map (fmap (T.takeWhileEnd (/= '/'))) live]
@@ -231,4 +239,4 @@ csiOrphans found =
 renderCsiOrphans :: [Text] -> Text
 renderCsiOrphans [] = ""
 renderCsiOrphans orphans =
-  T.unlines ("Not accounted for by any Kubernetes object, and billed (one being created or deleted shows here briefly):" : map ("  " <>) orphans)
+  T.unlines ("Not held by any live Kubernetes volume or snapshot, and billed (one being created or deleted shows here briefly):" : map ("  " <>) orphans)

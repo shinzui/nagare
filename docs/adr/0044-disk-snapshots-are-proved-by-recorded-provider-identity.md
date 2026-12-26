@@ -42,7 +42,12 @@ controllers rather than by Nagare, and they cost money and outlive the cluster.
 5. **A copy leaves only through its prune.** The copy is retained, never garbage. A prune needs a passed
    expiry and no restore that uses it, retains and collects in one review, proves that Google's copy is
    gone, and leaves a terminal record so its ID is never used again. Generic retirement and collection
-   refuse it.
+   refuse it. Since 2026-12-26 copies are taken with a second class whose deletion policy is `Retain`, so
+   deleting the Kubernetes objects by hand keeps Google's copy. Only the prune lets one go: it sets that
+   content object's policy to `Delete` and marks it for deletion, by UID, before it deletes the snapshot.
+   In that order the content waits on its finalizer, and a snapshot controller that has not yet read the
+   new policy cannot leave the copy behind. The first class stays, for its existing snapshots and for
+   workloads that name it.
 6. **A restore is always beside the live volume.** It gets a new disk, and a Job without network access
    or credentials reads it. There is no overwrite in place. Only a completed connection counts as
    network access, because k3s enforces the deny policy by rejecting. A failed Job stays collectable, so

@@ -133,8 +133,8 @@ classes = do
   assertBool "volume names carry the prefix" (("--volume-name-prefix=" <> prefix) `elem` strings)
   assertBool "snapshot names carry the prefix" (("--snapshot-name-prefix=" <> prefix) `elem` strings)
   -- The compiled classes satisfy the status check that judges the live ones.
-  let class' kind = head [bytes | (resource, bytes) <- Map.elems native, Kubernetes _ _ found _ _ <- [resource ^. #address], nameText found == kind]
-      status = assessCsi True expectation (Just healthy {storageClass = Just (class' "storageclass"), snapshotClass = Just (class' "volumesnapshotclass")})
+  let class' kind name = head [bytes | (resource, bytes) <- Map.elems native, Kubernetes _ _ found _ named <- [resource ^. #address], nameText found == kind, nameText named == name]
+      status = assessCsi True expectation (Just healthy {storageClass = Just (class' "storageclass" "nagare-pd"), snapshotClass = Just (class' "volumesnapshotclass" "nagare-pd-snapshot-retain"), deletingSnapshotClass = Just (class' "volumesnapshotclass" "nagare-pd-snapshot")})
   status ^. #state @?= CsiReady
 
 ordering :: IO ()
@@ -143,12 +143,12 @@ ordering = do
   let member api kind namespace name = head [r | r <- managed scope, r ^. #address == ok (kubernetesAddress theCluster api kind namespace name)]
       controller = member "apps/v1" "Deployment" (Just "nagare-csi") "pd-controller"
       policy = member "networking.k8s.io/v1" "NetworkPolicy" (Just "nagare-csi") "no-node-credentials"
-      snapshotClass' = member "snapshot.storage.k8s.io/v1" "VolumeSnapshotClass" Nothing "nagare-pd-snapshot"
+      snapshotClasses = map (member "snapshot.storage.k8s.io/v1" "VolumeSnapshotClass" Nothing) ["nagare-pd-snapshot-retain", "nagare-pd-snapshot"]
       after resource = [target' | OrderedAfter target' <- toList (resource ^. #dependencies)]
   assertBool "policy first" (policy ^. #identity `elem` after controller)
-  assertBool "classes first" (snapshotClass' ^. #identity `elem` after controller)
+  assertBool "classes first" (all ((`elem` after controller) . (^. #identity)) snapshotClasses)
   (crds, _) <- compileCsiSnapshotCrds "../.." theCluster >>= expect
-  assertBool "definitions first" (all ((`elem` after snapshotClass') . (^. #identity)) (managed crds))
+  assertBool "definitions first" (and [definition ^. #identity `elem` after class' | definition <- managed crds, class' <- snapshotClasses])
 
 recompiled :: IO ()
 recompiled = do
@@ -199,7 +199,9 @@ degradations = do
   failing healthy {csiNodes = Just (listOf [])} @?= ["driver registration"]
   failing healthy {nodes = Just (listOf [node "us-west1-b"])} @?= ["node zone"]
   failing healthy {storageClass = Just (json (storageClassOf "pd-ssd"))} @?= ["storage class nagare-pd"]
-  failing healthy {snapshotClass = Just (json (snapshotClassOf "us"))} @?= ["snapshot class nagare-pd-snapshot"]
+  failing healthy {snapshotClass = Just (json (snapshotClassOf "Retain" "us"))} @?= ["snapshot class nagare-pd-snapshot-retain"]
+  failing healthy {snapshotClass = Just (json (snapshotClassOf "Delete" "us-west1"))} @?= ["snapshot class nagare-pd-snapshot-retain"]
+  failing healthy {deletingSnapshotClass = Nothing} @?= ["snapshot class nagare-pd-snapshot"]
   where
     failing observed = [found ^. #subject | found <- assessCsi True expectation (Just observed) ^. #checks, isJust (found ^. #failure)]
 
@@ -216,6 +218,9 @@ dependents = do
   csiOrphans held @?= []
   csiOrphans held {volumes = Just (listOf [])} @?= ["Google disk nagare-csi-pvc-1"]
   csiOrphans held {snapshotContents = Just (listOf [])} @?= ["Google snapshot nagare-csi-s-1"]
+  -- A kept copy whose snapshot was deleted outside Nagare still has its content object.
+  csiOrphans held {snapshots = Just (listOf [])} @?= ["Google snapshot nagare-csi-s-1"]
+  csiOrphans held {snapshots = Nothing} @?= ["Google snapshots could not be matched to the cluster's objects"]
   csiOrphans held {volumes = Nothing} @?= ["Google disks could not be matched to the cluster's objects"]
   csiOrphans none {cloudSnapshots = Nothing} @?= ["Google snapshots could not be listed"]
   length (csiDependents (CsiDependents Nothing Nothing Nothing Nothing Nothing Nothing)) @?= 6
@@ -225,7 +230,8 @@ dependents = do
         { cloudDisks = Just "[{\"name\":\"nagare-csi-pvc-1\"}]"
         , cloudSnapshots = Just "[{\"name\":\"nagare-csi-s-1\"}]"
         , volumes = Just (listOf [object ["spec" .= object ["csi" .= object ["volumeHandle" .= ("projects/p/zones/z/disks/nagare-csi-pvc-1" :: Text)]]], object ["spec" .= object []]])
-        , snapshotContents = Just (listOf [object ["status" .= object ["snapshotHandle" .= ("projects/p/global/snapshots/nagare-csi-s-1" :: Text)]], object []])
+        , snapshots = Just (listOf [object ["metadata" .= object ["uid" .= ("s-1" :: Text)]]])
+        , snapshotContents = Just (listOf [object ["spec" .= object ["volumeSnapshotRef" .= object ["uid" .= ("s-1" :: Text)]], "status" .= object ["snapshotHandle" .= ("projects/p/global/snapshots/nagare-csi-s-1" :: Text)]], object ["spec" .= object ["volumeSnapshotRef" .= object []]]])
         }
     none = CsiDependents (Just (listOf [])) (Just (listOf [])) (Just (listOf [])) (Just (listOf [])) (Just "[]") (Just "[]")
     metadata name = "metadata" .= object ["name" .= (name :: Text), "namespace" .= ("personal" :: Text)]
@@ -362,7 +368,8 @@ healthy =
     , csiNodes = Just (listOf [object ["spec" .= object ["drivers" .= [object ["name" .= csiDriverName, "topologyKeys" .= ["topology.gke.io/zone" :: Text]]]]]])
     , nodes = Just (listOf [node "us-west1-a"])
     , storageClass = Just (json (storageClassOf "pd-balanced"))
-    , snapshotClass = Just (json (snapshotClassOf "us-west1"))
+    , snapshotClass = Just (json (snapshotClassOf "Retain" "us-west1"))
+    , deletingSnapshotClass = Just (json (snapshotClassOf "Delete" "us-west1"))
     }
   where
     deployment =
@@ -383,7 +390,7 @@ healthy =
 node :: Text -> Value
 node zone' = object ["metadata" .= object ["labels" .= object ["topology.gke.io/zone" .= zone']]]
 
-storageClassOf, snapshotClassOf :: Text -> Value
+storageClassOf :: Text -> Value
 storageClassOf diskType =
   object
     [ "metadata" .= object ["name" .= csiStorageClassName]
@@ -392,8 +399,10 @@ storageClassOf diskType =
     , "volumeBindingMode" .= ("WaitForFirstConsumer" :: Text)
     , "parameters" .= object ["type" .= diskType, "csi.storage.k8s.io/fstype" .= ("ext4" :: Text)]
     ]
-snapshotClassOf location =
-  object ["driver" .= csiDriverName, "deletionPolicy" .= ("Delete" :: Text), "parameters" .= object ["storage-locations" .= location]]
+
+snapshotClassOf :: Text -> Text -> Value
+snapshotClassOf policy location =
+  object ["driver" .= csiDriverName, "deletionPolicy" .= policy, "parameters" .= object ["storage-locations" .= location]]
 
 daemonSet :: Int -> Int -> Int -> Int -> Int -> Value
 daemonSet generation observed desired updated available =

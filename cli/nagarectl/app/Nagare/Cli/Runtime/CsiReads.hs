@@ -9,7 +9,7 @@ module Nagare.Cli.Runtime.CsiReads
 where
 
 import Control.Concurrent (threadDelay)
-import Data.Aeson (FromJSON, Value, eitherDecodeStrict, withObject, (.:))
+import Data.Aeson (FromJSON, Value, eitherDecodeStrict, object, toJSON, withObject, (.:), (.=))
 import Data.Aeson.Types (parseMaybe)
 import Data.ByteString (ByteString)
 import Data.Generics.Labels ()
@@ -20,7 +20,7 @@ import Data.Text.Encoding qualified as TE
 import Data.Time (getCurrentTime)
 import Nagare.Cli.Runtime.Cluster (guardKubernetesContext)
 import Nagare.Cli.Runtime.Error (dieT)
-import Nagare.Dsl.Prelude
+import Nagare.Dsl.Prelude hiding ((.=))
 import Nagare.Inventory.Adapter (Adapter)
 import Nagare.Inventory.Adapters.CsiSnapshots (CsiReads (..), guardCsiSnapshots, touchesDisks)
 import Nagare.Inventory.Adapters.KubernetesRuntime (readCompletedJobContainerMessage)
@@ -32,6 +32,7 @@ import Nagare.Inventory.Store (InventoryStore)
 import Nagare.Ops.Probe (captureTool)
 import Nagare.Resource.Inventory (ManagedResource)
 import Nagare.Resource.Types (ResourceId, mkContextId)
+import Nagare.Resource.Wire (canonicalValue)
 import Nagare.Target (ActiveTarget, contextNameText)
 import System.Exit (ExitCode (ExitSuccess))
 
@@ -54,6 +55,11 @@ contextCsiReads active store specs = do
       kubectl arguments =
         invokeKubectl config (map T.unpack (arguments <> ["-o", "json", "--request-timeout=20s"])) "" <&> \case
           Right (ExitSuccess, body, _) -> Right (TE.encodeUtf8 (T.pack body))
+          Right (_, _, message) -> Left (T.strip (T.takeWhile (/= '\n') (T.pack message)))
+          Left reason -> Left reason
+      written arguments input =
+        invokeKubectl config (map T.unpack (arguments <> ["--request-timeout=20s"])) (T.unpack input) <&> \case
+          Right (ExitSuccess, _, _) -> Right ()
           Right (_, _, message) -> Left (T.strip (T.takeWhile (/= '\n') (T.pack message)))
           Left reason -> Left reason
       google kind location name =
@@ -79,6 +85,16 @@ contextCsiReads active store specs = do
           pure (body >>= decoded >>= maybe (Left ("kubectl returned no list of " <> kind)) Right . parseMaybe (withObject "list" (.: "items")))
       , readDisk = google "disks" ["--zones=" <> where' ^. #zone]
       , readGoogleSnapshot = google "snapshots" []
+      , releaseContent = \name uid -> do
+          let encoded = fmap TE.decodeUtf8 . canonicalValue
+              policy =
+                encoded . toJSON $
+                  [ object ["op" .= ("test" :: Text), "path" .= ("/metadata/uid" :: Text), "value" .= uid]
+                  , object ["op" .= ("replace" :: Text), "path" .= ("/spec/deletionPolicy" :: Text), "value" .= ("Delete" :: Text)]
+                  ]
+              options = encoded (object ["apiVersion" .= ("meta.k8s.io/v1" :: Text), "kind" .= ("DeleteOptions" :: Text), "preconditions" .= object ["uid" .= uid]])
+          either (pure . Left) (\patch -> written ["patch", "volumesnapshotcontents.snapshot.storage.k8s.io", name, "--type=json", "-p", patch] "") policy
+            >>= either (pure . Left) (const (either (pure . Left) (written ["delete", "--raw", "/apis/snapshot.storage.k8s.io/v1/volumesnapshotcontents/" <> name, "-f", "-"]) options))
       , readJobReport = \resource physical -> readCompletedJobContainerMessage config specs resource physical "verify"
       , records = storedCsiRecords store
       , clock = getCurrentTime

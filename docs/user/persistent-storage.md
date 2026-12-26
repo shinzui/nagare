@@ -280,6 +280,14 @@ nagarectl inventory collect --resource SCOPE/ID/policy --out ./policy
 A copy without `--expires-at` is kept until you decide otherwise and cannot be pruned. Pruning is refused
 before the expiry and while a restore still uses the copy. A pruned ID is never reused.
 
+**Snapshot classes.** Nagare takes every copy with `nagare-pd-snapshot-retain`. Its deletion policy is
+`Retain`, so Google's copy survives if someone deletes the snapshot or its namespace with `kubectl`; only
+the prune above removes both. `csi-status` lists a copy left that way, which Nagare can no longer restore
+or prune. A workload that takes its own `VolumeSnapshot` can name this class too, and must then delete
+Google's copy itself. The other class, `nagare-pd-snapshot`, deletes Google's copy with the snapshot.
+A context that had the driver before the second class was added gets it from its next `platform bootstrap`;
+until then `csi-status` reports that class as absent and new copies are refused.
+
 If the application's repository is gone, add `--namespace NS`; the commands then work from the accepted
 inventory and need no config.
 
@@ -304,7 +312,7 @@ refused for the same reason.
 | `pending` | Run the remaining bootstrap stages. |
 | `disk controller` not available | Read the `pd-controller` pods in `nagare-csi`. A Google permission error usually means the identity has not propagated; wait a few minutes. |
 | `driver registration` missing | Read the `pd-node` pod in `nagare-csi` on the node. |
-| "Not accounted for by any Kubernetes object" | A Google disk or copy has no owner in the cluster and is still billed. Check its ID in Google Cloud before you delete it. |
+| "Not held by any live Kubernetes volume or snapshot" | A Google disk or copy has no owner in the cluster and is still billed. Check its ID in Google Cloud before you delete it. |
 | "has no recorded disk" | The volume is not a `gce-pd` volume, or its application has never run. Deploy it, or use the archive backend. |
 | "has no recorded incarnation" | The process that created the object was interrupted. Record it with a reviewed rebind (`nagarectl inventory adopt`), then retry. |
 

@@ -8,6 +8,7 @@ module Nagare.Inventory.Components.CsiSnapshots
   , csiDriverName
   , csiStorageClassName
   , csiSnapshotClassName
+  , csiDeletingSnapshotClassName
   , csiStorageClassId
   , csiStorageClassAddress
   , snapshotResources
@@ -53,10 +54,18 @@ data CsiSnapshotsInput = CsiSnapshotsInput
   }
   deriving stock (Eq, Show, Generic)
 
-csiDriverName, csiStorageClassName, csiSnapshotClassName :: Text
+csiDriverName, csiStorageClassName :: Text
 csiDriverName = "pd.csi.storage.gke.io"
 csiStorageClassName = storageClassName GcePdStorage
-csiSnapshotClassName = "nagare-pd-snapshot"
+
+-- | The class every new snapshot is taken with: Google's copy outlives its Kubernetes
+-- objects, and only a prune removes it.
+csiSnapshotClassName :: Text
+csiSnapshotClassName = "nagare-pd-snapshot-retain"
+
+-- | The class whose copies go with their object. v0.35.1 took its snapshots with it.
+csiDeletingSnapshotClassName :: Text
+csiDeletingSnapshotClassName = "nagare-pd-snapshot"
 
 csiSnapshotCrdScopeId, csiSnapshotsScopeId :: ScopeId
 csiSnapshotCrdScopeId = known (mkScopeId Platform "csi-snapshot-crds")
@@ -98,10 +107,10 @@ compileCsiSnapshots input = do
               , -- The policy exists before a controller can start, so none reaches the metadata server.
                 upstreamAfter =
                   Map.fromList
-                    [ (deployment "snapshot-controller", [policy, snapshotClass])
-                    , (deployment "pd-controller", [policy, config, driver, snapshotClass])
+                    [ (deployment "snapshot-controller", policy : snapshotClasses)
+                    , (deployment "pd-controller", [policy, config, driver] <> snapshotClasses)
                     ]
-              , upstreamExternalAfter = Map.fromList [(member, crds) | member <- [snapshotClass, deployment "snapshot-controller", deployment "pd-controller"]]
+              , upstreamExternalAfter = Map.fromList [(member, crds) | member <- snapshotClasses <> [deployment "snapshot-controller", deployment "pd-controller"]]
               }
   where
     templatePath = "cluster/bootstrap/csi-snapshots/driver.yaml.tmpl"
@@ -113,7 +122,7 @@ compileCsiSnapshots input = do
     policy = address "networking.k8s.io/v1" "NetworkPolicy" (Just csiNamespace) "no-node-credentials"
     config = address "v1" "ConfigMap" (Just csiNamespace) "pd-controller"
     driver = address "storage.k8s.io/v1" "CSIDriver" Nothing csiDriverName
-    snapshotClass = address "snapshot.storage.k8s.io/v1" "VolumeSnapshotClass" Nothing csiSnapshotClassName
+    snapshotClasses = map (address "snapshot.storage.k8s.io/v1" "VolumeSnapshotClass" Nothing) [csiSnapshotClassName, csiDeletingSnapshotClassName]
     crds =
       [ known (kubernetesObjectIdentity csiSnapshotCrdScopeId crdKey (address "apiextensions.k8s.io/v1" "CustomResourceDefinition" Nothing (name <> ".snapshot.storage.k8s.io")))
       | name <- snapshotResources

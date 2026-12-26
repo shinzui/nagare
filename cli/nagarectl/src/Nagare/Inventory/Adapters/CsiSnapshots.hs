@@ -1,7 +1,8 @@
 -- | EP-299 M4: what surrounds the ordinary Kubernetes adapter when a review touches
 -- persistent disks. The adapter below still owns every write; this proves, before and
 -- after it, that the Kubernetes objects name the exact Google disks and snapshots that
--- were reviewed. A review without such a member never reaches Google.
+-- were reviewed. The one write of its own releases a pruned copy, whose class keeps it.
+-- A review without such a member never reaches Google.
 module Nagare.Inventory.Adapters.CsiSnapshots
   ( CsiReads (..)
   , touchesDisks
@@ -23,6 +24,7 @@ import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Text qualified as T
 import Data.Time (UTCTime)
+import Data.Traversable (for)
 import Nagare.Dsl.Prelude
 import Nagare.Dsl.Types (VolumeStorage (GcePdStorage))
 import Nagare.Inventory.Adapter
@@ -34,6 +36,7 @@ import Nagare.Inventory.CsiRestore (parseRestoreReport, restorePins, restoreSele
 import Nagare.Inventory.CsiScopes (isCsiRestoreScope, prunable)
 import Nagare.Inventory.CsiSnapshot (SnapshotExpiry (..), annotationsOf, expiryText, parseExpiry, snapshotPins)
 import Nagare.Inventory.CsiVolume (claimStorage)
+import Nagare.Inventory.Journal (FailureClass (KnownNoEffect))
 import Nagare.Resource.Inventory (ManagedResource, dependencyProducer)
 import Nagare.Resource.Types
 
@@ -46,6 +49,8 @@ data CsiReads = CsiReads
   -- ^ Every object of a kubectl resource in one namespace.
   , readDisk :: !(Text -> IO (Either Text (Maybe Value)))
   , readGoogleSnapshot :: !(Text -> IO (Either Text (Maybe Value)))
+  , releaseContent :: !(Text -> Text -> IO (Either Text ()))
+  -- ^ Let the named content object of this UID take Google's copy with it, and mark it for deletion.
   , readJobReport :: !(ResourceId -> PhysicalIdentity -> IO (Either Text ByteString))
   , records :: !CsiRecords
   , clock :: !(IO UTCTime)
@@ -105,6 +110,16 @@ guardCsiSnapshots reads specs adapter
               Right native -> first (PrepareRefused (plannedOperationId operation)) . (native <$) <$> refusal (before operation native)
         , adapterPreflight = \operation native ->
             adapterPreflight adapter operation native >>= either (pure . Left) (const (refusal (before operation native)))
+        , adapterExecute = \operation native -> case selected operation of
+            Just (_, _, Snapshot namespace name)
+              | plannedAction operation == RetireResource ->
+                  refusal (releasable namespace name native) >>= \case
+                    Left reason -> pure (AdapterEffectFailed (KnownNoEffect reason))
+                    Right Nothing -> adapterExecute adapter operation native
+                    Right (Just (contentName, contentUid)) ->
+                      releaseContent reads contentName contentUid
+                        >>= either (pure . AdapterEffectAmbiguous . ("the copy's release is not confirmed: " <>)) (const (adapterExecute adapter operation native))
+            _ -> adapterExecute adapter operation native
         , adapterVerify = \operation native ->
             adapterVerify adapter operation native >>= either (pure . Left) (refusal . after operation native)
         , adapterRecover = \operation native ->
@@ -140,7 +155,7 @@ guardCsiSnapshots reads specs adapter
               case pins ^. #expiry of
                 ExpiresAt expiry | now >= expiry -> refuse ("snapshot " <> pins ^. #snapshotName <> " expired at " <> expiryText (pins ^. #expiry) <> "; it can no longer start a restore")
                 _ -> pure ()
-              void (recordedSnapshot namespace (pins ^. #snapshotName) (pins ^. #snapshotUid))
+              void (recordedSnapshot Keeping namespace (pins ^. #snapshotName) (pins ^. #snapshotUid))
         (CreateResource, RestoreJob namespace _) -> isolated namespace resource
         (RetireResource, Snapshot namespace name) -> do
           uid <- reviewedUid native
@@ -163,10 +178,10 @@ guardCsiSnapshots reads specs adapter
               uid <- liveUid "volumesnapshots.snapshot.storage.k8s.io" namespace name
               known <- reading ((records reads ^. #snapshotRecord) $ uid)
               case known of
-                Just _ -> proof <$ recordedSnapshot namespace name uid
+                Just _ -> proof <$ recordedSnapshot Keeping namespace name uid
                 Nothing -> do
                   source <- pinnedSource namespace bytes
-                  found <- polling (liveSnapshotChain reads (namespace, name) source)
+                  found <- polling (liveSnapshotChain Keeping reads (namespace, name) source)
                   -- The request named the claim, not its UID: prove the claim still is the
                   -- one the snapshot was taken from.
                   again <- pinnedSource namespace bytes
@@ -195,7 +210,7 @@ guardCsiSnapshots reads specs adapter
             Just _ -> pure proof
             Nothing -> do
               pins <- judge (restorePins bytes)
-              snapshot <- recordedSnapshot namespace (pins ^. #snapshotName) (pins ^. #snapshotUid)
+              snapshot <- recordedSnapshot Keeping namespace (pins ^. #snapshotName) (pins ^. #snapshotUid)
               scratch <- case claimsOf specs resource of
                 [claim] -> firstBinding claim >>= maybe (throwE (Waiting "the scratch claim is not bound yet")) pure
                 _ -> refuse "the restore Job does not name one scratch claim"
@@ -243,13 +258,25 @@ guardCsiSnapshots reads specs adapter
       pure recorded
 
     -- The live chain of a completed snapshot is still the one its capture proved.
-    recordedSnapshot namespace name uid = do
+    recordedSnapshot purpose namespace name uid = do
       recorded <-
         reading ((records reads ^. #snapshotRecord) $ uid)
           >>= maybe (refuse ("snapshot " <> name <> " has no completed evidence")) pure
-      found <- liveSnapshotChain reads (namespace, name) (recorded ^. #source)
+      found <- liveSnapshotChain purpose reads (namespace, name) (recorded ^. #source)
       unless (found == recorded ^. #snapshot) (refuse ("snapshot " <> name <> " was replaced since it was captured"))
       pure recorded
+
+    -- The content object a prune releases before the snapshot goes. Marked for deletion first,
+    -- it waits on its finalizer until the controller sees the snapshot go, so a controller
+    -- that has not yet read the changed policy cannot leave the copy behind.
+    releasable namespace name native = do
+      uid <- reviewedUid native
+      let contentName = "snapcontent-" <> uid
+      content <- reading (readObject reads "volumesnapshotcontents.snapshot.storage.k8s.io" Nothing contentName)
+      for content $ \found -> do
+        unless (textAt ["spec", "volumeSnapshotRef", "uid"] found == Just uid) (refuse ("the content of " <> namespace <> "/" <> name <> " belongs to another snapshot"))
+        when (null (arrayAt ["metadata", "finalizers"] found)) (refuse ("the content of " <> namespace <> "/" <> name <> " has no finalizer, so deleting it would strand Google's copy"))
+        (contentName,) <$> maybe (refuse "the snapshot's content has no UID") pure (textAt ["metadata", "uid"] found)
 
     prunableNow namespace name uid bytes = do
       expiry <- judge (annotationsOf bytes >>= maybe (Left "the reviewed snapshot records no expiry") parseExpiry . Map.lookup "nagare.dev/csi-snapshot-expiry")
@@ -272,7 +299,7 @@ guardCsiSnapshots reads specs adapter
         Just recorded -> do
           provider <- reading (readGoogleSnapshot reads (recorded ^. #snapshot . #providerName))
           case provider of
-            Just _ -> void (recordedSnapshot namespace name uid)
+            Just _ -> void (recordedSnapshot Removing namespace name uid)
             -- Google's copy is already gone; the Kubernetes objects must still be ours.
             Nothing -> do
               content <- reading (readObject reads "volumesnapshotcontents.snapshot.storage.k8s.io" Nothing (recorded ^. #snapshot . #contentName))
@@ -349,14 +376,14 @@ liveClaimBinding reads (namespace, name) = do
   except (bindClaim (target reads) (namespace, name) claim volume disk)
 
 -- | A live snapshot of this disk, proved from the snapshot to Google's copy.
-liveSnapshotChain :: CsiReads -> (Text, Text) -> ClaimBinding -> Check SnapshotBinding
-liveSnapshotChain reads (namespace, name) source = do
+liveSnapshotChain :: Purpose -> CsiReads -> (Text, Text) -> ClaimBinding -> Check SnapshotBinding
+liveSnapshotChain purpose reads (namespace, name) source = do
   snapshot <- required "the snapshot" (readObject reads "volumesnapshots.snapshot.storage.k8s.io" (Just namespace) name)
   contentName <- except (snapshotContentName snapshot)
   content <- required "the snapshot's content object" (readObject reads "volumesnapshotcontents.snapshot.storage.k8s.io" Nothing contentName)
   uid <- maybe (refuse "the snapshot has no UID") pure (textAt ["metadata", "uid"] snapshot)
   provider <- required "Google's snapshot" (readGoogleSnapshot reads (provisionedName (target reads) uid))
-  except (bindSnapshot (target reads) (namespace, name) source snapshot content provider)
+  except (bindSnapshot purpose (target reads) (namespace, name) source snapshot content provider)
 
 -- | A disk may grow; everything that identifies it may not change.
 sameDisk :: ClaimBinding -> ClaimBinding -> Bool
