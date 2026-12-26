@@ -177,6 +177,10 @@ mkKubernetesRuntimeOpsAndBatchWithCacheKey config resolveCacheKey specs =
               | owner == mutationResource mutation
               , digest == mutationNativeDigest mutation ->
                   pure (collectionDeleteRequest (mutationAddress mutation) uid revision)
+            (RetireResource, KubernetesFailed uid revision (Just owner) digest)
+              | owner == mutationResource mutation
+              , digest == mutationNativeDigest mutation ->
+                  pure (collectionDeleteRequest (mutationAddress mutation) uid revision)
             (UpdateResource, KubernetesPresent _ _ _ _)
               | not (supportedUpdateAddress (mutationAddress mutation)) ->
                   pure (Left "Kubernetes update kind lacks a proved conditional mutation policy")

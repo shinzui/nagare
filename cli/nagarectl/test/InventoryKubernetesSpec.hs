@@ -4527,7 +4527,7 @@ inventoryKubernetesTests =
             refused <- adapterPrepare adapter verification
             assertBool "foreign or changed unready route prepared verification" (isLeft refused)
         writeIORef state before >> adapterPrepare adapter (operation UpdateResource) >>= void . expectRight -- EP-246: a carried route's TLS opt-out
-    , testCase "retained unready access route can be conditionally collected" $ do
+    , testCase "retained unready access route can be conditionally collected, or a Job that failed" $ forM_ [KubernetesNotReady, KubernetesFailed] $ \unready -> do
         let value =
               object
                 [ "apiVersion" .= ("serving.knative.dev/v1beta1" :: Text)
@@ -4558,7 +4558,7 @@ inventoryKubernetesTests =
                     )
                 )
             bound = Map.singleton resource native
-            before = KubernetesNotReady physical "4" (Just resource) (contentDigest bytes)
+            before = unready physical "4" (Just resource) (contentDigest bytes)
             collectionOperation = operation RetireResource
         state <- newIORef before
         calls <- newIORef (0 :: Int)
@@ -4575,10 +4575,10 @@ inventoryKubernetesTests =
                 }
             adapter = mkKubernetesAdapter bound nativeOps
         prepared <- adapterPrepare adapter collectionOperation >>= expectRight
-        writeIORef state (KubernetesNotReady physical "5" (Just resource) (contentDigest "edited"))
+        writeIORef state (unready physical "5" (Just resource) (contentDigest "edited"))
         stale <- adapterPreflight adapter collectionOperation prepared
         assertBool "changed unready route was accepted" (isLeft stale)
-        writeIORef state (KubernetesNotReady physical "5" (Just resource) (contentDigest bytes))
+        writeIORef state (unready physical "5" (Just resource) (contentDigest bytes))
         adapterPreflight adapter collectionOperation prepared >>= expectRight
         adapterExecute adapter collectionOperation prepared >>= (@?= AdapterEffectCompleted)
         _ <- adapterVerify adapter collectionOperation prepared >>= expectRight

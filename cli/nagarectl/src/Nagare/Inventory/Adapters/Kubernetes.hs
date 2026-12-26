@@ -597,6 +597,9 @@ validateBefore operation resource target desiredDigest state =
       | owner == resource && not (T.null revision) && digest == desiredDigest -> Right ()
     (RetireResource, KubernetesNotReady _ revision (Just owner) digest)
       | owner == resource && not (T.null revision) && digest == desiredDigest -> Right ()
+    -- A failed restore's Job must go before the claim it holds can.
+    (RetireResource, KubernetesFailed _ revision (Just owner) digest)
+      | owner == resource && not (T.null revision) && digest == desiredDigest -> Right ()
     (RunDeclaredOperation, KubernetesPresent _ revision (Just owner) _) | owner == resource && not (T.null revision) -> Right ()
     (RunDeclaredOperation, KubernetesAbsent _) -> Right ()
     (OpenMaintenanceSession, KubernetesPresent _ revision (Just owner) digest)

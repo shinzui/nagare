@@ -1,9 +1,9 @@
 diff --git a/cli/nagarectl/src/Nagare/Inventory/Adapters/KubernetesProof.hs b/cli/nagarectl/src/Nagare/Inventory/Adapters/KubernetesProof.hs
-index 05cd8a20..68220089 100644
+index 1eb0a5c1..69689eff 100644
 --- a/cli/nagarectl/src/Nagare/Inventory/Adapters/KubernetesProof.hs
 +++ b/cli/nagarectl/src/Nagare/Inventory/Adapters/KubernetesProof.hs
-@@ -380,7 +380,7 @@ requireWriteTarget mutation current stamp = case mutationAction mutation of
-       KubernetesNotReady uid _ (Just owner) _ | owner == mutationResource mutation -> Just uid
+@@ -396,7 +396,7 @@ requireWriteTarget mutation current stamp = case mutationAction mutation of
+       KubernetesFailed uid _ (Just owner) _ | mutationAction mutation == RetireResource, owner == mutationResource mutation -> Just uid
        _ -> Nothing
      sameObject = isJust (owned (mutationBefore mutation)) && owned current == owned (mutationBefore mutation)
 -    inSync = digestOf (mutationBefore mutation) == Just (mutationNativeDigest mutation)

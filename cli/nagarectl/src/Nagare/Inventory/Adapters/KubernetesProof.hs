@@ -238,6 +238,16 @@ completionProof mutation state
                   , "absence" .= absence
                   ]
               )
+        KubernetesFailed physical _ _ _ ->
+          contentDigest
+            <$> canonicalValue
+              ( object
+                  [ "operation" .= mutationOperation mutation
+                  , "resource" .= mutationResource mutation
+                  , "removedPhysical" .= physical
+                  , "absence" .= absence
+                  ]
+              )
         _ -> Left "collection lacks a present historical precondition"
       KubernetesUnknown reason -> Left ("Kubernetes observation unavailable: " <> reason)
       KubernetesNotReady {} -> Left "Kubernetes object remains present but is not ready"
@@ -383,12 +393,14 @@ requireWriteTarget mutation current stamp = case mutationAction mutation of
     owned state = case state of
       KubernetesPresent uid _ (Just owner) _ | owner == mutationResource mutation -> Just uid
       KubernetesNotReady uid _ (Just owner) _ | owner == mutationResource mutation -> Just uid
+      KubernetesFailed uid _ (Just owner) _ | mutationAction mutation == RetireResource, owner == mutationResource mutation -> Just uid
       _ -> Nothing
     sameObject = isJust (owned (mutationBefore mutation)) && owned current == owned (mutationBefore mutation)
     inSync = digestOf (mutationBefore mutation) == Just (mutationNativeDigest mutation)
     digestOf state = case state of
       KubernetesPresent _ _ _ digest -> Just digest
       KubernetesNotReady _ _ _ digest -> Just digest
+      KubernetesFailed _ _ _ digest | mutationAction mutation == RetireResource -> Just digest
       _ -> Nothing
 
 -- | G6, RES-4 U10: a write refused because the object moved after the read
