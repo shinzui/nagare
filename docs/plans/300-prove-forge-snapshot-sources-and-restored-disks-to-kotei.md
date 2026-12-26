@@ -78,7 +78,32 @@ Unpinning, or pruning the pinned snapshot, is refused while any disk made from i
   `spec`, and later sets `spec.closed`, which can never be unset. The verifier alone writes `status`.
   Rationale: Kotei deletes a claim only after its proof says `closed`, and a claim whose creation failed must be
   closed too, though no object exists. Only Kotei's own database knows when an attempt is over, and Nagare must
-  not read it. Kotei's client only reads proofs today, so it needs a change; its exact shape is agreed in M1.
+  not read it. Kotei's client only reads proofs today, so it needs a change.
+  Date: 2026-12-26 (operator)
+
+- Decision: Kotei may also create a request that is already closed. The object's name settles a race between an open and
+  a closed create.
+  Rationale: Kotei charges for a disk before its first write to the cluster. If it dies there, no request exists, and
+  one that could not be created closed would leave that charge for ever.
+  Date: 2026-12-26 (from Kotei's review)
+
+- Decision: The admission policy refuses a claim whose request is closed or differs, and does not look for a missing
+  request. Kotei's account is the only one that may create claims in the namespace, and it creates the request first.
+  Rationale: `ValidatingAdmissionPolicy` parameters are chosen by a fixed name or a label, never by a name from the
+  request, so it can check every request that exists but not that one is absent. A webhook could, but would be one
+  more service that has to be up before a build can start.
+  Date: 2026-12-26
+
+- Decision: A snapshot name has one approval for ever. Unpinning leaves a permanent record of it, which the verifier still
+  reads, and a renewed receipt with another approval needs a new snapshot.
+  Rationale: Kotei can crash after charging for a disk and before creating its request, so an unpin cannot see that
+  attempt. Its later, already closed request must still get the right approval, from Nagare's own reviewed record and
+  never from Kotei, or the charge could not be freed.
+  Date: 2026-12-26 (from Kotei's review)
+
+- Decision: Kotei owns the `VolumeProof` definition and its request rules, in its repository. Nagare installs a copy pinned
+  by digest and owns the status values.
+  Rationale: Kotei must also work without Nagare.
   Date: 2026-12-26 (operator)
 
 - Decision: The operator approves a snapshot for Forge by applying the reviewed pin of M2.
@@ -140,44 +165,85 @@ Relevant decisions:
 
 ### M1. Agree the contract
 
-Write the `VolumeProof` definition under `cluster/bootstrap/csi-snapshots/`, with `status` as a subresource so
-that only the verifier can write it. Agree with Kotei's maintainer how its client creates and closes a request. Reuse Kotei's `scripts/fixtures/forge-csi-handoff` values as a golden test: the same input must
-give the same `status`. Nothing else starts until Kotei's client accepts these bytes.
+Kotei's request is this `spec`; everything in it is immutable except `closed`, which may only go from false to true:
+
+```yaml
+apiVersion: storage.kotei.dev/v1
+kind: VolumeProof
+metadata: {name: forge-<first 48 characters of request>, namespace: kotei-qualify-1}
+spec: {request: <sha256>, job: <Job name>, source: <VolumeSnapshot name>, bytes: 11811160064, closed: false}
+```
+
+`job` is in clear text because a policy cannot recover it from the digest. The name rule stops a request from taking a
+snapshot's name. It and the `spec` rules bind Kotei's account. The snapshot's own proof has the snapshot's name and none
+of these fields, so the schema leaves them optional, and only Nagare's account may create such a proof. Kotei may create, read and patch these objects and may not touch `status`.
+
+Reuse Kotei's `scripts/fixtures/forge-csi-handoff` values as a golden test: the same input must give the same `status`.
+Nothing else starts until Kotei's client accepts these bytes. Kotei's side is `mori://shinzui/kotei/plans/273-own-the-volume-proof-contract-and-close-every-csi-request`; its first
+milestone delivered the definition: `deploy/forge-csi/volumeproof-crd.json` at commit `805c89f1`, SHA-256
+`2c73c74921cbee8102cea7016c8de8f4e546212f984b9bbd0c292b15696dc903`. Vendor exactly those bytes.
 
 ### M2. Pin a snapshot
 
 Add `nagarectl storage pin-snapshot` and `unpin-snapshot`, each saving a review. The pin is a scope of its own that
-records the snapshot, the manifest and approval digests, the allocation quantum and an expiry. `pruneChanges`
-refuses a pinned snapshot. Unpin is refused while a claim, volume or Google disk made from the copy exists, or
-while that cannot be read; Google's `sourceSnapshotId` finds a disk whose Kubernetes objects are gone.
+records the snapshot, the manifest and approval digests, the allocation quantum and an expiry. Its identity is the
+namespace and the snapshot's Kubernetes name, because two volumes' IDs can form the same name. Unpin replaces it with a
+terminal record that keeps the approval, as a prune does (ADR 44), and that name is never pinned again. `pruneChanges`
+refuses a pinned snapshot. Unpin is refused while a claim, volume or Google disk made from the copy exists, while
+a request that names it has not reached `deleted`, or while any of that cannot be read; Google's `sourceSnapshotId` finds a disk whose Kubernetes objects are gone.
 
-An expired pin stops new restores only. It does not allow a prune, because a running build may still hold a disk.
+An expired pin stops new restores only. It does not allow a prune, because a running build may still hold a disk, and the
+proofs of claims already made keep working. The quantum is whole GiB and no less than the disk type's minimum, because
+Kotei requires the claim's and the volume's capacity to equal the requested bytes exactly.
 
 ### M3. The verifier
 
 Add an executable beside the lifecycle worker that reads pins, claims, volumes, pods, attachments and Google's
-disks and snapshots, and writes proofs that are valid for a few minutes. Move the pure judgements it needs from
+disks and snapshots, and writes proofs valid for 300 seconds, renewed at least every 100. It acts on watch events, because
+a build waits for `detached`. Move the pure judgements it needs from
 `CsiEvidence.hs` into `cli/nagare-core`. The rules that matter:
 
-- A failed or partial read writes nothing, so the old proof expires.
+- A failed or partial read writes nothing, so the old proof expires. All fields of one `status` come from one round of
+  reads and are written together.
 - `exclusive` needs one volume holder and at most one pod naming the claim.
-- `detached` needs no pod, no `VolumeAttachment` and no user on Google's disk.
-- `closed` needs Kotei's request and a fence that works. The verifier sends a server-side dry-run create of the
-  claim and reports `closed` only when it is refused.
+- `detached` needs no pod, no `VolumeAttachment` and no user on Google's disk. It is not reported for an open request
+  whose volume is not bound yet, and beside `closed` it comes from reads that began after `spec.closed` was seen.
+- `closed` needs `spec.closed` and a fence that works: a server-side dry-run create of the claim that this policy itself
+  refuses. A quota, permission or already-exists refusal proves nothing. If no claim was ever seen, the verifier first
+  waits longer than the API server's request timeout and reads again uncached, because a create admitted just before
+  the close may be stored just after it.
 - `deleted` needs `closed` and Google's answer that the disk is absent, by name and, if one was seen, by numeric ID.
   A missing claim alone proves nothing.
+- `uid`, `volumeUid` and `disk` stay after deletion, because Kotei compares them. A deleted request is final: its
+  `validUntil` is the end of its retention, 30 days, after which Nagare removes it.
+
+The dry run needs the right to create claims, so the policy refuses every create by the verifier that is not one.
 
 It runs in `nagare-csi` under its own service account and its own Google identity, with the read role only.
 
 ### M4. The namespace
 
 Add a reviewed declaration for a Forge namespace: its quotas, a deny-by-default network policy that also blocks the
-metadata server, and Kotei's rights. Kotei may read snapshots, contents, classes, volumes and proofs, and may
-create, read and delete claims and helper pods in that namespace alone.
+metadata server, and Kotei's rights. The account that receives them is a reviewed input, because Kotei can run in
+another namespace or through a kubeconfig. Forge's Jobs run in this namespace too, so beside snapshots, contents,
+classes, volumes, claims and requests, Kotei needs jobs, pods and their logs, and the secrets, service accounts and
+network policies of its Jobs.
 
-A `ValidatingAdmissionPolicy`, which Kubernetes evaluates itself with no webhook to keep running, admits a claim only
-if it names the pinned snapshot, `nagare-pd`, `ReadWriteOncePod` and an unclosed request. It admits a pod that
-mounts such a claim only if the request's own job owns it.
+A `ValidatingAdmissionPolicy`, which Kubernetes evaluates itself with no webhook to keep running, checks three things:
+
+- A claim made from a snapshot names the pinned one, uses `nagare-pd` and `ReadWriteOncePod`, and matches an unclosed
+  request if one of its name exists. Kotei's image staging also creates plain claims here; those pass, within the quota.
+- A pod that mounts such a claim is either the request's own Job's, or Kotei's helper: a bare pod with the claim's name and
+  request annotation that mounts it read-only.
+  A new pod on the claim of a closed request is refused, whoever makes it.
+- Only Kotei's account creates `forge-` proofs and only Nagare's creates the others. Only the verifier sets the label
+  `storage.kotei.dev/finished`. The definition itself enforces that a `spec` changes only by closing.
+
+The claim rule compares names first, so it never reads fields a snapshot's proof lacks.
+
+The policy is evaluated against every proof in the namespace, so measure its cost with a month's worth of closed ones. If it
+matters, the verifier labels a proof finished once it is `deleted` and a claim's UID was seen, and the binding skips that
+label. Kotei sends one create per claim, so none can follow a claim that existed. Kotei must not be able to set the label.
 
 ### M5. Prove it on Google Cloud
 
@@ -224,8 +290,8 @@ deleted by name prefix.
 
 ## Interfaces and Dependencies
 
-- `storage.kotei.dev/v1` `VolumeProof`: the group name and the `status` fields belong to Kotei. Nagare owns the
-  definition's installation and the status values.
+- `storage.kotei.dev/v1` `VolumeProof`: Kotei owns the definition and its request rules. Nagare installs a pinned copy, as it
+  does the snapshot definitions in `cluster/bootstrap/vendor/`, and owns the status values.
 - `ReadWriteOncePod` with `nagare-pd` is checked in the EP-299 follow-up drill `ep299c`; M4 depends on it.
 - Kotei's qualification plan waits for M4:
   `mori://shinzui/kotei/plans/264-qualify-forge-csi-store-reuse-against-a-warm-binary-cache`.
