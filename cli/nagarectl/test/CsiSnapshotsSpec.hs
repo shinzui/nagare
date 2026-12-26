@@ -25,6 +25,7 @@ import Nagare.Inventory.BucketCloudScope (CloudBucketTarget (..))
 import Nagare.Inventory.Cloud (NativeRegistration (..), RegistrationClass (ManagedRegistration))
 import Nagare.Inventory.Components.CsiSnapshots
 import Nagare.Inventory.CsiCloudAccess (csiAccountEmail, csiReservationConflicts, csiResourcePrefix)
+import Nagare.Inventory.CsiRestore (verifyScript)
 import Nagare.Inventory.Digest (contentDigest)
 import Nagare.Inventory.Journal (FailureClass (KnownNoEffect), mkOperationId)
 import Nagare.Ops.CsiSnapshots
@@ -34,6 +35,8 @@ import Nagare.Resource.Policy (RecoveryClass (Idempotent))
 import Nagare.Resource.Reference (Dependency (OrderedAfter))
 import Nagare.Resource.Types
 import Nagare.Resource.Wire (encodeCanonicalScope)
+import System.Exit (ExitCode (..))
+import System.Process (readProcessWithExitCode)
 import Test.Tasty
 import Test.Tasty.HUnit
 
@@ -48,6 +51,7 @@ csiSnapshotsTests =
     , testCase "an unchanged payload recompiles to the accepted scopes, so a repeat bootstrap writes nothing" recompiled
     , testCase "a zone outside the region, or a quote in a setting, refuses" refusedSettings
     , testCase "a DaemonSet is ready only at its current generation on at least one node" daemonSets
+    , testCase "a restore's check takes a refused connection as blocked and an open one as a way out" isolationCheck
     , testCase "status is disabled, pending, ready, degraded or installed but unused" statuses
     , testCase "each unhealthy observation names its failed check" degradations
     , testCase "every remaining dependent, and every failed list, blocks disabling" dependents
@@ -55,6 +59,20 @@ csiSnapshotsTests =
     , testCase "the live data disk is proved before any cloud change, even an empty one" liveDataDisk
     , testCase "a disk attached after review stops a VM replacement at apply" lateAttachment
     ]
+
+-- | k3s enforces the deny policy by rejecting, so the pod sees a refusal.
+isolationCheck :: IO ()
+isolationCheck = do
+  let reaches = fst (T.breakOn "targets = " verifyScript)
+      probe =
+        T.unlines
+          [ "server = socket.create_server(('127.0.0.1', 0))"
+          , "address = server.getsockname()"
+          , "opened = reaches(address)"
+          , "server.close()"
+          , "print(opened, reaches(address))"
+          ]
+  readProcessWithExitCode "python3" ["-I", "-c", T.unpack (reaches <> probe)] "" >>= (@?= (ExitSuccess, "True False\n", ""))
 
 definitions :: IO ()
 definitions = do

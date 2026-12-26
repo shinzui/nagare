@@ -65,7 +65,7 @@ csiSnapshotsTests =
         length <$> recorded world >>= (@?= 0)
     ]
   where
-    options root = CsiDrillOptions {context = "drill", project = "sandbox", runDirectory = Just (root </> "run"), nagarectl = "nagarectl"}
+    options root = CsiDrillOptions {context = "drill", project = "sandbox", runDirectory = Just (root </> "run"), nagarectl = "nagarectl", attempt = 1}
     drilling :: (FilePath -> IORef Cloud -> Assertion) -> Assertion
     drilling body = withSystemTempDirectory "csi-drill" $ \root -> do
       createDirectoryIfMissing True (root </> "config/nagare/contexts")

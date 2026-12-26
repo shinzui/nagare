@@ -38,6 +38,8 @@ data CsiDrillOptions = CsiDrillOptions
   -- applies reviews without asking again.
   , runDirectory :: !(Maybe FilePath)
   , nagarectl :: !FilePath
+  , attempt :: !Int
+  -- ^ Names this round's snapshot and restore; an ID is never reused.
   }
   deriving stock (Eq, Show, Generic)
 
@@ -75,6 +77,11 @@ beforeDigest, afterDigest :: Text
 beforeDigest = "6db7d803e74f1ffa7d8f5adc0bf95b3e15bf4c8373fffadf546227cc6c6742cb"
 afterDigest = "f39592393ef0859cb196a52693d2cea00fb2df784b3c04ae54aa7cadb8e562f8"
 
+-- | The snapshot and restore IDs of this attempt.
+pointName, copyName :: CsiDrillOptions -> String
+pointName options = "point" <> show (options ^. #attempt)
+copyName options = "copy" <> show (options ^. #attempt)
+
 csiSnapshotDrill :: Runtime -> CsiDrillOptions -> IO ()
 csiSnapshotDrill runtime options = do
   drill <- open
@@ -108,13 +115,13 @@ csiSnapshotDrill runtime options = do
   -- 4. copy, change the live file, restore the copy beside it
   _ <- once drill "upload-before" (upload drill app "before")
   expiry <- once drill "expiry" (T.pack . formatTime defaultTimeLocale timeFormat . addUTCTime lifetime <$> runtime ^. #now)
-  _ <- reviewed drill "capture" ["storage", "snapshot", app, volume, "--config", config, "--backend", "csi", "--snapshot-id", "point1", "--expires-at", T.unpack expiry, "--save-plan"]
+  _ <- reviewed drill "capture" ["storage", "snapshot", app, volume, "--config", config, "--backend", "csi", "--snapshot-id", point, "--expires-at", T.unpack expiry, "--save-plan"]
   listed <- captureText runtime "the snapshots cannot be listed" (ctl ["storage", "snapshots", app, volume, "--config", config, "--backend", "csi"])
-  unless (any (\line -> take 2 (T.words line) == ["point1", "ready"]) (T.lines listed)) (refuse ("the snapshot is not listed as ready: " <> listed))
+  unless (any (\line -> take 2 (T.words line) == [T.pack point, "ready"]) (T.lines listed)) (refuse ("the snapshot is not listed as ready: " <> listed))
   say' "snapshot ready, source disk verified"
   _ <- once drill "upload-after" (upload drill app "after")
-  _ <- reviewed drill "restore" ["storage", "restore", app, volume, "point1", "--config", config, "--backend", "csi", "--restore-id", "copy1", "--verify-upload-probe", "--save-plan"]
-  scratch <- once drill "scratch-disk" (claimDisk drill ("nagare-csi-restore-" <> app <> "-" <> volume <> "-copy1"))
+  _ <- reviewed drill "restore" ["storage", "restore", app, volume, point, "--config", config, "--backend", "csi", "--restore-id", copy, "--verify-upload-probe", "--save-plan"]
+  scratch <- once drill "scratch-disk" (claimDisk drill ("nagare-csi-restore-" <> app <> "-" <> volume <> "-" <> copy))
   when (scratch == source) (refuse "the restore did not get a disk of its own")
   restored <- once drill "restored-probe" (probeDigest drill)
   same "the restored file" beforeDigest restored
@@ -127,8 +134,8 @@ csiSnapshotDrill runtime options = do
   -- 6. remove the restore in order, then the copy
   _ <- reviewed drill "retire" ["inventory", "retire", "--scope", restoreScope, "--out"]
   forM_ ["verify", "scratch", "policy"] $ \role ->
-    reviewed drill ("collect-" <> role) ["inventory", "collect", "--resource", restoreScope <> "/copy1/" <> role, "--out"]
-  _ <- reviewed drill "prune" ["storage", "prune-snapshot", app, volume, "point1", "--config", config, "--backend", "csi", "--save-plan"]
+    reviewed drill ("collect-" <> role) ["inventory", "collect", "--resource", restoreScope <> "/" <> copy <> "/" <> role, "--out"]
+  _ <- reviewed drill "prune" ["storage", "prune-snapshot", app, volume, point, "--config", config, "--backend", "csi", "--save-plan"]
   -- 7. the archive backend still protects the same volume
   _ <- reviewed drill "archive" ["storage", "snapshot", app, volume, "--config", config, "--snapshot-id", "archive1", "--save-plan"]
   _ <- reviewed drill "archive-restore" ["storage", "restore", app, volume, "archive1", "--config", config, "--restore-id", "archivecopy", "--save-plan"]
@@ -165,8 +172,10 @@ csiSnapshotDrill runtime options = do
   say' ("CSI snapshot drill OK: record in " <> T.pack (root' drill "record.json"))
   where
     restoreScope :: String
-    restoreScope = "standalone:csi-restore-" <> intercalate' [namespace, app, volume, "copy1"]
+    restoreScope = "standalone:csi-restore-" <> intercalate' [namespace, app, volume, copy]
     lifetime = 1800
+    point = pointName options
+    copy = copyName options
     deploy file volumes image =
       ["deploy", "--file", file]
         <> concat [["--service-volume-recovery", name <> "=uploads-backup:uploads-key:v1"] | name <- volumes]
@@ -389,7 +398,7 @@ pruneRefused :: Drill -> String -> String -> IO Text
 pruneRefused drill phase reason = do
   let review = root' drill ("reviews/rejected-" <> phase)
       logged = review <> ".log"
-  answered <- invoke (drill ^. #runtime) (nagare drill ["storage", "prune-snapshot", app, volume, "point1", "--config", config, "--backend", "csi", "--save-plan", review] & #stdoutTo .~ WriteTo logged & #stderrTo .~ SameAsStdout)
+  answered <- invoke (drill ^. #runtime) (nagare drill ["storage", "prune-snapshot", app, volume, pointName (drill ^. #options), "--config", config, "--backend", "csi", "--save-plan", review] & #stdoutTo .~ WriteTo logged & #stderrTo .~ SameAsStdout)
   printed <- TIO.readFile logged
   issued <- doesFileExist (review </> "review.json")
   when (answered ^. #exit == 0 || issued) (refuse ("the " <> T.pack phase <> " prune was not refused"))
@@ -428,7 +437,7 @@ claimDisk drill claim = do
 -- | What the restore's Job found in the scratch copy, from its termination message.
 probeDigest :: Drill -> IO Text
 probeDigest drill = do
-  message <- kubectl drill ["get", "pods", "-l", "job-name=nagare-csi-verify-" <> app <> "-" <> volume <> "-copy1", "-o", "jsonpath={.items[*].status.containerStatuses[*].state.terminated.message}"] "the restore's report cannot be read"
+  message <- kubectl drill ["get", "pods", "-l", "job-name=nagare-csi-verify-" <> app <> "-" <> volume <> "-" <> copyName (drill ^. #options), "-o", "jsonpath={.items[*].status.containerStatuses[*].state.terminated.message}"] "the restore's report cannot be read"
   decoded "the restore's report" message >>= \case
     Object fields | Just (String digest) <- KeyMap.lookup "probe" fields -> pure digest
     _ -> refuse ("the restore's report holds no digest: " <> message)

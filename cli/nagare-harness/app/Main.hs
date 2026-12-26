@@ -159,6 +159,7 @@ csiDrillParser =
       <*> (T.pack <$> strArgument (metavar "PROJECT" <> help "Its GCP project, which must match the context's"))
       <*> optional (strOption (long "run" <> metavar "DIR" <> help "The run directory of a drill to continue (default: a fresh /private/tmp/nagare-csi-drill.XXXXXX)"))
       <*> strOption (long "nagarectl" <> metavar "PATH" <> value "nagarectl" <> showDefault <> help "The packaged nagarectl to test")
+      <*> option auto (long "attempt" <> metavar "N" <> value 1 <> showDefault <> help "Names the snapshot pointN and the restore copyN; raise it to repeat them, since an ID is never reused")
 
 versionArgument :: Parser Text
 versionArgument = T.pack <$> strArgument (metavar "VERSION" <> help "major.minor.patch")

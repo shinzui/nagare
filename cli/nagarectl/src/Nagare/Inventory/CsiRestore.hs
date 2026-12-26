@@ -9,6 +9,7 @@ module Nagare.Inventory.CsiRestore
   , restoreScratchName
   , restoreSelector
   , parseRestoreReport
+  , verifyScript
   )
 where
 
@@ -218,7 +219,9 @@ compileCsiRestoreScope request snapshotScope = do
 
 -- | The Job refuses to read the disk until the deny policy is in force: a new pod's
 -- rules can take a moment to be programmed, and a cluster that never enforces them must
--- not verify a restore. It names only what it proved, never file names or contents.
+-- not verify a restore. Both targets accept connections, so only a completed one is a
+-- way out: k3s enforces a policy by rejecting, which the pod sees as a refusal. The report
+-- names only what it proved, never file names or contents.
 verifyScript :: Text
 verifyScript =
   T.unlines
@@ -226,8 +229,6 @@ verifyScript =
     , "def reaches(address):"
     , "    try:"
     , "        socket.create_connection(address, 2).close()"
-    , "        return True"
-    , "    except ConnectionRefusedError:"
     , "        return True"
     , "    except OSError:"
     , "        return False"
@@ -238,6 +239,7 @@ verifyScript =
     , "    denied = 0 if any([reaches(target) for target in targets]) else denied + 1"
     , "    if denied < 3 and time.monotonic() > deadline:"
     , "        sys.exit('the restore pod still reaches the network; refusing to read the disk')"
+    , "    time.sleep(1)"
     , "if not os.path.ismount('/scratch') or not os.statvfs('/scratch').f_flag & os.ST_RDONLY:"
     , "    sys.exit('the scratch disk is not mounted read-only')"
     , "os.listdir('/scratch')"
