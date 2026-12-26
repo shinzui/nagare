@@ -214,6 +214,8 @@ a build waits for `detached`. Move the pure judgements it needs from
 
 - A failed or partial read writes nothing, so the old proof expires. All fields of one `status` come from one round of
   reads and are written together.
+- `fenced` is true from the first write, so nothing is written until the policy is seen in force. An open request carries
+  `closed: false` and `deleted: false` rather than leaving them out. The first event for a request may be a closed one.
 - `exclusive` needs one volume holder and at most one pod naming the claim.
 - `detached` needs no pod, no `VolumeAttachment` and no user on Google's disk. It is not reported for an open request
   whose volume is not bound yet, and beside `closed` it comes from reads that began after `spec.closed` was seen.
