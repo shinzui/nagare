@@ -109,6 +109,8 @@ compileCsiSnapshots input = do
                   Map.fromList
                     [ (deployment "snapshot-controller", policy : snapshotClasses)
                     , (deployment "pd-controller", [policy, config, driver] <> snapshotClasses)
+                    , -- Its creation waits for ready pods, which cannot exist before their account.
+                      (address "apps/v1" "DaemonSet" (Just csiNamespace) "pd-node", nodeAccess)
                     ]
               , upstreamExternalAfter = Map.fromList [(member, crds) | member <- snapshotClasses <> [deployment "snapshot-controller", deployment "pd-controller"]]
               }
@@ -122,6 +124,11 @@ compileCsiSnapshots input = do
     policy = address "networking.k8s.io/v1" "NetworkPolicy" (Just csiNamespace) "no-node-credentials"
     config = address "v1" "ConfigMap" (Just csiNamespace) "pd-controller"
     driver = address "storage.k8s.io/v1" "CSIDriver" Nothing csiDriverName
+    nodeAccess =
+      [ address "v1" "ServiceAccount" (Just csiNamespace) "pd-node"
+      , address "rbac.authorization.k8s.io/v1" "ClusterRole" Nothing "nagare-csi-pd-node"
+      , address "rbac.authorization.k8s.io/v1" "ClusterRoleBinding" Nothing "nagare-csi-pd-node"
+      ]
     snapshotClasses = map (address "snapshot.storage.k8s.io/v1" "VolumeSnapshotClass" Nothing) [csiSnapshotClassName, csiDeletingSnapshotClassName]
     crds =
       [ known (kubernetesObjectIdentity csiSnapshotCrdScopeId crdKey (address "apiextensions.k8s.io/v1" "CustomResourceDefinition" Nothing (name <> ".snapshot.storage.k8s.io")))

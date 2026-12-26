@@ -48,7 +48,7 @@ csiSnapshotsTests =
     , testCase "the driver has one keyless identity, pinned images and no path to the node's account" driverMembers
     , testCase "the provisioner may watch snapshots and hold one while a disk is made from it" provisionerSnapshotGrant
     , testCase "the classes, region and context prefix are the reviewed ones" classes
-    , testCase "the controllers start after the policy, the classes and the definitions" ordering
+    , testCase "the controllers start after the policy, the classes and the definitions, and the node driver after its account" ordering
     , testCase "an unchanged payload recompiles to the accepted scopes, so a repeat bootstrap writes nothing" recompiled
     , testCase "a zone outside the region, or a quote in a setting, refuses" refusedSettings
     , testCase "a DaemonSet is ready only at its current generation on at least one node" daemonSets
@@ -147,6 +147,15 @@ ordering = do
       after resource = [target' | OrderedAfter target' <- toList (resource ^. #dependencies)]
   assertBool "policy first" (policy ^. #identity `elem` after controller)
   assertBool "classes first" (all ((`elem` after controller) . (^. #identity)) snapshotClasses)
+  assertBool
+    "the node driver's account and rights first"
+    ( all
+        ((`elem` after (member "apps/v1" "DaemonSet" (Just "nagare-csi") "pd-node")) . (^. #identity))
+        [ member "v1" "ServiceAccount" (Just "nagare-csi") "pd-node"
+        , member "rbac.authorization.k8s.io/v1" "ClusterRole" Nothing "nagare-csi-pd-node"
+        , member "rbac.authorization.k8s.io/v1" "ClusterRoleBinding" Nothing "nagare-csi-pd-node"
+        ]
+    )
   (crds, _) <- compileCsiSnapshotCrds "../.." theCluster >>= expect
   assertBool "definitions first" (and [definition ^. #identity `elem` after class' | definition <- managed crds, class' <- snapshotClasses])
 
