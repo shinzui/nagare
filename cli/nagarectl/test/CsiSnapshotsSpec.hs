@@ -63,6 +63,12 @@ definitions = do
   sort [nameText name | Kubernetes _ "apiextensions.k8s.io" _ Nothing name <- addresses scope]
     @?= map (<> ".snapshot.storage.k8s.io") snapshotResources
   Map.size native @?= 3
+  noStatus native
+
+-- | The Kubernetes adapter refuses an object that sets its controller-owned status.
+noStatus :: Map.Map ResourceId (ManagedResource, ByteString) -> IO ()
+noStatus native =
+  [nameText name | (resource, bytes) <- Map.elems native, Right (Object root) <- [eitherDecodeStrict bytes], KM.member "status" root, Kubernetes _ _ _ _ name <- [resource ^. #address]] @?= []
 
 compiled :: IO (ScopeDeclaration, Map.Map ResourceId (ManagedResource, ByteString))
 compiled = compileCsiSnapshots input >>= expect
@@ -70,6 +76,7 @@ compiled = compileCsiSnapshots input >>= expect
 driverMembers :: IO ()
 driverMembers = do
   (scope, native) <- compiled
+  noStatus native
   csiReservationConflicts True (Map.singleton (scopeId scope) scope) [] @?= []
   let objects = [value | (_, bytes) <- Map.elems native, Right value <- [eitherDecodeStrict bytes]]
       kinds = [kind | Object root <- objects, Just (String kind) <- [KM.lookup "kind" root]]

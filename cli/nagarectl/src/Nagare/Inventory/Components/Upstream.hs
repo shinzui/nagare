@@ -540,7 +540,12 @@ compileUpstream input = do
     compileAsset (relative, bytes) = do
       objects <- first single (parseKubernetesManifest (SourceLocation (T.pack relative) "") bytes)
       traverse compileOne objects
-    compileOne (location, value) = do
+    compileOne (location, released) = do
+      -- Generated definitions ship an empty status. The controller owns it, and
+      -- the adapter refuses an object that sets it.
+      let value = case released of
+            Object root -> Object (KM.delete "status" root)
+            other -> other
       sourceBytes <- first (single . invalid) (canonicalValue value)
       let temporary = mintResourceId (upstreamOwner input) (upstreamKey input) (known "probe")
           template =
