@@ -82,7 +82,7 @@ csiSnapshotDrill runtime options = do
       say' = note drill
   -- 1. what is there before, with a volume on the shared disk that must not change
   image <- publish drill
-  _ <- reviewed drill "legacy-deploy" (deploy legacyConfig image)
+  _ <- reviewed drill "legacy-deploy" (deploy legacyConfig [volume] image)
   _ <- once drill "legacy-upload" (upload drill legacyApp "legacy")
   legacyClaim <- once drill "legacy-claim" (claimUid drill legacyApp)
   disksBefore <- listing drill "disks-before" "disks"
@@ -101,7 +101,7 @@ csiSnapshotDrill runtime options = do
   say' "CSI ready"
   same "the shared-disk volume's claim" legacyClaim =<< claimUid drill legacyApp
   -- 3. an application on a disk of its own
-  _ <- reviewed drill "deploy" (deploy config image)
+  _ <- reviewed drill "deploy" (deploy config [volume, "scratch"] image)
   source <- once drill "source-disk" (claimDisk drill ("nagare-vol-" <> app <> "-" <> volume))
   _ <- converged drill "attached-replan"
   say' ("source disk " <> source <> " attached; the replan is empty")
@@ -167,8 +167,10 @@ csiSnapshotDrill runtime options = do
     restoreScope :: String
     restoreScope = "standalone:csi-restore-" <> intercalate' [namespace, app, volume, "copy1"]
     lifetime = 1800
-    deploy file image =
-      ["deploy", "--file", file, "--tag", T.unpack (T.takeWhileEnd (/= ':') (T.takeWhile (/= ' ') image)), "--image-resource", T.unpack (T.drop 1 (T.dropWhile (/= ' ') image)), "--service-volume-recovery", volume <> "=uploads-backup:uploads-key:v1", "--save-plan"]
+    deploy file volumes image =
+      ["deploy", "--file", file]
+        <> concat [["--service-volume-recovery", name <> "=uploads-backup:uploads-key:v1"] | name <- volumes]
+        <> ["--tag", T.unpack (T.takeWhileEnd (/= ':') (T.takeWhile (/= ' ') image)), "--image-resource", T.unpack (T.drop 1 (T.dropWhile (/= ' ') image)), "--save-plan"]
 
     open = do
       settings <- readContext runtime options
