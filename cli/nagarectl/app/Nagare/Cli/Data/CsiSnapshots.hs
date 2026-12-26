@@ -17,7 +17,6 @@ import Data.List.NonEmpty (NonEmpty (..))
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Set qualified as Set
 import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
 import Data.Time (getCurrentTime)
@@ -36,10 +35,9 @@ import Nagare.Inventory.CsiEvidence (SnapshotRecord)
 import Nagare.Inventory.CsiPrune (decidePrune, pruneChanges)
 import Nagare.Inventory.CsiRecords (CsiRecords, storedCsiRecords)
 import Nagare.Inventory.CsiRestore
-import Nagare.Inventory.CsiScopes (csiSnapshotScopeId, isCsiSnapshotScope, prunable)
+import Nagare.Inventory.CsiScopes (csiSnapshotScopeId, isCsiSnapshotScope)
 import Nagare.Inventory.CsiSnapshot
 import Nagare.Inventory.Plan qualified as Plan
-import Nagare.Inventory.Status qualified as Status
 import Nagare.Inventory.Store (HeadManifest (headIncarnations), InventoryStore, ScopeRevision)
 import Nagare.Resource.Inventory
 import Nagare.Resource.Types
@@ -179,16 +177,9 @@ planCsiPrune mctx subject identity output = do
   (_, _, owner, evidence) <- acceptedCopy session subject identity
   mapM_ (requireRecorded session) (Map.lookup owner (Plan.historyAccepted (session ^. #history)) >>= snapshotMember . snd)
   changes <- either dieT pure (pruneChanges now (session ^. #history) owner evidence)
-  inventory <- either (dieT . T.pack . show) pure (composeSnapshot (session ^. #snapshot))
-  let removing =
-        Set.fromList $
-          [resource | CollectRetained resource <- NE.toList changes]
-            <> [resource ^. #identity | Just (_, scope) <- [Map.lookup owner (Plan.historyAccepted (session ^. #history))], Just resource <- [snapshotMember scope], prunable resource]
-      load loader = fst <$> (loader >>= either dieT pure)
-  acceptedNative <- load (Status.loadAcceptedNativeSelected removing (session ^. #store) (session ^. #history) inventory)
-  retainedNative <- load (Status.loadRetainedNative (session ^. #store) (session ^. #history) inventory)
   candidate <- composed session changes
-  saveReview session (Map.restrictKeys (Map.union acceptedNative retainedNative) removing) (decidePrune candidate) candidate output
+  -- The planner loads the removed member itself; supplied members are only declared ones.
+  saveReview session Map.empty (decidePrune candidate) candidate output
   TIO.putStrLn ("Saved the prune of CSI snapshot " <> identity <> ". Apply it to delete the snapshot and Google's copy.")
 
 -- | One accepted snapshot of this volume, by the fields its scope recorded.
