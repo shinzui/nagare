@@ -168,7 +168,7 @@ csiSnapshotDrill runtime options = do
     restoreScope = "standalone:csi-restore-" <> intercalate' [namespace, app, volume, "copy1"]
     lifetime = 1800
     deploy file image =
-      ["deploy", "--file", file, "--tag", T.unpack (T.takeWhileEnd (/= ':') (T.takeWhile (/= ' ') image)), "--image-resource", T.unpack (T.drop 1 (T.dropWhile (/= ' ') image)), "--save-plan"]
+      ["deploy", "--file", file, "--tag", T.unpack (T.takeWhileEnd (/= ':') (T.takeWhile (/= ' ') image)), "--image-resource", T.unpack (T.drop 1 (T.dropWhile (/= ' ') image)), "--service-volume-recovery", volume <> "=uploads-backup:uploads-key:v1", "--save-plan"]
 
     open = do
       settings <- readContext runtime options

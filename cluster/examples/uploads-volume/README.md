@@ -25,7 +25,8 @@ acknowledged only once it is on the disk, so a disk snapshot taken after a `201`
 nagarectl deploy -f cluster/examples/uploads-volume/nagare/Config.hs --dry-run
 
 # 2. Deploy for real, then discover the app URL.
-nagarectl deploy -f cluster/examples/uploads-volume/nagare/Config.hs
+nagarectl deploy -f cluster/examples/uploads-volume/nagare/Config.hs \
+  --service-volume-recovery uploads=uploads-backup:uploads-key:v1
 URL=$(nagarectl app get uploads-volume | sed -n 's/^URL:[[:space:]]*//p')
 
 # 3. Upload a file.
@@ -36,7 +37,8 @@ curl -fsS --data-binary @/tmp/hello.txt "$URL/upload/hello.txt"   # -> stored he
 curl -fsS "$URL/files/hello.txt"          # -> hello durable storage
 
 # 5. Roll the app to prove durability.
-nagarectl deploy -f cluster/examples/uploads-volume/nagare/Config.hs
+nagarectl deploy -f cluster/examples/uploads-volume/nagare/Config.hs \
+  --service-volume-recovery uploads=uploads-backup:uploads-key:v1
 
 # 6. Re-fetch from the new pod — the file is STILL served (durable PVC).
 curl -fsS "$URL/files/hello.txt"          # -> hello durable storage

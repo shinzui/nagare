@@ -130,6 +130,7 @@ simulated root cloud = fake [("HOME", root), ("XDG_CONFIG_HOME", root </> "confi
       | has ["inventory", "apply"] -> land (takeFileName (words' !! 4))
       | has ["inventory", "resume"] -> land (drop 3 (words' !! 4))
       | has ["storage", "prune-snapshot"], "rejected-" `isPrefixOf` review -> pure (1, if review == "rejected-early" then "point1 does not expire until later" else "still used by standalone:csi-restore-personal-uploads-csi-uploads-copy1")
+      | has ["deploy", "--file"], not (has ["--service-volume-recovery", "uploads=uploads-backup:uploads-key:v1"]) -> pure (1, "service volume recovery must cover exactly the retained volumes")
       | has ["storage", "snapshots"] -> ok "ID STATUS\npoint1 ready 0h\n"
       | "--save-plan" `elem` words' || "--out" `elem` words' -> plans ["CreateResource"]
       | otherwise -> ok "ready\n"
