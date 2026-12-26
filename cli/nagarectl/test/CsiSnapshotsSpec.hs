@@ -46,6 +46,7 @@ csiSnapshotsTests =
     "CSI snapshot platform (EP-299)"
     [ testCase "the definitions are their own scope of exactly the three v1 kinds" definitions
     , testCase "the driver has one keyless identity, pinned images and no path to the node's account" driverMembers
+    , testCase "the provisioner may watch snapshots and hold one while a disk is made from it" provisionerSnapshotGrant
     , testCase "the classes, region and context prefix are the reviewed ones" classes
     , testCase "the controllers start after the policy, the classes and the definitions" ordering
     , testCase "an unchanged payload recompiles to the accepted scopes, so a repeat bootstrap writes nothing" recompiled
@@ -111,6 +112,18 @@ driverMembers = do
   assertBool "credentials name the dedicated account" (all (csiAccountEmail "proj" "demo" `T.isInfixOf`) credentials)
   assertBool "credentials hold no key" (not (any ("private_key" `T.isInfixOf`) strings))
   assertBool "no placeholder is left" (not (any (T.isInfixOf "@RE") strings))
+
+-- | What external-provisioner v6.4.1's snapshot finalizer controller calls. Without @watch@ its
+-- informer never syncs and logs a refusal for ever.
+provisionerSnapshotGrant :: IO ()
+provisionerSnapshotGrant = do
+  (_, native) <- compiled
+  let role = head [bytes | (resource, bytes) <- Map.elems native, Kubernetes _ _ kind _ name <- [resource ^. #address], nameText kind == "clusterrole", nameText name == "nagare-csi-pd-controller"]
+      strings key rule = [text | Array values <- maybe [] pure (KM.lookup key rule), String text <- toList values]
+      granted = case eitherDecodeStrict role of
+        Right (Object root) | Just (Array rules) <- KM.lookup "rules" root -> concat [strings "verbs" rule | Object rule <- toList rules, "volumesnapshots" `elem` strings "resources" rule]
+        _ -> []
+  sort granted @?= ["get", "list", "update", "watch"]
 
 classes :: IO ()
 classes = do
