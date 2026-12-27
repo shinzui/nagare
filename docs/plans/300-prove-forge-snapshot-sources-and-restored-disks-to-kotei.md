@@ -51,13 +51,21 @@ Unpinning, or pruning the pinned snapshot, is refused while any disk made from i
 - [x] M4. A Forge namespace refuses every claim and pod outside the contract, on a local k3d cluster. (2026-12-27: 39
   admission checks and the real verifier against k3s 1.35.12 with only the rights it is given; a claim takes 3 ms, or
   59 ms with 1,000 unfinished requests)
-- [ ] M5. On Google Cloud, Kotei's client restores, uses and releases two disks at once from one pinned
-  snapshot, and the disk and snapshot lists return to their baseline.
+- [x] M5. On Google Cloud, Kotei's client restores, uses and releases two disks at once from one pinned
+  snapshot, and the disk and snapshot lists return to their baseline. (2026-12-27, context `ep300`, package at `dfe37845`
+  plus its images: seven attempts passed, five of them with lost replies or an early stop; two verified restores
+  together took 43 s and 46 s. Google's audit log has a completed delete for every restored disk, and disks,
+  snapshots and images equalled the baseline after teardown)
 
 
 ## Surprises & Discoveries
 
-(None yet.)
+- The first M5 run failed because Kotei's drill program deleted its Jobs without a propagation policy, which
+  leaves a Job's finished Pods behind. They still named the claims, so `detached` stayed false until they were
+  removed. That is the rule working; Kotei's engine already deletes Jobs with their Pods.
+- The 300 second wait for a request whose volume was never seen is needed. Google was still creating one disk
+  when its claim was already gone, and the proof then said closed and detached; the driver deleted the disk
+  5 seconds later.
 
 
 ## Decision Log
@@ -160,7 +168,11 @@ Unpinning, or pruning the pinned snapshot, is refused while any disk made from i
 
 ## Outcomes & Retrospective
 
-(To be filled during and after implementation.)
+Complete on 2026-12-27. An operator can give Kotei one guarded namespace and one pinned snapshot, and Kotei's
+own client restored, used and released disks on Google Cloud from the proofs. The capability is off on labs.
+Kotei runs all its cluster builds in one namespace, `kotei-ci-builds` there, and Nagare cannot adopt an existing
+one, so using it on labs first needs a decision between adopting that namespace, moving Kotei's builds, and a
+second namespace in Kotei. Nothing moves to an ADR.
 
 
 ## Context and Orientation
