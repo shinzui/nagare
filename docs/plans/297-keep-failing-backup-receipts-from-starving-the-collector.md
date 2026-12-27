@@ -63,6 +63,7 @@ does not change the backup producer, retention, restore, ingestion authority, or
 - 2026-12-21. Bound a GCS backup download by 20 seconds without a byte instead of 20 seconds in total. Fair selection alone would have left every archive of a few GB failing for good. Metadata calls and listings keep their total deadline.
 - 2026-12-21. Reserve a cycle for a large archive only once every schedule has had its turn in the round, and never two cycles in a row. This keeps the two-cycle bound for small current runs while a large archive still gets through.
 - 2026-12-26. Compute an archive's length and checksum as its bytes arrive and store none of it, in memory or on disk. A larger scratch volume would fail again at the next larger archive, and skipping large archives would leave valid backups unannounced. `events-memory` peaks at 70 MiB in use for a 1 GiB and a 20 GiB archive alike, with 17 KB in the temporary folder.
+- 2026-12-26. Consider older runs and retries larger than the byte budget after all others. On the intranet the 64 oldest due runs were all `kotei-pg` archives past the budget; they filled the 64 places without fitting beside other work, so cycles published 13 runs and one large archive by turns while 26,212 small runs (25 GiB together) waited. Large archives keep their turn through the reserved cycle. The run count, the byte budget and the interval stay as they are: a higher limit adds load for a backlog that clears once.
 
 
 ## Outcomes & Retrospective

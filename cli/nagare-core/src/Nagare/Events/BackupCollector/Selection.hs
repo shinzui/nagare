@@ -5,7 +5,9 @@
 --
 -- Each schedule's newest untried run is its current one. A cycle takes the
 -- current runs of the schedules not yet served in the round, then those of
--- the others, then older untried runs and due retries by turns. A run that
+-- the others, then older untried runs and due retries by turns, those larger
+-- than the whole byte budget last: they cannot share a cycle, so ahead of the
+-- others they would only take up its places. A run that
 -- cannot fit beside the others is given the next cycle's first archive slot,
 -- but only once every schedule's current run had its turn, and never two
 -- cycles in a row. So a backlog or a failing archive delays a small current
@@ -57,9 +59,10 @@ data CyclePlan = CyclePlan
   }
   deriving stock (Eq, Show, Generic)
 
--- | At most @limit@ runs, the reserved one included.
-planCycle :: Int -> Turns -> [DueRun] -> CyclePlan
-planCycle limit turns due =
+-- | At most @limit@ runs, the reserved one included. @budget@ is the bytes of
+-- archives a cycle reads.
+planCycle :: Int -> Integer -> Turns -> [DueRun] -> CyclePlan
+planCycle limit budget turns due =
   CyclePlan
     { first' = reservedRun
     , order = take (max 1 limit - length reservedRun) (unserved <> again <> rest)
@@ -76,7 +79,8 @@ planCycle limit turns due =
     currentKeys = Set.fromList (map runKey currents')
     older = sortOn age [run | run <- untried, Set.notMember (runKey run) currentKeys]
     waiting = sortOn (\run -> (run ^. #retryAt, age run)) retries
-    rest = if turns ^. #retriesFirst then interleave waiting older else interleave older waiting
+    rest = shareable <> tooLarge
+    (shareable, tooLarge) = partition ((<= budget) . (^. #size)) (if turns ^. #retriesFirst then interleave waiting older else interleave older waiting)
     age run = (run ^. #modified, run ^. #receipt)
 
 -- | A run's identity: its schedule and its receipt's exact version.

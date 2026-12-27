@@ -481,6 +481,16 @@ turnTests =
       assertEqual "the small runs go first" firstSmall afterFirst
       assertBool "the large one has the second cycle" (Map.member run1 (snd (arrived !! 1)))
       assertEqual "and nothing is left behind" (Map.insert run1 1 (Map.unions (map fst arrived))) (snd (last arrived))
+  , testCase "archives past the byte budget, older than a small backlog, take none of its places and still have their turn" $ do
+      world <- newWorld
+      activate world
+      for_ backlogRuns $ \n -> uploadLarge world (runNumbered n) (seconds n) validRun
+      for_ [101 .. 170] $ \n -> uploadRun world (runNumbered n) (seconds n) validRun
+      snapshots <- cyclesOf world 3
+      let small = Map.fromList [(runNumbered n, 1) | n <- [101 .. 170]]
+          smallIn = Map.size . Map.intersection small . completedIn
+          largeIn events = Map.size (completedIn events) - smallIn events
+      assertEqual "small and large runs published after each cycle" [(64, 0), (64, 1), (70, 1)] (map (\events -> (smallIn events, largeIn events)) snapshots)
   , testCase "a run that fills most of the budget delays the other schedules' runs by one cycle at most" $ do
       world <- sharedWorld
       -- The backlogged schedule sorts among the others and always has a large

@@ -344,7 +344,7 @@ collectOnce store binding ops budget schedules = do
     -- Check receipts, then read the archives that fit. A run in neither
     -- 'findings' was deferred.
     workThrough byKey turns dueRuns = do
-      let plan = planCycle (budget ^. #verifications) turns dueRuns
+      let plan = planCycle (budget ^. #verifications) (budget ^. #bytes) turns dueRuns
           labels run' = maybe [] (\candidate -> [candidate ^. #schedule]) (Map.lookup (runKey run') byKey)
           -- The reserved run's archive, when it takes the whole cycle.
           takesAll run' = run' ^. #size > budget ^. #bytes
