@@ -95,7 +95,10 @@ and buys no application disks.
   the restore pod reached no network while a control pod did; `google-*` links appeared for the
   attached disks. The installation's two database backup CronJobs stayed registered and ran.
   Teardown removed the installation, its fixture disk included, and left the project's disk and snapshot
-  lists equal to the baseline.)
+  lists equal to the baseline.
+  2026-12-27: the same drill passed as `ep299d` with `3a3af82b`, whose copies use the Retain class and whose node
+  driver starts after its account. A fresh context bootstrapped without a stop, and Google's copy survived the deletion of its
+  `VolumeSnapshot` with `kubectl`.)
 
 
 ## Surprises & Discoveries

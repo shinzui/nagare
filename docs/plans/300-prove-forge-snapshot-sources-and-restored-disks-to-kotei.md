@@ -42,8 +42,10 @@ Unpinning, or pruning the pinned snapshot, is refused while any disk made from i
 - [x] M1. The contract is agreed with Kotei. Kotei's own client accepts proofs written to it by a local
   fake, and Kotei's maintainer has agreed how a request is created and closed. (2026-12-26; Kotei's side is complete at
   its commit `c834d102`)
-- [ ] M2. An operator pins a snapshot by a reviewed plan. Pruning a pinned snapshot, and unpinning one that
-  still has a restored disk, are refused. (Built in `2685f127`; its run on a real cluster is pending.)
+- [x] M2. An operator pins a snapshot by a reviewed plan. Pruning a pinned snapshot, and unpinning one that
+  still has a restored disk, are refused. (2026-12-27: `2685f127` and
+  `1ff213cf`; on GCP the prune of a pinned copy and the unpin of one with a live claim were refused, then both went through,
+  Google's copy was gone and the approval stayed on record)
 - [x] M3. The verifier writes true proofs, and none when a read fails, against simulated Google and
   Kubernetes reads. (2026-12-27: `ForgeProofSpec`, 48 cases)
 - [x] M4. A Forge namespace refuses every claim and pod outside the contract, on a local k3d cluster. (2026-12-27: 39
@@ -172,7 +174,7 @@ What exists, from [EP-299](299-support-csi-volume-snapshots-in-nagare.md):
 
 - `cluster/bootstrap/csi-snapshots/driver.yaml.tmpl` installs the driver, the storage class `nagare-pd` and two
   snapshot classes. `nagare-pd-snapshot-retain` keeps Google's copy when the Kubernetes objects are deleted, as
-  Kotei requires. It is on `master` since `3c8523fc` and in no release yet.
+  Kotei requires, proved on GCP in the drill `ep299d`. It is on `master` since `3c8523fc` and in no release yet.
 - `cli/nagarectl/src/Nagare/Inventory/CsiEvidence.hs` proves that a claim, volume, disk, snapshot and Google copy
   belong together. `bindClaim` and `bindSnapshot` are pure and can be shared with the verifier.
 - `cli/nagarectl/src/Nagare/Inventory/CsiPrune.hs` decides whether a snapshot may be pruned. It knows only restores
@@ -343,6 +345,7 @@ deleted by name prefix.
 
 - `storage.kotei.dev/v1` `VolumeProof`: Kotei owns the definition and its request rules. Nagare installs a pinned copy, as it
   does the snapshot definitions in `cluster/bootstrap/vendor/`, and owns the status values.
-- `ReadWriteOncePod` with `nagare-pd` is checked in the EP-299 follow-up drill `ep299c`; M4 depends on it.
+- `ReadWriteOncePod` with `nagare-pd` holds on GCP: a second pod stayed out of a restored disk in use (drill `ep299d`,
+  2026-12-27). Google's `description` of that drill's restored disk named its claim and namespace, as the verifier expects.
 - Kotei's qualification plan waits for M4:
   `mori://shinzui/kotei/plans/264-qualify-forge-csi-store-reuse-against-a-warm-binary-cache`.
