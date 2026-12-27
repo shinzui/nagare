@@ -39,12 +39,13 @@ Unpinning, or pruning the pinned snapshot, is refused while any disk made from i
 
 ## Progress
 
-- [ ] M1. The contract is agreed with Kotei. Kotei's own client accepts proofs written to it by a local
-  fake, and Kotei's maintainer has agreed how a request is created and closed.
+- [x] M1. The contract is agreed with Kotei. Kotei's own client accepts proofs written to it by a local
+  fake, and Kotei's maintainer has agreed how a request is created and closed. (2026-12-26; Kotei's side is complete at
+  its commit `c834d102`)
 - [ ] M2. An operator pins a snapshot by a reviewed plan. Pruning a pinned snapshot, and unpinning one that
-  still has a restored disk, are refused.
-- [ ] M3. The verifier writes true proofs, and none when a read fails, against simulated Google and
-  Kubernetes reads.
+  still has a restored disk, are refused. (Built in `2685f127`; its run on a real cluster is pending.)
+- [x] M3. The verifier writes true proofs, and none when a read fails, against simulated Google and
+  Kubernetes reads. (2026-12-27: `ForgeProofSpec`, 48 cases)
 - [ ] M4. A Forge namespace refuses every claim and pod outside the contract, on a local k3d cluster.
 - [ ] M5. On Google Cloud, Kotei's client restores, uses and releases two disks at once from one pinned
   snapshot, and the disk and snapshot lists return to their baseline.
@@ -112,6 +113,24 @@ Unpinning, or pruning the pinned snapshot, is refused while any disk made from i
   with Nagare's evidence. The verifier can read the ConfigMap without any right to the inventory store. A restore that
   starts between review and apply is harmless: its approval stays on record, and a prune checks for live claims again.
   Date: 2026-12-26
+
+- Decision: The verifier looks every 3 seconds while a request is unfinished and every 15 otherwise, instead of following
+  watch events.
+  Rationale: Google sends no event when a disk detaches or goes, so it would have to poll anyway, and one complete round
+  of lists is simpler to trust than several streams.
+  Date: 2026-12-27
+
+- Decision: `fenced` means that in this round the API server refused a dry-run claim from a snapshot nobody pinned, and that
+  the refusal named the policy.
+  Rationale: it tests the rule as enforced. Comparing the stored policy would also pass while it is not bound or not yet
+  loaded.
+  Date: 2026-12-27
+
+- Decision: `deleted` rests on a complete list of the zone's disks: none is named after the claim's UID, and none carries the
+  claim's name in the description the driver writes. If no volume was ever seen, it also waits 300 seconds.
+  Rationale: a disk cannot be renamed, so its numeric ID adds nothing, and the description finds a disk whose claim the
+  verifier never saw. The driver's provisioner may still finish a disk for a claim that is gone.
+  Date: 2026-12-27
 
 - Decision: The operator approves a snapshot for Forge by applying the reviewed pin of M2.
   Rationale: Kotei asks for an approver independent of the publisher.
@@ -208,8 +227,8 @@ sizes. It needs no minimum: a request is never smaller than the snapshot, whose 
 ### M3. The verifier
 
 Add an executable beside the lifecycle worker that reads pins, claims, volumes, pods, attachments and Google's
-disks and snapshots, and writes proofs valid for 300 seconds, renewed at least every 100. It acts on watch events, because
-a build waits for `detached`. Move the pure judgements it needs from
+disks and snapshots, and writes proofs valid for 300 seconds, renewed at least every 100. It looks often while a request is
+unfinished, because a build waits for `detached`. Move the pure judgements it needs from
 `CsiEvidence.hs` into `cli/nagare-core`. The rules that matter:
 
 - A failed or partial read writes nothing, so the old proof expires. All fields of one `status` come from one round of
@@ -223,7 +242,7 @@ a build waits for `detached`. Move the pure judgements it needs from
   refuses. A quota, permission or already-exists refusal proves nothing. If no claim was ever seen, the verifier first
   waits longer than the API server's request timeout and reads again uncached, because a create admitted just before
   the close may be stored just after it.
-- `deleted` needs `closed` and Google's answer that the disk is absent, by name and, if one was seen, by numeric ID.
+- `deleted` needs `closed` and Google's complete list of disks without it.
   A missing claim alone proves nothing.
 - `uid`, `volumeUid` and `disk` stay after deletion, because Kotei compares them. A deleted request is final: its
   `validUntil` is the end of its retention, 30 days, after which Nagare removes it.

@@ -2,7 +2,11 @@
 -- snapshot of it belong together. Every judgement is pure over captured JSON; the
 -- adapter reads, compares with what was recorded, and records.
 module Nagare.Inventory.CsiEvidence
-  ( CsiTarget (..)
+  ( csiDriverName
+  , csiStorageClassName
+  , csiSnapshotClassName
+  , csiDeletingSnapshotClassName
+  , CsiTarget (..)
   , Trouble (..)
   , troubleText
   , ClaimBinding (..)
@@ -30,7 +34,21 @@ import Data.Generics.Labels ()
 import Data.Text qualified as T
 import Data.Text.Read qualified as TR
 import Nagare.Dsl.Prelude
-import Nagare.Inventory.Components.CsiSnapshots (csiDeletingSnapshotClassName, csiDriverName, csiSnapshotClassName, csiStorageClassName)
+import Nagare.Dsl.Render (storageClassName)
+import Nagare.Dsl.Types (VolumeStorage (GcePdStorage))
+
+csiDriverName, csiStorageClassName :: Text
+csiDriverName = "pd.csi.storage.gke.io"
+csiStorageClassName = storageClassName GcePdStorage
+
+-- | The class every new snapshot is taken with: Google's copy outlives its Kubernetes
+-- objects, and only a prune removes it.
+csiSnapshotClassName :: Text
+csiSnapshotClassName = "nagare-pd-snapshot-retain"
+
+-- | The class whose copies go with their object. v0.35.1 took its snapshots with it.
+csiDeletingSnapshotClassName :: Text
+csiDeletingSnapshotClassName = "nagare-pd-snapshot"
 
 -- | Where the context's disks and snapshots live, and the prefix of their names.
 data CsiTarget = CsiTarget

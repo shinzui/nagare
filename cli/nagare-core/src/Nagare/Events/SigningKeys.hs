@@ -12,59 +12,32 @@ module Nagare.Events.SigningKeys
   )
 where
 
-import Control.Exception (SomeException, try)
 import Data.Aeson (Value (..), eitherDecodeStrict)
 import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KM
 import Data.ByteArray.Encoding (Base (Base64), convertFromBase)
 import Data.ByteString (ByteString)
-import Data.ByteString qualified as BS
-import Data.ByteString.Lazy qualified as LBS
-import Data.Default (def)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
-import Data.X509.CertificateStore (readCertificateStore)
+import Nagare.Cluster.InCluster (inClusterApi)
 import Nagare.Dsl.Prelude
-import Network.Connection qualified as NC
-import Network.HTTP.Client qualified as HTTP
-import Network.HTTP.Client.TLS (mkManagerSettings)
-import Network.HTTP.Types (statusCode)
-import Network.TLS qualified as TLS
-import Network.TLS.Extra.Cipher qualified as TLS
-import System.Environment (lookupEnv)
 
 -- | Read one field of a named Secret: its decoded value and the Secret's UID.
 type SecretRead = Text -> Text -> Text -> IO (Either Text (ByteString, Text))
 
--- | The in-cluster reader, from the ServiceAccount's mounted token and CA
--- and the API server's address in the environment.
+-- | The in-cluster reader, as the pod's own ServiceAccount.
 inClusterSecrets :: IO (Either Text SecretRead)
 inClusterSecrets = do
-  hostVar <- lookupEnv "KUBERNETES_SERVICE_HOST"
-  portVar <- lookupEnv "KUBERNETES_SERVICE_PORT"
-  let directory = "/var/run/secrets/kubernetes.io/serviceaccount"
-  store <- readCertificateStore (directory <> "/ca.crt")
-  case (hostVar, portVar, store) of
-    (Just host, Just port, Just ca) -> do
-      let client =
-            (TLS.defaultParamsClient host "")
-              { TLS.clientShared = def {TLS.sharedCAStore = ca}
-              , TLS.clientSupported = def {TLS.supportedCiphers = TLS.ciphersuite_default}
-              }
-      manager <- HTTP.newManager (mkManagerSettings (NC.TLSSettings client) Nothing)
-      pure . Right $ \namespace name field -> do
-        token <- BS.readFile (directory <> "/token")
-        result <- try $ do
-          initial <- HTTP.parseRequest ("https://" <> host <> ":" <> port <> "/api/v1/namespaces/" <> T.unpack namespace <> "/secrets/" <> T.unpack name)
-          HTTP.httpLbs initial {HTTP.requestHeaders = [("Authorization", "Bearer " <> BS.takeWhile (/= 10) token), ("Accept", "application/json")]} manager
-        pure $ case result of
-          Left (_ :: SomeException) -> Left "the Kubernetes API could not be reached"
-          Right response
-            | statusCode (HTTP.responseStatus response) == 200 -> secretFieldFrom field (LBS.toStrict (HTTP.responseBody response))
-            | statusCode (HTTP.responseStatus response) == 404 -> Left ("Secret " <> namespace <> "/" <> name <> " does not exist")
-            | statusCode (HTTP.responseStatus response) == 403 -> Left ("the worker may not read Secret " <> namespace <> "/" <> name)
-            | otherwise -> Left ("the Kubernetes API answered " <> T.pack (show (statusCode (HTTP.responseStatus response))))
-    _ -> pure (Left "not inside a cluster: no Kubernetes service address, token or CA")
+  opened <- inClusterApi
+  pure $
+    opened <&> \call namespace name field ->
+      call "GET" ("/api/v1/namespaces/" <> namespace <> "/secrets/" <> name) Nothing <&> \answer -> do
+        (code, body) <- answer
+        case code of
+          200 -> secretFieldFrom field body
+          404 -> Left ("Secret " <> namespace <> "/" <> name <> " does not exist")
+          403 -> Left ("the worker may not read Secret " <> namespace <> "/" <> name)
+          _ -> Left ("the Kubernetes API answered " <> T.pack (show code))
 
 -- | One field of a Secret document, decoded, and the Secret's UID.
 secretFieldFrom :: Text -> ByteString -> Either Text (ByteString, Text)

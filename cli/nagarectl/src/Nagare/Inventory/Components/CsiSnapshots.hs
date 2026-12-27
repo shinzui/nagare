@@ -31,11 +31,10 @@ import Data.Set qualified as Set
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import Nagare.Dsl.Prelude
-import Nagare.Dsl.Render (storageClassName)
-import Nagare.Dsl.Types (VolumeStorage (GcePdStorage))
 import Nagare.Inventory.BucketCloudScope (CloudBucketTarget (..), credentialConfiguration, identityTokenAudience)
 import Nagare.Inventory.Components.Upstream
 import Nagare.Inventory.CsiCloudAccess (csiAccountEmail, csiNamespace, csiPlatformScope, csiResourcePrefix)
+import Nagare.Inventory.CsiEvidence (csiDeletingSnapshotClassName, csiDriverName, csiSnapshotClassName, csiStorageClassName)
 import Nagare.Inventory.Digest (contentDigest)
 import Nagare.Inventory.Kubernetes (kubernetesObjectIdentity)
 import Nagare.Resource.Inventory
@@ -53,19 +52,6 @@ data CsiSnapshotsInput = CsiSnapshotsInput
   , zone :: !Text
   }
   deriving stock (Eq, Show, Generic)
-
-csiDriverName, csiStorageClassName :: Text
-csiDriverName = "pd.csi.storage.gke.io"
-csiStorageClassName = storageClassName GcePdStorage
-
--- | The class every new snapshot is taken with: Google's copy outlives its Kubernetes
--- objects, and only a prune removes it.
-csiSnapshotClassName :: Text
-csiSnapshotClassName = "nagare-pd-snapshot-retain"
-
--- | The class whose copies go with their object. v0.35.1 took its snapshots with it.
-csiDeletingSnapshotClassName :: Text
-csiDeletingSnapshotClassName = "nagare-pd-snapshot"
 
 csiSnapshotCrdScopeId, csiSnapshotsScopeId :: ScopeId
 csiSnapshotCrdScopeId = known (mkScopeId Platform "csi-snapshot-crds")

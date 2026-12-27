@@ -39,6 +39,7 @@ import EventsDeploymentSpec (eventsDeploymentTests)
 import EventsScheduleHistorySpec (eventsScheduleHistoryTests)
 import EventsSourceSpec (eventsSourceTests)
 import EventsStoreSpec (eventsStoreTests)
+import ForgeProofSpec (forgeProofTests)
 import HostSpec (hostTests)
 import InventoryAccessSessionSpec (inventoryAccessSessionTests)
 import InventoryAccessSpec (inventoryAccessTests)
@@ -280,6 +281,7 @@ main = do
             , csiSnapshotsTests
             , csiVolumeTests
             , inventoryCsiSnapshotTests
+            , forgeProofTests
             , bucketCloudScopeTests
             , objectBucketBindingTests
             , inventoryIncarnationTests

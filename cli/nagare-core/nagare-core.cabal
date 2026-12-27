@@ -32,6 +32,7 @@ library
   hs-source-dirs: src
   exposed-modules:
     Nagare.Cluster.GcsJob
+    Nagare.Cluster.InCluster
     Nagare.Context.Move
     Nagare.Contract.Recorded
     Nagare.Database.AppDatabase.Backup
@@ -69,6 +70,9 @@ library
     Nagare.Events.Webhook.Signature
     Nagare.Events.Webhook.Subscription
     Nagare.Events.Webhook.Transport
+    Nagare.Forge.Google
+    Nagare.Forge.Proof
+    Nagare.Forge.Verifier
     Nagare.Inventory.AcceptedNative
     Nagare.Inventory.Access.Relationship
     Nagare.Inventory.Actor
@@ -80,6 +84,7 @@ library
     Nagare.Inventory.BackupFreshness
     Nagare.Inventory.BackupReceipt
     Nagare.Inventory.Components.Foundation
+    Nagare.Inventory.CsiEvidence
     Nagare.Inventory.DataFence
     Nagare.Inventory.Database
     Nagare.Inventory.DatabaseCredential
@@ -156,6 +161,7 @@ library
     text,
     time,
     tls,
+    transformers,
     unix,
     vector,
     yaml,

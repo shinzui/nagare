@@ -90,6 +90,27 @@ executable nagare-events
     wai,
     warp,
 
+-- EP-300: proves pinned snapshots and restored disks to Kotei's Forge.
+executable nagare-forge-verifier
+  import: common
+  main-is: Forge.hs
+  hs-source-dirs: app
+  build-depends:
+    aeson,
+    async,
+    base,
+    bytestring,
+    generic-lens ^>=2.3,
+    http-types,
+    nagare-contract,
+    nagare-core,
+    optparse-applicative,
+    text,
+    time,
+    unix,
+    wai,
+    warp,
+
 executable nagare-keyset
   import: common
   main-is: KeySet.hs
