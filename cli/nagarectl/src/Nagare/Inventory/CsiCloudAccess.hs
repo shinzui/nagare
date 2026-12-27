@@ -40,6 +40,7 @@ import Data.Map.Strict qualified as Map
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import Nagare.Dsl.Prelude hiding ((.=))
+import Nagare.Inventory.CsiScopes (isCsiPinScope)
 import Nagare.Inventory.DeployerDelegation (acceptedDelegations)
 import Nagare.Inventory.Digest (contentDigest)
 import Nagare.Resource.Inventory
@@ -56,7 +57,7 @@ csiControllerAccount = "pd-controller"
 csiControllerSubject :: Text
 csiControllerSubject = "system:serviceaccount:" <> csiNamespace <> ":" <> csiControllerAccount
 
--- | The one scope that may own anything in 'csiNamespace'.
+-- | The one scope that may own anything in 'csiNamespace' but a pin's record.
 csiPlatformScope :: Text
 csiPlatformScope = "csi-snapshots"
 
@@ -167,6 +168,7 @@ csiReservationConflicts requested scopes retained
            , bundle <- scopeBundles scope
            , Managed resource <- bundle ^. #declarations
            , occupies resource
+           , not (isPinRecord (scopeId scope) resource)
            ]
         <> [ "retained " <> resourceIdText (resource ^. #identity) <> " is in the reserved namespace " <> csiNamespace
            | resource <- retained
@@ -174,6 +176,10 @@ csiReservationConflicts requested scopes retained
            , occupies resource
            ]
   where
+    -- A pin's ConfigMap cannot control an account, and only a pin's review compiles one.
+    isPinRecord owner resource = case resource ^. #address of
+      Kubernetes _ "" kind _ name -> isCsiPinScope owner && T.toLower (nameText kind) == "configmap" && "nagare-pin-" `T.isPrefixOf` nameText name
+      _ -> False
     occupies resource = case resource ^. #address of
       Kubernetes _ _ _ (Just namespace) _ -> nameText namespace == csiNamespace
       Kubernetes _ "" kind Nothing name -> T.toLower (nameText kind) == "namespace" && nameText name == csiNamespace

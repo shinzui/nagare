@@ -29,6 +29,7 @@ import Nagare.Inventory.Adapter
 import Nagare.Inventory.Adapters.CsiSnapshots
 import Nagare.Inventory.CollectionPolicy (collectionWaves)
 import Nagare.Inventory.Components.CsiSnapshots (csiDeletingSnapshotClassName, csiDriverName, csiSnapshotClassName, csiSnapshotsScopeId, csiStorageClassId, csiStorageClassName)
+import Nagare.Inventory.CsiCloudAccess (csiReservationConflicts)
 import Nagare.Inventory.CsiEvidence
 import Nagare.Inventory.CsiPin hiding (disks)
 import Nagare.Inventory.CsiPin qualified as Pin
@@ -144,6 +145,8 @@ inventoryCsiSnapshotTests =
         capture run "one" (ExpiresAt later) >>= converged
         receipt <- receiptFor run "one"
         pin run "one" receipt >>= converged
+        reserved <- acceptedScope run pinned
+        csiReservationConflicts True (Map.singleton (scopeId reserved) reserved) [] @?= []
         history <- loadInventoryHistory (store run) >>= expectRight
         map (^. #status) (csiSnapshotRows start ("personal", "uploads", "data") (Map.map ((,Nothing) . snd) (historyAccepted history))) @?= ["pinned"]
         expire run

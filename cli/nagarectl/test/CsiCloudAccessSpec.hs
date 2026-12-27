@@ -72,6 +72,10 @@ csiCloudAccessTests =
         conflicts True [squatter, creator] @?= 2
         conflicts False [installed, squatter] @?= 1
         conflicts True [installed, driver, neighbour] @?= 0
+        let pinned kind name = scopeOf Standalone "csi-pin-personal-base" [kubernetes Standalone "csi-pin-personal-base" kind (Just "nagare-csi") name]
+        conflicts True [installed, driver, pinned "configmap" "nagare-pin-0123"] @?= 0
+        conflicts True [installed, driver, pinned "configmap" "pd-controller"] @?= 1
+        conflicts True [installed, driver, pinned "serviceaccount" "nagare-pin-0123"] @?= 1
         length (csiReservationConflicts True Map.empty [kubernetes Application "old" "serviceaccount" (Just "nagare-csi") "pd-controller"]) @?= 1
         -- The head a review leaves is judged, not the one it starts from.
         length (csiProposalConflicts False (byId [installed]) [] [squatter] []) @?= 1
