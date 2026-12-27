@@ -615,7 +615,8 @@ release-candidate version *args:
 # MP-26 item 11: check the run's proofs, sign the tag with the maintainer's SSH
 # key, have the candidate's CLI review the notes and rehearsal record, push only
 # the tag, publish them (retrying only a draft that is not yet visible), check
-# the public flake reports VERSION, and pin the operator repository to the tag.
+# the public flake reports VERSION, pin the operator repository to the tag, and
+# record the release with its notes in Mori.
 # Sign, push and publish a prepared release candidate.
 [group('release')]
 release-publish version *args:

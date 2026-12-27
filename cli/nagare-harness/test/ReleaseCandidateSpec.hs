@@ -258,6 +258,7 @@ publishWorld root' accepts drafts = do
       | "^{commit}" `isSuffixOf` ref -> ok (rev <> "\n")
       | otherwise -> ok "fedcba9876543210fedcba9876543210fedcba98\n"
     ("git", ["ls-remote", "origin", _]) -> ok ""
+    ("git", "for-each-ref" : _) -> ok "2026-12-27T08:00:00Z\n"
     ("git", ["-C", _, "ls-files", "--error-unmatch", "--", file]) -> pure (if file `elem` ["flake.nix", "flake.lock"] then 0 else 1, "")
     ("nix", ["build", "--no-link", "--print-out-paths", _]) -> ok "/nix/store/candidate-nagarectl\n"
     ("nix", "run" : _) -> ok (versionDocument version' rev)
@@ -280,7 +281,7 @@ publishTests :: TestTree
 publishTests =
   testGroup
     "release publish"
-    [ testCase "checks every proof, signs, has the candidate CLI review the two assets, then pushes only the tag, publishes, checks the public flake and pins the tag" $
+    [ testCase "checks every proof, signs, has the candidate CLI review the two assets, then pushes only the tag, publishes, checks the public flake, pins the tag and records the release in Mori" $
         withSystemTempDirectory "publish" $ \raw -> do
           root' <- canonicalizePath raw
           runDir <- readyRun root'
@@ -302,6 +303,20 @@ publishTests =
           assertBool "the public flake was not checked" ("nix run --refresh github:shinzui/nagare/v9.8.7#nagarectl -- version --json" `elem` calls')
           published <- mapM (doesPathExist . ((runDir </> "assets") </>)) ["nagare-v9.8.7.md", "nagare-transition-rehearsal-v9.8.7.json"]
           published @?= [True, True]
+          last calls'
+            @?= ( "mori registry release record shinzui/nagare 9.8.7 --released-at 2026-12-27T08:00:00Z --source git-tag:v9.8.7 --title Nagare 9.8.7 --notes-file "
+                    <> assets
+                    <> "/nagare-v9.8.7.md --metadata-file $T/state/nagare/releases/v9.8.7/"
+                    <> T.unpack rev
+                    <> "/mori-release.json"
+                )
+          metadata <- eitherDecodeFileStrict (runDir </> "mori-release.json") >>= either assertFailure pure
+          metadata
+            @?= object
+              [ "channel" .= ("stable" :: Text)
+              , "prerelease" .= False
+              , "source_control" .= object ["commit" .= rev, "tag" .= ("v9.8.7" :: Text), "compare_url" .= ("https://github.com/shinzui/nagare/compare/v9.10.0...v9.8.7" :: Text)]
+              ]
     , testCase "a mismatched revision or a missing rehearsal refuses before a provider write (MasterPlan 37 D3)" $
         withSystemTempDirectory "publish" $ \raw -> do
           root' <- canonicalizePath raw

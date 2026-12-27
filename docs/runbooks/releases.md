@@ -149,6 +149,12 @@ publishes the tagged commit's run, or the only run of this version that moved th
 7. **The tag pin.** The operator repository's input moves from the revision to the tag, which
    resolves to the same commit: `chore(nagare): pin the intranet to the published vX.Y.Z tag`,
    `flake.nix` and `flake.lock` only.
+8. **Mori.** `mori registry release record shinzui/nagare X.Y.Z` records the release in the
+   maintainer's local registry with the tag's time, the notes, the commit, tag and comparison link,
+   and the `stable` channel. Mori keeps every revision, so the notes must hold no secret. If this
+   step fails the release is already published; rerun the same command. Correct recorded notes with
+   `mori registry release note --replace`. `mori registry release show shinzui/nagare X.Y.Z` reads
+   them back.
 
 A rerun after a failure accepts the tag it already made, locally and on `origin`, as long as it is
 the same signed object on the candidate. The operator's passkey login is not a release step; it

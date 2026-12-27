@@ -27,7 +27,7 @@ validators.
    kept, not repeated.
 3. **Publish.** `just release-publish X.Y.Z`: every proof checked first, the signed tag, the
    candidate CLI's review of the notes and rehearsal record, the push, the GitHub release, the
-   public flake check, the tag pin in the operator repository.
+   public flake check, the tag pin in the operator repository, the release and its notes in Mori.
 
 The release boundary ([ADR 7](../../../docs/adr/0007-publish-immutable-nix-releases-from-validated-tags.md)):
 a published tag and its attachments are never moved, reused or deleted. Before the tag, a failure

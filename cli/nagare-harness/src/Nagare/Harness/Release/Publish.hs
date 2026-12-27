@@ -12,7 +12,8 @@
 -- assets from a checkout of it, which validates the rehearsal record against
 -- that release.json. Only then is the tag pushed and the release published.
 -- A rerun accepts the tag it already made; the only retry is the publisher's
--- "created draft is not yet visible".
+-- "created draft is not yet visible". Last, the release and its notes are
+-- recorded in the maintainer's Mori registry, which accepts a repeat.
 module Nagare.Harness.Release.Publish
   ( PublishOptions (..)
   , releasePublish
@@ -22,7 +23,10 @@ where
 
 import Control.Exception (finally)
 import Control.Monad (void)
+import Data.Aeson (object)
+import Data.Aeson qualified as Aeson
 import Data.ByteString qualified as BS
+import Data.ByteString.Lazy qualified as BL
 import Data.Generics.Labels ()
 import Data.List (sort)
 import Data.Text qualified as T
@@ -176,7 +180,53 @@ releasePublish outer options = do
     _ -> refuse ("github:" <> repository <> "/" <> tag <> "#nagarectl does not report " <> version' <> " at " <> rev)
   -- 7. the operator repository names the tag instead of the revision
   transitionPinTag runtime (IntranetOptions version' (Just run') Nothing (Just rev) False)
+  -- 8. the Mori registry
+  recordInMori runtime run' version' previous rev (assets </> notesName)
   step runtime (tag <> " is published")
+
+-- | Record the published release in Mori with its notes and source. Mori keeps
+-- the first time and source recorded for a version and accepts the same notes
+-- and metadata again, so the time is the tag's own and a rerun changes nothing.
+recordInMori :: Runtime -> FilePath -> Text -> Text -> Text -> FilePath -> IO ()
+recordInMori runtime run' version' previous rev notes = do
+  let tag = "v" <> version'
+      metadata = run' </> "mori-release.json"
+      created = invocation "git" ["for-each-ref", "--format=%(creatordate:format-local:%Y-%m-%dT%H:%M:%SZ)", "refs/tags/" <> T.unpack tag]
+  releasedAt <- captureText runtime ("cannot read the time of " <> tag) (withVariable "TZ" "UTC" created)
+  BL.writeFile metadata . Aeson.encode $
+    object
+      [ "channel" Aeson..= ("stable" :: Text)
+      , "prerelease" Aeson..= False
+      , "source_control"
+          Aeson..= object
+            [ "commit" Aeson..= rev
+            , "tag" Aeson..= tag
+            , "compare_url" Aeson..= ("https://github.com/" <> repository <> "/compare/v" <> previous <> "..." <> tag)
+            ]
+      ]
+  step runtime ("recording " <> tag <> " in Mori")
+  require
+    runtime
+    (tag <> " is published, but Mori did not record it; fix the cause and rerun just release-publish " <> version')
+    ( invocation
+        "mori"
+        [ "registry"
+        , "release"
+        , "record"
+        , T.unpack repository
+        , T.unpack version'
+        , "--released-at"
+        , T.unpack releasedAt
+        , "--source"
+        , "git-tag:" <> T.unpack tag
+        , "--title"
+        , "Nagare " <> T.unpack version'
+        , "--notes-file"
+        , notes
+        , "--metadata-file"
+        , metadata
+        ]
+    )
 
 lenient :: BS.ByteString -> Text
 lenient = TE.decodeUtf8With TE.lenientDecode
