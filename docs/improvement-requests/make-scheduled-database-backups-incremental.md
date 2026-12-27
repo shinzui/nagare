@@ -137,10 +137,19 @@ separately as
 ## Planning
 
 [MasterPlan 40](../masterplans/40-make-scheduled-database-backups-incremental.md) takes this
-request's acceptance criteria as its own. As of 2026-12-03, EP-288 (chained recovery points),
+request's acceptance criteria as its own. As of 2026-12-04, EP-288 (chained recovery points),
 EP-289 (PostgreSQL daily full plus incremental base backups), EP-290 (app-database restore from the
-server's chain) and EP-291 (ClickHouse native incremental backups) are complete. EP-292, the VM-loss
-drill and the intranet rollout, has not started, so no criterion is yet shown on the intranet.
+server's chain) and EP-291 (ClickHouse native incremental backups) are complete, and v0.33.0 carries them.
+[EP-292](../plans/292-prove-incremental-recovery-points-with-a-vm-loss-drill-and-roll-them-out-to-the-intranet.md)
+is in progress:
+
+- AC-1's measurement passed: on a 5.5 GB PostgreSQL server each increment uploaded 0.033% of the
+  database and used 21 CPU-seconds.
+- AC-5's VM-loss drill rebuilt from chain points in 43 minutes.
+- The intranet runs v0.33.0 or later with its server-scheduled databases on chains.
+
+AC-6 is open. It needs one full day of Labs figures compared with the baseline above (EP-292 M4), and
+none is recorded.
 
 ## Related
 

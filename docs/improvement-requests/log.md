@@ -1,5 +1,11 @@
 # Bundle Update Log
 
+## 2026-12-27
+* **Update**: Audit: [IR-68](keep-failing-backup-receipts-from-starving-the-collector.md) stays in-progress. A Planning section records the cause ExecPlan 297 found and the later fixes in v0.35.2 and v0.36.0; AC-5's intranet proof is open.
+* **Update**: Audit: [IR-56](make-scheduled-database-backups-incremental.md) stays in-progress. Its Planning section now records EP-292's cost measurement, VM-loss drill and v0.33.0 rollout; AC-6's day of Labs figures is open.
+* **Update**: Audit: [IR-53](review-an-existing-application-image-by-registry-digest.md) moved from proposed to completed (2026-11-23). Commit 9b9b0b4a, released in v0.28.0, delivered it under mori://shinzui/kotei/plans/185-deploy-a-verified-oci-image-by-digest, whose digest-review evidence covers the criteria. No Nagare plan owns it, so it has no targetPlan.
+* **Update**: Audit: [IR-69](make-managed-redpanda-brokers-durable.md) moved from proposed to completed (2026-12-25) and its targetPlan set to mori://shinzui/nagare/plans/298-make-managed-redpanda-brokers-durable. v0.35.0 carries the opt-in durable mode; the local drill proved a new broker and an in-place migration.
+
 ## 2026-12-24
 * **Addition**: Filed [IR-69](make-managed-redpanda-brokers-durable.md) from mori://tan/tan-ng-labs. Every managed Redpanda starts in dev-container mode, with `--unsafe-bypass-fsync=true` and write caching on, so the intranet's `labs-events` acknowledges `meibo.v1` records it never writes to disk.
 

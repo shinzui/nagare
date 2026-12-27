@@ -87,3 +87,18 @@ the accepted history changes instead of on a timer.
 Expose a stalled collector in the metrics, and find out why the `kotei-pg` receipts mismatch.
 [IR-59](grade-recovery-points-across-a-schedule-change-without-walking-the-history.md) concerns
 receipts signed under an earlier schedule revision in `server status` and may share that cause.
+
+## Planning
+
+[ExecPlan 297](../plans/297-keep-failing-backup-receipts-from-starving-the-collector.md) implements this
+request. As of 2026-12-26:
+
+- AC-1 to AC-4 are met by tests. The starvation tests fail on v0.33.0 and pass on the fix, which
+  v0.34.0 carries.
+- The cause asked about above is found. The 64 `kotei-pg` receipts do match an earlier accepted
+  revision; v0.33.0 reported the current revision's mismatch in place of the real failure. That
+  failure is inferred to be the 20-second deadline on archive downloads of 3.9 to 5.3 GB.
+- AC-5 is open. On v0.34.0 one of the 64 runs completed, then publication stopped again on 2026-12-23
+  because archives larger than the worker's scratch volume got its Pod evicted. v0.35.2 checks archives
+  without storing them, and v0.36.0 considers large older archives last. The intranet runs both fixes,
+  but no record yet shows that all 64 runs are accounted for and that publication resumed.

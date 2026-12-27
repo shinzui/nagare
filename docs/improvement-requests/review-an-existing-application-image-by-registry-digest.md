@@ -7,7 +7,9 @@ generated:
   by: process:codex
   at: "2026-11-23T05:46:41Z"
 requestId: IR-53
-status: proposed
+status: completed
+completedAt: "2026-11-23T20:57:45Z"
+resolution: "Commit 9b9b0b4a adds app image-plan --registry-reference and inventory image-references --contract 1, released in v0.28.0. It was implemented under the requesting plan, mori://shinzui/kotei/plans/185-deploy-a-verified-oci-image-by-digest, with no Nagare plan. That plan's digest-review qualification ran the v0.28.0 source against an isolated registry: the reviews wrote nothing to it, the workload served the accepted digest after its display tag moved, and a fresh review restored the earlier digest."
 origin: mori://shinzui/kotei
 originPlan: mori://shinzui/kotei/plans/185-deploy-a-verified-oci-image-by-digest
 reviews:
@@ -38,3 +40,23 @@ acceptanceCriteria:
 Kotei's authorized publisher can verify an image already in the target registry. Its separate deployment runner needs to admit that image to Nagare inventory and bind a rendered application review to it. Kotei owns the producer and publication receipts. Nagare owns the saved review, target authorization, inventory transaction and observed deployment. [Consumer request](mori://shinzui/kotei/okf/improvement-requests/concepts/IR-61) and [consumer plan](mori://shinzui/kotei/plans/185-deploy-a-verified-oci-image-by-digest).
 
 In both the consumer pin v0.24.5 and release v0.27.0, `appImagePlanOptsParser` requires a Docker archive and a destination tag. Reviewed app deployment takes a previously accepted image resource. Provide a released, machine-readable path from an external digest to that resource and document how consumers can detect support. [Image-plan parser](../../cli/nagarectl/app/Nagare/Cli/Parser/Application.hs) and [reviewed application deployment](../../cli/nagarectl/app/Nagare/Cli/Commands/Application.hs).
+
+## Outcome
+
+Commit `9b9b0b4a`, first released in v0.28.0, delivered this under the consumer plan
+`mori://shinzui/kotei/plans/185-deploy-a-verified-oci-image-by-digest`; no Nagare plan owns it. The
+evidence is in `mori://shinzui/kotei`, project-relative `docs/plans/evidence/185/digest-review.json`
+and `digest-deploy.json` (artifact URIs pending).
+
+- AC-1: `nagarectl app image-plan --registry-reference REPOSITORY@sha256:DIGEST` saves the review, and
+  `inventory image-references --contract 1` returns the context, resource, reference and digest. The
+  registry saw no writes during the reviews. The later `digest-deploy` run also checked that the read
+  credential cannot upload.
+- AC-2: the workload ran the accepted digest after the display tag moved, and the earlier digest was
+  redeployed through a fresh review.
+- AC-3: the qualification refused a tag-only input, a missing manifest and another registry, with no
+  review saved. `scripts/test-deployer-artifact-transport.sh` refuses manifest bytes that differ from the
+  reviewed digest.
+
+Consumers can detect support from the `--registry-reference` option in `app image-plan --help`. Kotei's
+own promotion, rollback and Labs timing work stays open in its plan.

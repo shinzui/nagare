@@ -6,7 +6,10 @@ generated:
   by: process:claude-code/claude-opus-5-5
   at: "2026-12-24T01:50:00Z"
 requestId: IR-69
-status: proposed
+status: completed
+completedAt: "2026-12-25T17:31:54Z"
+resolution: "ExecPlan 298 adds an opt-in durable mode for managed Redpanda brokers (commits ef627578, f07add0f and f5e20176), released in v0.35.0. A durable broker starts without dev-container mode and sets write_caching_default to false. The local drill created a durable broker and migrated a v0.34.0 broker with one reviewed StatefulSet update, keeping its volume, records and high watermark, at one core, 1G broker memory and a 1536Mi limit. Development mode stays the default."
+targetPlan: mori://shinzui/nagare/plans/298-make-managed-redpanda-brokers-durable
 origin: mori://tan/tan-ng-labs/plans/32-make-meibo-v1-dependable-with-ordered-delivery-and-a-durable-broker
 reviews:
   - kind: model
@@ -90,3 +93,20 @@ the broker guide what each choice guarantees.
 
 The intranet's `labs-events` will move to it as soon as a release carries it, and its plan records
 the result.
+
+## Outcome
+
+[ExecPlan 298](../plans/298-make-managed-redpanda-brokers-durable.md) delivered this on 2026-12-25, and
+v0.35.0 is the first release that carries it. `nagarectl broker create redpanda --durability durable`,
+or `DurableBroker` in a typed config, selects the durable mode. New and existing brokers stay in
+development mode unless asked, and a replan that omits the choice cannot weaken a durable broker.
+
+- AC-1: the render golden has neither flag, and the running process had no fsync bypass. Redpanda
+  v26.1.8 does not expose `developer_mode` as a cluster property, so the drill read it from the loaded
+  node configuration and the Admin API, where it is false.
+- AC-2: topics inherit `write.caching false` from the broker default. There is no per-topic override.
+  The guarantee needs producers on `acks=all`.
+- AC-3 and AC-4: the local drill passed for a new broker and for one created by v0.34.0.
+
+No power failure was simulated. Moving `labs-events` is separate work under
+`mori://tan/tan-ng-labs/plans/32-make-meibo-v1-dependable-with-ordered-delivery-and-a-durable-broker`.
