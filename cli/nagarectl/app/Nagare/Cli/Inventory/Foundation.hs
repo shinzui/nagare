@@ -4,6 +4,7 @@ module Nagare.Cli.Inventory.Foundation
   , foundationDeployerKeys
   , foundationFederationKeys
   , foundationCsiPhase
+  , foundationForgeDeclared
   , foundationImageLink
   , foundationPulumiBucket
   , foundationStackAddress
@@ -36,7 +37,7 @@ import Nagare.Inventory.Adapters.FoundationRuntime
   )
 import Nagare.Inventory.BucketCloudAccess (cloudAppBuckets)
 import Nagare.Inventory.Command qualified as Inventory
-import Nagare.Inventory.CsiCloudAccess (CsiCloudPhase, csiCloudDeclared, csiCloudPhase)
+import Nagare.Inventory.CsiCloudAccess (CsiCloudPhase, csiCloudDeclared, csiCloudPhase, forgeCloudDeclared)
 import Nagare.Inventory.DeployerCloudAccess (cloudDelegatedDeployers, delegatedDeployerConfigKeys)
 import Nagare.Inventory.FederationAccess (FederationKeys, federationConfig, federationKeys, noFederation)
 import Nagare.Inventory.Foundation qualified as InventoryFoundation
@@ -180,6 +181,10 @@ foundationDeployerKeys active scopes =
     pure
     (delegatedDeployerConfigKeys (contextNameText (active ^. #contextName)) (active ^. #profile) (cloudDelegatedDeployers (active ^. #profile) scopes))
 
+-- | Whether the Forge verifier's Google account belongs to the cloud review (EP-300).
+foundationForgeDeclared :: ActiveTarget -> [ResourceInventory.ScopeDeclaration] -> Bool
+foundationForgeDeclared active scopes = forgeCloudDeclared (not (T.null (active ^. #profile . #forgeNamespace))) (foundationCsiPhase active scopes) scopes
+
 foundationCsiPhase :: ActiveTarget -> [ResourceInventory.ScopeDeclaration] -> CsiCloudPhase
 foundationCsiPhase active = csiCloudPhase (active ^. #profile . #mode == Cloud && active ^. #profile . #csiSnapshotsEnabled)
 
@@ -206,7 +211,7 @@ foundationFederationKeys active scopes
         Aeson.Object root | Just (Aeson.String found) <- AesonKeyMap.lookup "issuer" root -> pure found
         _ -> dieT "the cluster's OpenID configuration names no issuer"
       jwks <- raw "/openid/v1/jwks"
-      either dieT pure (federationKeys (active ^. #profile . #project) contextText (active ^. #profile . #projectNumber) buckets csi (issuer, jwks))
+      either dieT pure (federationKeys (active ^. #profile . #project) contextText (active ^. #profile . #projectNumber) buckets csi (foundationForgeDeclared active scopes) (issuer, jwks))
   where
     buckets = cloudAppBuckets scopes
     csi = csiCloudDeclared (foundationCsiPhase active scopes)

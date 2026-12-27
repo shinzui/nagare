@@ -14,7 +14,7 @@ import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import Nagare.Cli.Bootstrap.CsiIdentity (requireUnclaimedCsiIdentity)
 import Nagare.Cli.Inventory.CloudCatalog (loadCloudCatalog)
-import Nagare.Cli.Inventory.Foundation (foundationCsiPhase, foundationDeployerKeys, foundationFederationKeys, foundationImageLink)
+import Nagare.Cli.Inventory.Foundation (foundationCsiPhase, foundationDeployerKeys, foundationFederationKeys, foundationForgeDeclared, foundationImageLink)
 import Nagare.Cli.Runtime.Error (dieT)
 import Nagare.Cli.Runtime.Posture (ActivePosture (..))
 import Nagare.Context.Posture (WebRules (WebRulesAbsent))
@@ -70,7 +70,7 @@ buildCloudStageCandidate current active workspace snapshot
         either
           dieT
           pure
-          ( Right . InventoryCloud.withCsiSnapshots (csiCloudDeclared csiPhase)
+          ( Right . InventoryCloud.withForgeVerifier (foundationForgeDeclared active acceptedScopes) . InventoryCloud.withCsiSnapshots (csiCloudDeclared csiPhase)
               =<< InventoryCloud.withAppBuckets (catalogAppBucketGrants (cloudAppBuckets acceptedScopes))
               =<< InventoryCloud.withContentDomains (map contentDomainSlug (servedContentDomains profile ingressPosture))
               =<< InventoryCloud.withDelegatedDeployers
@@ -209,7 +209,7 @@ buildCloudStageCandidate current active workspace snapshot
           bucketDrift =
             [ urn
             | (entry, urn) <- zip entries catalogUrns
-            , entry `elem` InventoryCloud.catalogAppBuckets catalog || entry `elem` InventoryCloud.catalogCsiSnapshots catalog
+            , entry `elem` InventoryCloud.catalogAppBuckets catalog || entry `elem` InventoryCloud.catalogCsiSnapshots catalog || entry `elem` InventoryCloud.catalogForgeVerifier catalog
             , Just spec <- [Map.lookup urn acceptedSpecs]
             , spec /= ResourceInventory.NativeObject (intentDigest entry)
             ]

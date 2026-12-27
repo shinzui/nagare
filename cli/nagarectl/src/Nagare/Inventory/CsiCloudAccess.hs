@@ -22,6 +22,14 @@ module Nagare.Inventory.CsiCloudAccess
   , csiCloudPhase
   , csiCloudDeclared
   , csiSnapshotsConfig
+  , forgeVerifierSubject
+  , forgeVerifierEmail
+  , forgeVerifierConfig
+  , ForgeNamespace (..)
+  , forgeSelection
+  , forgeCloudDeclared
+  , forgeNamespaceKept
+  , acceptedForgeNamespace
   , holdsCsiIdentity
   , csiFederationAccepted
   , csiReservationConflicts
@@ -32,7 +40,7 @@ module Nagare.Inventory.CsiCloudAccess
 where
 
 import Data.Aeson (object, (.=))
-import Data.Char (isDigit)
+import Data.Char (isAsciiLower, isDigit)
 import Data.Generics.Labels ()
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict (Map)
@@ -80,11 +88,11 @@ csiResourcePrefix context = "nagare-csi-" <> T.take 10 (contextDigest context)
 -- its number.
 validateCsiSnapshots :: TargetProfile -> Either Text ()
 validateCsiSnapshots tp
-  | not (tp ^. #csiSnapshotsEnabled) = Right ()
+  | not (tp ^. #csiSnapshotsEnabled) = void (forgeSelection tp)
   | tp ^. #mode == Local = Left "NAGARE_CSI_SNAPSHOTS_ENABLED=1 is cloud-only; disable it for local contexts"
   | not (isProjectNumber (tp ^. #projectNumber)) =
       Left "CSI snapshots need the project's numeric number; pass --project-number"
-  | otherwise = Right ()
+  | otherwise = void (forgeSelection tp)
 
 isProjectNumber :: Text -> Bool
 isProjectNumber number = not (T.null number) && T.all isDigit number && not ("0" `T.isPrefixOf` number)
@@ -150,6 +158,84 @@ csiSnapshotsConfig context projectNumber = do
           ]
       )
   pure ("nagare:csiSnapshots", TE.decodeUtf8 value)
+
+-- | The verifier's own Kubernetes account, in the namespace reserved for federated ones.
+forgeVerifierSubject :: Text
+forgeVerifierSubject = "system:serviceaccount:" <> csiNamespace <> ":forge-verifier"
+
+forgeAccountId :: Text -> Text
+forgeAccountId context = "nagare-forge-" <> T.take 16 (contextDigest context)
+
+forgeVerifierEmail :: Text -> Text -> Text
+forgeVerifierEmail project context = forgeAccountId context <> "@" <> project <> ".iam.gserviceaccount.com"
+
+-- | @nagare:forgeVerifier@: a read-only account beside the controller's, using its read role.
+forgeVerifierConfig :: Text -> Text -> Either Text (Text, Text)
+forgeVerifierConfig context projectNumber = do
+  unless (isProjectNumber projectNumber) (Left "the Forge verifier needs the project's number")
+  value <-
+    canonicalValue
+      ( object
+          [ "projectNumber" .= projectNumber
+          , "subject" .= forgeVerifierSubject
+          , "accountId" .= forgeAccountId context
+          , "roleSuffix" .= T.take 16 (contextDigest context)
+          ]
+      )
+  pure ("nagare:forgeVerifier", TE.decodeUtf8 value)
+
+-- | The one namespace whose builds may use restored disks, and Kotei's Kubernetes account.
+data ForgeNamespace = ForgeNamespace
+  { namespace :: !Text
+  , accountNamespace :: !Text
+  , accountName :: !Text
+  }
+  deriving stock (Eq, Show, Generic)
+
+-- | NAGARE_FORGE_NAMESPACE and NAGARE_FORGE_ACCOUNT, both or neither.
+forgeSelection :: TargetProfile -> Either Text (Maybe ForgeNamespace)
+forgeSelection tp = case (tp ^. #forgeNamespace, T.splitOn "/" (tp ^. #forgeAccount)) of
+  ("", [""]) -> Right Nothing
+  (_, [""]) -> Left "NAGARE_FORGE_NAMESPACE needs NAGARE_FORGE_ACCOUNT, Kotei's service account as NAMESPACE/NAME"
+  ("", _) -> Left "NAGARE_FORGE_ACCOUNT needs NAGARE_FORGE_NAMESPACE"
+  (namespace, [accountNamespace, accountName]) -> do
+    unless (tp ^. #csiSnapshotsEnabled) (Left "a Forge namespace needs NAGARE_CSI_SNAPSHOTS_ENABLED=1")
+    unless (all label [namespace, accountNamespace, accountName]) (Left "NAGARE_FORGE_NAMESPACE and NAGARE_FORGE_ACCOUNT must be Kubernetes names")
+    when (namespace `elem` ["default", csiNamespace] || "kube-" `T.isPrefixOf` namespace || "nagare-" `T.isPrefixOf` namespace) (Left ("the Forge namespace may not be " <> namespace))
+    Right (Just ForgeNamespace {namespace, accountNamespace, accountName})
+  _ -> Left "NAGARE_FORGE_ACCOUNT must be Kotei's service account as NAMESPACE/NAME"
+  where
+    label name = not (T.null name) && T.length name <= 40 && T.all (\c -> isAsciiLower c || isDigit c || c == '-') name && T.head name /= '-' && T.last name /= '-'
+
+-- | Whether the cloud review declares the verifier's identity: once accepted it is kept.
+forgeCloudDeclared :: Bool -> CsiCloudPhase -> [ScopeDeclaration] -> Bool
+forgeCloudDeclared requested phase scopes = csiCloudDeclared phase && (requested || any (holdsMember "nagare-forge-verifier") scopes)
+
+-- | An installed Forge namespace holds builds and their disks, so a changed or cleared
+-- setting may not remove it.
+forgeNamespaceKept :: Maybe ForgeNamespace -> [ScopeDeclaration] -> Either Text ()
+forgeNamespaceKept wanted scopes = case [name | (name, _, _) <- concatMap installedForge scopes, Just name /= fmap (^. #namespace) wanted] of
+  [] -> Right ()
+  name : _ -> Left ("the Forge namespace " <> name <> " is installed and holds Kotei's builds; set NAGARE_FORGE_NAMESPACE back to it")
+
+-- | The accepted Forge namespace as its cluster and identity. The workload whose disk becomes
+-- the pinned snapshot runs there, because a snapshot is restored only in its own namespace.
+acceptedForgeNamespace :: ScopeSnapshot -> Text -> Either Text (ResourceId, ResourceId)
+acceptedForgeNamespace snapshot requested =
+  case [(cluster, identity) | (_, scope) <- Map.elems (snapshotScopes snapshot), (name, cluster, identity) <- installedForge scope, name == requested] of
+    [found] -> Right found
+    _ -> Left (requested <> " is not the accepted Forge namespace")
+
+installedForge :: ScopeDeclaration -> [(Text, ResourceId, ResourceId)]
+installedForge scope =
+  [ (nameText name, cluster, resource ^. #identity)
+  | platformScope csiPlatformScope scope
+  , bundle <- scopeBundles scope
+  , Managed resource <- bundle ^. #declarations
+  , Kubernetes cluster "" kind Nothing name <- [resource ^. #address]
+  , nameText kind == "namespace"
+  , nameText name /= csiNamespace
+  ]
 
 -- | What in these scopes, or among the retained members, could control the
 -- controller's Kubernetes account, one line each. Empty unless the identity is

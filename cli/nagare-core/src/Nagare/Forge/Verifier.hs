@@ -12,9 +12,11 @@ module Nagare.Forge.Verifier
   , Memory
   , newMemory
   , verifyOnce
-  , admissionPolicyName
+  , shapePolicyName
+  , requestPolicyName
   , closedRefusal
-  , foreignRefusal
+  , differsRefusal
+  , shapeRefusal
   , refusedBy
   , finishedLabel
   )
@@ -25,6 +27,7 @@ import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (ExceptT (..), runExceptT, throwE)
 import Data.Aeson (Value (..), object, toJSON, (.=))
 import Data.Aeson.KeyMap qualified as KM
+import Data.Aeson.Types (Pair)
 import Data.ByteString (ByteString)
 import Data.Generics.Labels ()
 import Data.IORef
@@ -63,23 +66,29 @@ type Memory = IORef (Map Text Waits)
 newMemory :: IO Memory
 newMemory = newIORef Map.empty
 
--- | The policy that guards the namespace, and the two refusals the verifier relies on.
-admissionPolicyName, closedRefusal, foreignRefusal :: Text
-admissionPolicyName = "nagare-forge-claims"
+-- | The two policies that guard one namespace (@cluster/bootstrap/forge/namespace.yaml.tmpl@):
+-- one holds for every claim, the other compares a claim with its request.
+shapePolicyName, requestPolicyName :: Text -> Text
+shapePolicyName = ("nagare-forge-shape." <>)
+requestPolicyName = ("nagare-forge-request." <>)
+
+-- | The refusals the verifier relies on, word for word.
+closedRefusal, differsRefusal, shapeRefusal :: Text
 closedRefusal = "this claim's request is closed"
-foreignRefusal = "a claim may be restored only from the pinned snapshot"
+differsRefusal = "this claim differs from its request"
+shapeRefusal = "a restored claim must be a ReadWriteOncePod nagare-pd claim made from a snapshot"
 
 finishedLabel :: Text
 finishedLabel = "storage.kotei.dev/finished"
 
--- | Whether the policy itself refused, for this reason. A quota, a missing right or an
+-- | Whether this policy itself refused, for this reason. A quota, a missing right or an
 -- existing object of the same name proves nothing.
-refusedBy :: Text -> (Int, Value) -> Bool
-refusedBy reason (code, answer) =
+refusedBy :: Text -> Text -> (Int, Value) -> Bool
+refusedBy policy reason (code, answer) =
   code >= 400
     && code < 500
     && case textAt ["message"] answer of
-      Just message -> ("ValidatingAdmissionPolicy '" <> admissionPolicyName <> "'") `T.isInfixOf` message && reason `T.isInfixOf` message
+      Just message -> ("ValidatingAdmissionPolicy '" <> policy <> "'") `T.isInfixOf` message && reason `T.isInfixOf` message
       Nothing -> False
 
 type Step = ExceptT Text IO
@@ -98,7 +107,7 @@ verifyOnce site access memory = runExceptT $ do
   if null pins
     then pure (Report False [] [])
     else do
-      inForce <- refusedBy foreignRefusal <$> dryRun (claimOf "nagare-fence-check" [] "nagare-fence-check" 1073741824)
+      inForce <- refusedBy (shapePolicyName (site ^. #namespace)) shapeRefusal <$> dryRun (claimOf "ReadWriteOnce" "forge-fence-check" [] nobodysSnapshot 1073741824)
       disks <- if null unfinished then pure [] else judgeRequests startedAt seenAt inForce pins unfinished
       snapshots <- traverse (judgePin startedAt inForce proofs) (newestPins pins)
       settledOnes <- traverse (settle startedAt) [found | found@(_, proof) <- requests, maybe False finished (proof ^. #status)]
@@ -117,10 +126,12 @@ verifyOnce site access memory = runExceptT $ do
 
     judgeRequests :: UTCTime -> UTCTime -> Bool -> [Pin] -> [(Value, Proof)] -> Step [(Text, Either Text Bool)]
     judgeRequests startedAt seenAt inForce pins unfinished = do
-      -- The fence is tried before the lists, so nothing they miss can still be created.
-      refusals <- fmap Map.fromList . traverse' [(proof, asked) | (_, proof) <- unfinished, Just asked <- [proof ^. #spec], asked ^. #closed] $ \(proof, asked) ->
-        (proof ^. #objectUid,) . refusedBy closedRefusal
-          <$> dryRun (claimOf (proof ^. #name) ["kotei.dev/request" .= (asked ^. #request), "kotei.dev/job" .= (asked ^. #job)] (asked ^. #source) (asked ^. #bytes))
+      -- The fence is tried before the lists, so nothing they miss can still be created. A closed
+      -- request's own claim must be refused; an open one's, when it names another snapshot.
+      refusals <- fmap Map.fromList . traverse' [(proof, asked) | (_, proof) <- unfinished, Just asked <- [proof ^. #spec]] $ \(proof, asked) -> do
+        let (reason, source) = if asked ^. #closed then (closedRefusal, asked ^. #source) else (differsRefusal, nobodysSnapshot)
+        (proof ^. #objectUid,) . refusedBy (requestPolicyName (site ^. #namespace)) reason
+          <$> dryRun (claimOf "ReadWriteOncePod" (proof ^. #name) ["kotei.dev/request" .= (asked ^. #request), "kotei.dev/job" .= (asked ^. #job)] source (asked ^. #bytes))
       claims <- listed "claims" claimsPath
       listedAt <- lift (access ^. #clock)
       volumes <- listed "volumes" "/api/v1/persistentvolumes"
@@ -137,7 +148,9 @@ verifyOnce site access memory = runExceptT $ do
       waits <- lift (atomicModifyIORef' memory (\held -> let now = recall held in (now, now)))
       traverse' unfinished $ \(value, proof) -> do
         let wait = Map.findWithDefault (Waits Nothing Nothing) (proof ^. #objectUid) waits
-            fence = Fence {inForce, refusesClaim = Map.findWithDefault False (proof ^. #objectUid) refusals}
+            refused = Map.findWithDefault False (proof ^. #objectUid) refusals
+            isClosed = maybe False (^. #closed) (proof ^. #spec)
+            fence = Fence {inForce = inForce && (isClosed || refused), refusesClaim = isClosed && refused}
             source = maybe "" (^. #source) (proof ^. #spec)
             judged = case [pin | pin <- pins, pin ^. #snapshot == source] of
               [pin] -> judgeClaim site fence wait Round {startedAt, claims, volumes, pods, attachments, disks} pin proof
@@ -207,18 +220,21 @@ verifyOnce site access memory = runExceptT $ do
         path = proofsPath <> "/" <> proof ^. #name
         labelled = textAt ["metadata", "labels", finishedLabel] value == Just "true"
 
-    claimOf name annotations source size =
+    nobodysSnapshot = "nagare-fence-check"
+
+    claimOf :: Text -> Text -> [Pair] -> Text -> Integer -> Value
+    claimOf mode name annotations source size =
       object
         [ "apiVersion" .= ("v1" :: Text)
         , "kind" .= ("PersistentVolumeClaim" :: Text)
-        , "metadata" .= object ["name" .= (name :: Text), "namespace" .= (site ^. #namespace), "annotations" .= object annotations]
+        , "metadata" .= object ["name" .= name, "namespace" .= (site ^. #namespace), "annotations" .= object annotations]
         , "spec"
             .= object
-              [ "accessModes" .= ["ReadWriteOncePod" :: Text]
+              [ "accessModes" .= [mode]
               , "volumeMode" .= ("Filesystem" :: Text)
               , "storageClassName" .= csiStorageClassName
-              , "dataSource" .= object ["apiGroup" .= ("snapshot.storage.k8s.io" :: Text), "kind" .= ("VolumeSnapshot" :: Text), "name" .= (source :: Text)]
-              , "resources" .= object ["requests" .= object ["storage" .= T.pack (show (size :: Integer))]]
+              , "dataSource" .= object ["apiGroup" .= ("snapshot.storage.k8s.io" :: Text), "kind" .= ("VolumeSnapshot" :: Text), "name" .= source]
+              , "resources" .= object ["requests" .= object ["storage" .= T.pack (show size)]]
               ]
         ]
     dryRun body = ExceptT ((access ^. #api) "POST" (claimsPath <> "?dryRun=All") (Just body))

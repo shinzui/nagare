@@ -27,6 +27,9 @@ async function observeProgram(variant: string): Promise<void> {
     if (variant.includes("csi-snapshots")) {
         config["nagare:csiSnapshots"] = JSON.stringify({ projectNumber: "123456789", subject: "system:serviceaccount:nagare-csi:pd-controller", accountId: "nagare-csi-0123456789abcdef", roleSuffix: "0123456789abcdef", resourcePrefix: "nagare-csi-0123456789" });
     }
+    if (variant.includes("forge-verifier")) {
+        config["nagare:forgeVerifier"] = JSON.stringify({ projectNumber: "123456789", subject: "system:serviceaccount:nagare-csi:forge-verifier", accountId: "nagare-forge-0123456789abcdef", roleSuffix: "0123456789abcdef" });
+    }
     if (variant.includes("app-bucket") || variant.includes("csi-snapshots")) {
         config["nagare:workloadIdentity"] = JSON.stringify({ issuer: "https://kubernetes.default.svc.cluster.local", jwks: { keys: [{ kty: "RSA", alg: "RS256", use: "sig", kid: "k1", n: "AQAB", e: "AQAB" }] } });
     }
@@ -282,6 +285,7 @@ async function main(): Promise<void> {
         appBucketGrantEnabled: CatalogEntry[];
         appBucketSignerEnabled: CatalogEntry[];
         csiSnapshotsEnabled: CatalogEntry[];
+        forgeVerifierEnabled: CatalogEntry[];
     };
     assert(catalog.version === 1, "cloud resource catalog version changed");
     const catalogNames = catalog.foundationManaged.map(({ type, name }) => `${type}::${name}`).sort();
@@ -429,10 +433,18 @@ async function main(): Promise<void> {
     assert(Math.min(...catalog.csiSnapshotsEnabled.map((entry) => entry.layer)) > Math.max(...otherLayers, ...bucketEntries.map((entry) => entry.layer)),
         "a CSI controller layer is not above every other catalog layer");
     assert(JSON.stringify(runOutputs("foundation-managed-csi-snapshots")) === JSON.stringify(baseOutputs), "the CSI controller changes the stack outputs");
+    // EP-300: the Forge verifier's section is exactly what nagare:forgeVerifier adds to the controller's.
+    const forge = runVariant("foundation-managed-csi-snapshots-forge-verifier");
+    assert(forge.length === names(forge).size, "the Forge verifier registers a resource twice");
+    assert(JSON.stringify([...names(forge)].sort()) === JSON.stringify(csiNames.concat(catalog.forgeVerifierEnabled.map(label)).sort()),
+        "reviewed cloud Forge verifier catalog differs from registrations in the actual Pulumi program");
+    assert(Math.min(...catalog.forgeVerifierEnabled.map((entry) => entry.layer)) > Math.max(...catalog.csiSnapshotsEnabled.map((entry) => entry.layer)),
+        "a Forge verifier layer is not above the CSI controller's");
+    assert(JSON.stringify(runOutputs("foundation-managed-csi-snapshots-forge-verifier")) === JSON.stringify(baseOutputs), "the Forge verifier changes the stack outputs");
     for (const [variantName, registrations] of Object.entries({ base, foundationManaged, foundationManagedAppBucket, tunnel })) {
         assert(!registrations.some(({ pulumiName }) => pulumiName.startsWith("nagare-csi-snapshots")), `${variantName} declares the CSI controller`);
     }
-    const allEntries = catalog.foundationManaged.concat(catalog.nixCacheEnabled, catalog.imageEnabled, catalog.cdnEnabled, catalog.adminApiReaderEnabled, deployerEntries, catalog.lifecycleWorkerEnabled, catalog.lifecycleWorkerAdminApiEnabled, contentEntries, bucketEntries, catalog.csiSnapshotsEnabled);
+    const allEntries = catalog.foundationManaged.concat(catalog.nixCacheEnabled, catalog.imageEnabled, catalog.cdnEnabled, catalog.adminApiReaderEnabled, deployerEntries, catalog.lifecycleWorkerEnabled, catalog.lifecycleWorkerAdminApiEnabled, contentEntries, bucketEntries, catalog.csiSnapshotsEnabled, catalog.forgeVerifierEnabled);
     const byKey = new Map(allEntries.map((entry) => [entry.key ?? entry.name, entry]));
     assert(byKey.size === allEntries.length, "cloud catalog has duplicate logical keys");
     for (const entry of allEntries) {

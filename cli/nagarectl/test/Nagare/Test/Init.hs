@@ -340,6 +340,18 @@ initTests =
         -- Its Pulumi key is derived from the accepted cluster, never seeded: a seed is part of
         -- every cloud entry's intent.
         seedKeys enabled @?= seedKeys (enabled & #csiSnapshotsEnabled .~ False)
+    , testCase "a Forge namespace needs CSI snapshots and Kotei's account, and is never a system namespace (EP-300)" $ do
+        let csi = initProfile & #csiSnapshotsEnabled .~ True & #projectNumber .~ "123456789012"
+            forge space account = csi & #forgeNamespace .~ space & #forgeAccount .~ account
+            enabled = forge "forge" "personal/kotei"
+            reread = profileFromContextMap (parseContextEnv (renderTargetEnv enabled))
+        (reread ^. #forgeNamespace, reread ^. #forgeAccount) @?= ("forge", "personal/kotei")
+        validateCsiSnapshots enabled @?= Right ()
+        [ isLeft (validateCsiSnapshots refused)
+          | refused <- [enabled & #csiSnapshotsEnabled .~ False, forge "forge" "", forge "" "personal/kotei", forge "nagare-csi" "personal/kotei", forge "kube-system" "personal/kotei", forge "default" "personal/kotei", forge "Forge'" "personal/kotei", forge "forge" "kotei", forge "forge" "a/b/c"]
+          ]
+          @?= replicate 9 True
+        seedKeys enabled @?= seedKeys csi
     , testCase "Google CDN is cloud-only, round-trips, and seeds the apex-preserving keys (F43)" $ do
         let enabled = initProfile & #cdnEnabled .~ True
         validateNixCacheMode enabled @?= Right ()

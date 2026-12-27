@@ -179,6 +179,9 @@ kindTable =
   , -- Platform bootstrap kinds are not in release line (b).
     -- EP-299: the persistent disk CSI node plugin.
     (platform ("apps", "daemonset") CanBeUnready) {actions = updatable}
+  , -- EP-300: a Forge namespace's admission rules.
+    (platform ("admissionregistration.k8s.io", "validatingadmissionpolicy") NoReadiness) {actions = updatable}
+  , platform ("admissionregistration.k8s.io", "validatingadmissionpolicybinding") NoReadiness
   , platform ("apiextensions.k8s.io", "customresourcedefinition") CanBeUnready
   , (platform ("cert-manager.io", "certificate") CanBeUnready) {actions = KindCollect : fixed}
   , -- EP-285: a content route's Kourier Ingress. Its controller is net-kourier,

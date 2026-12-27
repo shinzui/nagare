@@ -173,6 +173,7 @@ buildPlatformCandidate current active paths workspace snapshot = do
           (root </> "cluster/bootstrap/job-runs/resourcequota.yaml")
           granted
       -- EP-243: an open move turns on the connector, flat names and a closed kourier one step at a time.
+      forgeRequested = not (T.null (profile ^. #forgeNamespace))
       connectorMode = publishesConnector ingress (Map.member tunnelOwner (ResourceInventory.snapshotScopes snapshot))
       tunnelOwner = either (error . T.unpack) (\scope -> scope) (Resource.mkScopeId Resource.Platform "cloudflare-tunnel")
       issuer = case profile ^. #mode of
@@ -280,7 +281,7 @@ buildPlatformCandidate current active paths workspace snapshot = do
       (dieT . T.pack . show)
       pure
       ( traverse
-          (compileReleaseImages (contextImageRegistry profile) ([EnImage, ShomeiImage, AccessImage] <> [AdminApiImage | profile ^. #adminApiEnabled || profile ^. #lifecycleEventsEnabled] <> [CloudflaredImage | connectorMode]))
+          (compileReleaseImages (contextImageRegistry profile) ([EnImage, ShomeiImage, AccessImage] <> [AdminApiImage | profile ^. #adminApiEnabled || profile ^. #lifecycleEventsEnabled || forgeRequested] <> [CloudflaredImage | connectorMode]))
           (manifest ^. #releaseImages)
       )
   let releaseImagePublications = maybe Map.empty snd releaseImages
@@ -454,7 +455,13 @@ buildPlatformCandidate current active paths workspace snapshot = do
             foundation
             metricsRelease
       else pure Nothing
-  (csiScopes, csiNative) <- compilePlatformCsiSnapshots active root cluster snapshot
+  forgeImage <-
+    if forgeRequested
+      then do
+        image <- selectImage (contextImageRegistry profile) (manifest ^. #releaseImages) AdminApiImage >>= either (dieT . renderImageSelectionError) pure
+        pure (Just (image ^. #selected, Map.lookup AdminApiImage releaseImagePublications))
+      else pure Nothing
+  (csiScopes, csiNative) <- compilePlatformCsiSnapshots active root cluster forgeImage snapshot
   let (tunnelScopes, tunnelNative) = maybe ([], Map.empty) (\(scope, members) -> ([scope], members)) tunnel
       nativeMaps = [baseNative, orderedObservabilityNative, extraNative, secretNative, cacheNative, localNative, adminApiNative, lifecycleNative, tunnelNative, csiNative]
       native = Map.unions nativeMaps

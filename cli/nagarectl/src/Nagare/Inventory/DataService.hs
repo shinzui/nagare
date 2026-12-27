@@ -43,6 +43,7 @@ import Nagare.Dsl.Prelude
 import Nagare.Dsl.Types (databaseNameText, namespaceText)
 import Nagare.Inventory.Adapters.KubernetesStuckPod (PodBlock (..))
 import Nagare.Inventory.BackupFreshness (RecoveryPointObjective)
+import Nagare.Inventory.CsiCloudAccess (acceptedForgeNamespace)
 import Nagare.Inventory.Database (DatabaseBackupTarget (DatabaseBackupTarget), ScheduledProducer (..), compileDatabaseForBackend, renderScheduledProducer, scheduledProducer)
 import Nagare.Inventory.DeployerDelegation (acceptedDelegatedNamespace)
 import Nagare.Inventory.Digest (contentDigest)
@@ -700,9 +701,11 @@ acceptedFoundationNamespace snapshot requestedNamespace = do
   pure (cluster, namespaceId)
 
 -- | A namespace an app, worker, task, site or storage command may use: a
--- platform foundation namespace, or one an active accepted delegation owns
--- (EP-247 D2). Any other namespace is refused, even if the cluster has it.
+-- platform foundation namespace, one an active accepted delegation owns
+-- (EP-247 D2), or the installed Forge namespace (EP-300). Any other namespace is refused, even if the cluster has it.
 acceptedAppNamespace :: ScopeSnapshot -> T.Text -> Either T.Text (ResourceId, ResourceId)
 acceptedAppNamespace snapshot requested = case acceptedFoundationNamespace snapshot requested of
   Right found -> Right found
-  Left foundationReason -> first (\delegationReason -> foundationReason <> "; " <> delegationReason) (acceptedDelegatedNamespace snapshot requested)
+  Left foundationReason -> case acceptedForgeNamespace snapshot requested of
+    Right found -> Right found
+    Left _ -> first (\delegationReason -> foundationReason <> "; " <> delegationReason) (acceptedDelegatedNamespace snapshot requested)

@@ -111,5 +111,11 @@
     {"type": "gcp:projects/iAMMember:IAMMember", "name": "nagare-csi-snapshots-read", "parent": "nagare-csi-snapshots", "layer": 32},
     {"type": "gcp:serviceaccount/iAMMember:IAMMember", "name": "nagare-csi-snapshots-attach-as-node", "parent": "nagare-csi-snapshots", "layer": 32},
     {"type": "gcp:serviceaccount/iAMMember:IAMMember", "name": "nagare-csi-snapshots-federation", "parent": "nagare-csi-snapshots", "layer": 32}
+  ],
+  "forgeVerifierEnabled": [
+    {"type": "nagare:env:NagareForgeVerifier", "name": "nagare-forge-verifier", "parent": null, "layer": 33},
+    {"type": "gcp:serviceaccount/account:Account", "name": "nagare-forge-verifier-sa", "parent": "nagare-forge-verifier", "layer": 34},
+    {"type": "gcp:projects/iAMMember:IAMMember", "name": "nagare-forge-verifier-read", "parent": "nagare-forge-verifier", "layer": 35},
+    {"type": "gcp:serviceaccount/iAMMember:IAMMember", "name": "nagare-forge-verifier-federation", "parent": "nagare-forge-verifier", "layer": 35}
   ]
 }

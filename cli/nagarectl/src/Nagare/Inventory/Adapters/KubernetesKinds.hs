@@ -19,6 +19,8 @@ supportedUpdateKinds =
   , ("", "secret")
   , ("", "persistentvolumeclaim")
   , ("", "resourcequota")
+  , -- EP-300: a later release may revise a Forge namespace's admission rules.
+    ("admissionregistration.k8s.io", "validatingadmissionpolicy")
   , ("apps", "deployment")
   , ("apps", "statefulset")
   , -- EP-299: the persistent disk CSI node plugin.

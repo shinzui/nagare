@@ -295,7 +295,7 @@ transitionTable =
       { move = "planned in its own stage before the platform's when the context first has it; kept at its accepted revision after"
       }
   , (platformScope 7 "csi-snapshots" NotInLocalContext)
-      { move = "planned in its stage when the context has it; the target payload's driver manifest, so a new image rolls the controllers and the node plugin and moves no volume or snapshot"
+      { move = "planned in its stage when the context has it; the target payload's driver manifest, so a new image rolls the controllers, the node plugin and a Forge namespace's verifier and moves no volume or snapshot"
       }
   , -- EP-237: the target payload's releaseImages select the images; the
     -- recorded fixture's two releases ran the same exported images.

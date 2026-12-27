@@ -492,6 +492,8 @@ upgradeOps active workspace manifest staged hostRoot txPath = do
       , ("NAGARE_ADMIN_API_ENABLED", if profile ^. #adminApiEnabled then "1" else "0")
       , ("NAGARE_LIFECYCLE_EVENTS_ENABLED", if profile ^. #lifecycleEventsEnabled then "1" else "0")
       , ("NAGARE_CSI_SNAPSHOTS_ENABLED", if profile ^. #csiSnapshotsEnabled then "1" else "0")
+      , ("NAGARE_FORGE_NAMESPACE", T.unpack (profile ^. #forgeNamespace))
+      , ("NAGARE_FORGE_ACCOUNT", T.unpack (profile ^. #forgeAccount))
       , ("NAGARE_LIFECYCLE_DELIVERY", if profile ^. #lifecycleDelivery then "1" else "0")
       , -- Force shell helpers to discard any stale context variables inherited
         -- from the operator's calling shell before they source the selected

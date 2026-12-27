@@ -35,7 +35,7 @@ import Nagare.Cdn.Provision (verifyGcpDnsReference)
 import Nagare.Cli.Application.Cdn (gatherGcpStackRefs)
 import Nagare.Cli.Inventory.CloudCatalog (loadCloudCatalog)
 import Nagare.Cli.Inventory.CloudHistory (requireCloudCollectionProtocol)
-import Nagare.Cli.Inventory.Foundation (foundationCsiPhase, foundationImageLink)
+import Nagare.Cli.Inventory.Foundation (foundationCsiPhase, foundationForgeDeclared, foundationImageLink)
 import Nagare.Cli.Runtime.Cluster (guardKubernetesContext)
 import Nagare.Cli.Runtime.Error (dieT)
 import Nagare.Cli.Runtime.Posture (ActivePosture (..), activePosture)
@@ -587,7 +587,7 @@ inventoryPulumiAdapterWithCollections collected collectingPhysical active worksp
           either
             dieT
             pure
-            ( Right . InventoryCloud.withCsiSnapshots (csiCloudDeclared (foundationCsiPhase active scopes))
+            ( Right . InventoryCloud.withForgeVerifier (foundationForgeDeclared active scopes) . InventoryCloud.withCsiSnapshots (csiCloudDeclared (foundationCsiPhase active scopes))
                 =<< InventoryCloud.withAppBuckets (catalogAppBucketGrants (cloudAppBuckets scopes))
                 =<< InventoryCloud.withContentDomains (map contentDomainSlug (servedContentDomains profile ingressPosture))
                 =<< InventoryCloud.withDelegatedDeployers

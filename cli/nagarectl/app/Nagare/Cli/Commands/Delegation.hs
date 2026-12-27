@@ -164,6 +164,7 @@ planDelegation mctx active creating delegation output = do
     when (Map.member owner (ResourceInventory.snapshotScopes snapshot)) (dieT ("a delegation for deployer " <> delegation ^. #name <> " already exists; revoke it or choose another name"))
     let owned = NE.toList (delegation ^. #namespaces) <> maybe [] pure (delegation ^. #buildNamespace)
         others = acceptedDelegations (fmap snd (ResourceInventory.snapshotScopes snapshot))
+    when (active ^. #profile . #forgeNamespace `elem` owned) (dieT ("namespace " <> active ^. #profile . #forgeNamespace <> " is reserved for Kotei's Forge"))
     when (active ^. #profile . #csiSnapshotsEnabled && csiNamespace `elem` owned) (dieT ("namespace " <> csiNamespace <> " is reserved for the disk CSI driver"))
     forM_ owned $ \ns -> do
       when (isRight' (acceptedFoundationNamespace snapshot ns)) (dieT ("namespace " <> ns <> " belongs to the platform foundation"))

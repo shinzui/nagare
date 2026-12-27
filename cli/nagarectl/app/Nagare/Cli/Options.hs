@@ -537,6 +537,8 @@ data ContextCreateOpts = ContextCreateOpts
   , lifecycleEventsEnabled :: !(Maybe String)
   , lifecycleDelivery :: !(Maybe String)
   , csiSnapshotsEnabled :: !(Maybe String)
+  , forgeNamespace :: !(Maybe String)
+  , forgeAccount :: !(Maybe String)
   , projectNumber :: !(Maybe String)
   , nixCacheBucket :: !(Maybe String)
   , nixCacheNarSizeThreshold :: !(Maybe String)

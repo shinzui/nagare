@@ -46,7 +46,9 @@ Unpinning, or pruning the pinned snapshot, is refused while any disk made from i
   still has a restored disk, are refused. (Built in `2685f127`; its run on a real cluster is pending.)
 - [x] M3. The verifier writes true proofs, and none when a read fails, against simulated Google and
   Kubernetes reads. (2026-12-27: `ForgeProofSpec`, 48 cases)
-- [ ] M4. A Forge namespace refuses every claim and pod outside the contract, on a local k3d cluster.
+- [x] M4. A Forge namespace refuses every claim and pod outside the contract, on a local k3d cluster. (2026-12-27: 39
+  admission checks and the real verifier against k3s 1.35.12 with only the rights it is given; a claim takes 3 ms, or
+  59 ms with 1,000 unfinished requests)
 - [ ] M5. On Google Cloud, Kotei's client restores, uses and releases two disks at once from one pinned
   snapshot, and the disk and snapshot lists return to their baseline.
 
@@ -120,16 +122,33 @@ Unpinning, or pruning the pinned snapshot, is refused while any disk made from i
   of lists is simpler to trust than several streams.
   Date: 2026-12-27
 
-- Decision: `fenced` means that in this round the API server refused a dry-run claim from a snapshot nobody pinned, and that
-  the refusal named the policy.
-  Rationale: it tests the rule as enforced. Comparing the stored policy would also pass while it is not bound or not yet
-  loaded.
+- Decision: `fenced` means that in this round the API server refused two dry-run claims, one of the wrong shape and one that
+  differs from its request, and that each refusal named its policy.
+  Rationale: it tests the rules as enforced. Comparing the stored policies would also pass while they are not bound or not
+  yet loaded.
   Date: 2026-12-27
 
 - Decision: `deleted` rests on a complete list of the zone's disks: none is named after the claim's UID, and none carries the
   claim's name in the description the driver writes. If no volume was ever seen, it also waits 300 seconds.
   Rationale: a disk cannot be renamed, so its numeric ID adds nothing, and the description finds a disk whose claim the
   verifier never saw. The driver's provisioner may still finish a disk for a claim that is gone.
+  Date: 2026-12-27
+
+- Decision: Admission does not check that a claim's snapshot is pinned. A disk from an unpinned snapshot is created, gets no
+  proof, and Kotei never uses it; the namespace's quota limits what it costs.
+  Rationale: a policy passes only when it passes for every parameter object, so it can say "no request forbids this" but not
+  "some pin allows this". A webhook could, and would have to be up before any build starts.
+  Date: 2026-12-27
+
+- Decision: The Forge namespace is two context settings, `NAGARE_FORGE_NAMESPACE` and `NAGARE_FORGE_ACCOUNT`, and its objects
+  belong to the scope `platform:csi-snapshots` as a component of their own. Once installed it cannot be renamed or cleared.
+  Rationale: the verifier must live in `nagare-csi`, which only that scope may use, and no driver object waits for a Forge
+  one. Removing the namespace would delete running builds and their claims.
+  Date: 2026-12-27
+
+- Decision: Nagare's app and storage commands accept the installed Forge namespace.
+  Rationale: Kubernetes restores a snapshot only in its own namespace, so the workload that fills the source disk must run
+  there. Nagare's own scratch restore is refused there, because every restored claim must be Kotei's.
   Date: 2026-12-27
 
 - Decision: The operator approves a snapshot for Forge by applying the reviewed pin of M2.
@@ -259,15 +278,17 @@ another namespace or through a kubeconfig. Forge's Jobs run in this namespace to
 classes, volumes, claims and requests, Kotei needs jobs, pods and their logs, and the secrets, service accounts and
 network policies of its Jobs.
 
-A `ValidatingAdmissionPolicy`, which Kubernetes evaluates itself with no webhook to keep running, checks three things:
+Two `ValidatingAdmissionPolicy` objects, which Kubernetes evaluates itself with no webhook to keep running, check four
+things:
 
-- A claim made from a snapshot names the pinned one, uses `nagare-pd` and `ReadWriteOncePod`, and matches an unclosed
-  request if one of its name exists. Kotei's image staging also creates plain claims here; those pass, within the quota.
+- A claim made from a snapshot uses `nagare-pd` and `ReadWriteOncePod` and matches an unclosed request if one of its
+  name exists. Whether the snapshot is pinned is the proof's to say, not the rule's. Kotei's image staging also creates plain claims here; those pass, within the quota.
 - A pod that mounts such a claim is either the request's own Job's, or Kotei's helper: a bare pod with the claim's name and
   request annotation that mounts it read-only.
   A new pod on the claim of a closed request is refused, whoever makes it.
 - Only Kotei's account creates `forge-` proofs and only Nagare's creates the others. Only the verifier sets the label
   `storage.kotei.dev/finished`. The definition itself enforces that a `spec` changes only by closing.
+- A network policy here may not open the VM's metadata server, which holds the node's Google account.
 
 The claim rule compares names first, so it never reads fields a snapshot's proof lacks.
 

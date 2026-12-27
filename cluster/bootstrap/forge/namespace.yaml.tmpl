@@ -1,0 +1,359 @@
+# EP-300: one namespace whose builds may use disks restored from a pinned snapshot, and the
+# verifier that proves those disks to Kotei. nagarectl substitutes the placeholders and adds
+# these objects to the reviewed scope platform:csi-snapshots, whose namespace the verifier
+# shares because it, too, holds a Google identity.
+#
+#  @NAMESPACE@          the Forge namespace
+#  @KOTEI_NAMESPACE@, @KOTEI_ACCOUNT@   Kotei's Kubernetes account
+#  @VERIFIER_CREDENTIALS@               the verifier's external_account configuration, no key
+#
+# "restricted" would refuse a build's own user namespaces; "baseline" still refuses host
+# paths, the host's network and privileged containers.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: '@NAMESPACE@'
+  labels:
+    nagare.dev/forge: 'true'
+    pod-security.kubernetes.io/enforce: baseline
+---
+# Kotei counts its own disks against a capacity it is given; this is only the outer limit.
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: forge
+  namespace: '@NAMESPACE@'
+spec:
+  hard:
+    persistentvolumeclaims: '20'
+    nagare-pd.storageclass.storage.k8s.io/requests.storage: 500Gi
+    pods: '40'
+---
+# Nothing by default. Kotei opens what each Job needs, and never the metadata server.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: deny-by-default
+  namespace: '@NAMESPACE@'
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: kotei-forge
+  namespace: '@NAMESPACE@'
+rules:
+  - {apiGroups: [storage.kotei.dev], resources: [volumeproofs], verbs: [create, get, patch]}
+  - {apiGroups: [snapshot.storage.k8s.io], resources: [volumesnapshots], verbs: [get]}
+  - {apiGroups: [""], resources: [persistentvolumeclaims], verbs: [create, get, delete]}
+  - {apiGroups: [""], resources: [pods], verbs: [create, get, list, watch, delete]}
+  - {apiGroups: [""], resources: [pods/log], verbs: [get]}
+  - {apiGroups: [batch], resources: [jobs], verbs: [create, get, list, watch, delete]}
+  - {apiGroups: [""], resources: [secrets], verbs: [create, get, update, delete]}
+  - {apiGroups: [""], resources: [serviceaccounts], verbs: [create, get, list, delete]}
+  - {apiGroups: [networking.k8s.io], resources: [networkpolicies], verbs: [create, get, list, delete]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: kotei-forge
+  namespace: '@NAMESPACE@'
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: kotei-forge}
+subjects:
+  - {kind: ServiceAccount, name: '@KOTEI_ACCOUNT@', namespace: '@KOTEI_NAMESPACE@'}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: nagare-forge-kotei
+rules:
+  - {apiGroups: [snapshot.storage.k8s.io], resources: [volumesnapshotcontents], verbs: [get]}
+  - {apiGroups: [storage.k8s.io], resources: [storageclasses], verbs: [get]}
+  - {apiGroups: [""], resources: [persistentvolumes], verbs: [get]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: nagare-forge-kotei
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: nagare-forge-kotei}
+subjects:
+  - {kind: ServiceAccount, name: '@KOTEI_ACCOUNT@', namespace: '@KOTEI_NAMESPACE@'}
+---
+# Two policies, because a rule that compares with Kotei's requests runs once for each request
+# of the namespace, and not at all when there is none. The API server evaluates them itself.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: nagare-forge-shape.@NAMESPACE@
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - {apiGroups: [""], apiVersions: [v1], resources: [persistentvolumeclaims, pods], operations: [CREATE]}
+      - {apiGroups: [storage.kotei.dev], apiVersions: [v1], resources: [volumeproofs], operations: [CREATE, UPDATE]}
+      - {apiGroups: [networking.k8s.io], apiVersions: [v1], resources: [networkpolicies], operations: [CREATE, UPDATE]}
+  variables:
+    - name: kind
+      expression: request.resource.resource
+    - name: byVerifier
+      expression: request.userInfo.username == '@VERIFIER@'
+    - name: byKotei
+      expression: request.userInfo.username == '@KOTEI@'
+    - name: restored
+      expression: >-
+        variables.kind == 'persistentvolumeclaims' && (object.metadata.?name.orValue('').startsWith('forge-')
+        || has(object.spec.dataSource) || has(object.spec.dataSourceRef))
+    - name: forgeVolumes
+      expression: >-
+        variables.kind != 'pods' ? [] : object.spec.?volumes.orValue([]).filter(v,
+        has(v.persistentVolumeClaim) && v.persistentVolumeClaim.claimName.startsWith('forge-'))
+    # Pods reach the node's Google account through these addresses.
+    - name: metadataServers
+      expression: "['169.254.169.254', 'fd20:ce::254']"
+  validations:
+    - expression: >-
+        !variables.restored || (object.metadata.?name.orValue('').startsWith('forge-')
+        && object.spec.?storageClassName.orValue('') == 'nagare-pd'
+        && object.spec.accessModes == ['ReadWriteOncePod']
+        && has(object.spec.dataSource) && object.spec.dataSource.kind == 'VolumeSnapshot'
+        && object.spec.dataSource.?apiGroup.orValue('') == 'snapshot.storage.k8s.io')
+      message: a restored claim must be a ReadWriteOncePod nagare-pd claim made from a snapshot
+    - expression: "!variables.restored || variables.byKotei || (variables.byVerifier && request.?dryRun.orValue(false))"
+      message: only Kotei may create a restored claim
+    - expression: "variables.kind == 'volumeproofs' || !variables.byVerifier || request.?dryRun.orValue(false)"
+      message: the verifier may create claims only as a dry run
+    # A Job's Pod comes from the Job controller. Kotei's helper is a bare Pod that only reads.
+    - expression: >-
+        variables.forgeVolumes.size() == 0
+        || (request.userInfo.username == 'system:serviceaccount:kube-system:job-controller'
+        && object.metadata.?ownerReferences.orValue([]).exists(o, o.kind == 'Job' && o.?controller.orValue(false)))
+        || (variables.byKotei && !has(object.metadata.ownerReferences)
+        && variables.forgeVolumes.all(v, v.persistentVolumeClaim.claimName == object.metadata.?name.orValue('')
+        && v.persistentVolumeClaim.?readOnly.orValue(false)))
+      message: only the request's Job or Kotei's read-only helper may use a restored claim
+    - expression: >-
+        variables.kind != 'volumeproofs' || request.operation != 'CREATE'
+        || (object.metadata.?name.orValue('').startsWith('forge-') ? variables.byKotei : variables.byVerifier)
+      message: only Kotei may open a request, and only the verifier may prove a snapshot
+    - expression: >-
+        variables.kind != 'volumeproofs' || variables.byVerifier
+        || object.metadata.?labels[?'storage.kotei.dev/finished'].orValue('')
+        == (request.operation == 'CREATE' ? '' : oldObject.metadata.?labels[?'storage.kotei.dev/finished'].orValue(''))
+      message: only the verifier may mark a request finished
+    - expression: >-
+        variables.kind != 'networkpolicies' || object.spec.?egress.orValue([]).all(rule,
+        rule.?to.orValue([]).size() > 0 && rule.to.all(peer, !has(peer.ipBlock)
+        || variables.metadataServers.all(server, !cidr(peer.ipBlock.cidr).containsIP(server)
+        || peer.ipBlock.?except.orValue([]).exists(hole, cidr(hole).containsIP(server)))))
+      message: a network policy here may not open the VM's metadata server
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: nagare-forge-shape.@NAMESPACE@
+spec:
+  policyName: nagare-forge-shape.@NAMESPACE@
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels: {kubernetes.io/metadata.name: '@NAMESPACE@'}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: nagare-forge-request.@NAMESPACE@
+spec:
+  failurePolicy: Fail
+  paramKind: {apiVersion: storage.kotei.dev/v1, kind: VolumeProof}
+  matchConstraints:
+    resourceRules:
+      - {apiGroups: [""], apiVersions: [v1], resources: [persistentvolumeclaims, pods], operations: [CREATE]}
+  variables:
+    - name: claims
+      expression: >-
+        request.resource.resource == 'persistentvolumeclaims' ? [object.metadata.?name.orValue('')]
+        : object.spec.?volumes.orValue([]).filter(v, has(v.persistentVolumeClaim)).map(v, v.persistentVolumeClaim.claimName)
+    # A snapshot's proof has none of the request's fields, so every rule asks this first.
+    - name: applies
+      expression: has(params.spec.request) && params.metadata.name in variables.claims
+  validations:
+    - expression: "!variables.applies || !params.spec.closed"
+      message: this claim's request is closed
+    - expression: >-
+        !variables.applies || request.resource.resource != 'persistentvolumeclaims'
+        || (object.spec.?dataSource.?name.orValue('') == params.spec.source
+        && quantity(string(object.spec.resources.requests.storage)).compareTo(quantity(string(params.spec.bytes))) == 0
+        && object.metadata.?annotations[?'kotei.dev/request'].orValue('') == params.spec.request)
+      message: this claim differs from its request
+    - expression: >-
+        !variables.applies || request.resource.resource != 'pods'
+        || object.metadata.?ownerReferences.orValue([]).exists(o, o.kind == 'Job' && o.name == params.spec.job)
+        || (!has(object.metadata.ownerReferences)
+        && object.metadata.?annotations[?'kotei.dev/request'].orValue('') == params.spec.request)
+      message: this Pod does not belong to the claim's request
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: nagare-forge-request.@NAMESPACE@
+spec:
+  policyName: nagare-forge-request.@NAMESPACE@
+  validationActions: [Deny]
+  paramRef:
+    selector:
+      matchExpressions:
+        - {key: storage.kotei.dev/finished, operator: DoesNotExist}
+    parameterNotFoundAction: Allow
+  matchResources:
+    namespaceSelector:
+      matchLabels: {kubernetes.io/metadata.name: '@NAMESPACE@'}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: forge-verifier
+  namespace: nagare-csi
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: forge-verifier
+  namespace: nagare-csi
+data:
+  google.json: '@VERIFIER_CREDENTIALS@'
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: forge-verifier
+  namespace: nagare-csi
+rules:
+  - {apiGroups: [""], resources: [configmaps], verbs: [list]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: forge-verifier
+  namespace: nagare-csi
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: forge-verifier}
+subjects:
+  - {kind: ServiceAccount, name: forge-verifier, namespace: nagare-csi}
+---
+# It may create claims only as a dry run; the namespace's admission rules see to that.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: nagare-forge-verifier
+  namespace: '@NAMESPACE@'
+rules:
+  - {apiGroups: [storage.kotei.dev], resources: [volumeproofs], verbs: [create, get, list, patch, delete]}
+  - {apiGroups: [storage.kotei.dev], resources: [volumeproofs/status], verbs: [update]}
+  - {apiGroups: [""], resources: [persistentvolumeclaims], verbs: [create, list]}
+  - {apiGroups: [""], resources: [pods], verbs: [list]}
+  - {apiGroups: [snapshot.storage.k8s.io], resources: [volumesnapshots], verbs: [get]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: nagare-forge-verifier
+  namespace: '@NAMESPACE@'
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: nagare-forge-verifier}
+subjects:
+  - {kind: ServiceAccount, name: forge-verifier, namespace: nagare-csi}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: nagare-forge-verifier
+rules:
+  - {apiGroups: [""], resources: [persistentvolumes], verbs: [list]}
+  - {apiGroups: [storage.k8s.io], resources: [volumeattachments], verbs: [list]}
+  - {apiGroups: [snapshot.storage.k8s.io], resources: [volumesnapshotcontents], verbs: [get]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: nagare-forge-verifier
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: nagare-forge-verifier}
+subjects:
+  - {kind: ServiceAccount, name: forge-verifier, namespace: nagare-csi}
+---
+# Kubernetes, DNS and Google's public APIs, but never the VM's metadata server.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: forge-verifier
+  namespace: nagare-csi
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: forge-verifier}
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [169.254.0.0/16]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: forge-verifier
+  namespace: nagare-csi
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app.kubernetes.io/name: forge-verifier}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: forge-verifier}
+      annotations:
+        nagare.dev/config-digest: '@VERIFIER_DIGEST@'
+    spec:
+      serviceAccountName: forge-verifier
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: forge-verifier
+          image: '@VERIFIER_IMAGE@'
+          command: [nagare-forge-verifier]
+          args:
+            - --namespace=@NAMESPACE@
+            - --project=@PROJECT@
+            - --region=@REGION@
+            - --zone=@ZONE@
+            - --disk-prefix=@RESOURCE_PREFIX@
+            - --credentials=/etc/nagare/google.json
+            - --host=0.0.0.0
+          ports:
+            - {name: probes, containerPort: 8087}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 10m, memory: 64Mi}
+            limits: {memory: 256Mi}
+          livenessProbe:
+            httpGet: {path: /health/live, port: probes}
+            periodSeconds: 10
+          readinessProbe:
+            httpGet: {path: /health/ready, port: probes}
+            periodSeconds: 10
+          volumeMounts:
+            - {name: config, mountPath: /etc/nagare, readOnly: true}
+            - {name: token, mountPath: /var/run/nagare/identity, readOnly: true}
+      volumes:
+        - name: config
+          configMap: {name: forge-verifier}
+        - name: token
+          projected:
+            sources:
+              - serviceAccountToken: {audience: '@TOKEN_AUDIENCE@', expirationSeconds: 3600, path: token}

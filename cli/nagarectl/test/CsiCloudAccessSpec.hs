@@ -107,7 +107,7 @@ csiCloudAccessTests =
             stage requested buckets keyId scopes = do
               let csi = csiCloudDeclared (csiCloudPhase requested scopes)
               catalog <- withCsiSnapshots csi <$> withAppBuckets (catalogAppBucketGrants buckets) raw
-              keys <- if csi || not (null buckets) then federationKeys "acme" "intranet" "123456789012" buckets csi (issuer keyId) else Right noFederation
+              keys <- if csi || not (null buckets) then federationKeys "acme" "intranet" "123456789012" buckets csi False (issuer keyId) else Right noFederation
               pure (federationConfig keys, [(nameText (catalogNativeName entry), federationEntryKeys catalog keys entry) | entry <- selectedCloudCatalog False False False False False catalog])
             run requested buckets keyId scopes = either (assertFailure . T.unpack) pure (stage requested buckets keyId scopes)
             changed old new = [name | (name, keys) <- snd new, lookup name (snd old) /= Just keys]
@@ -135,6 +135,21 @@ csiCloudAccessTests =
         -- A rotated signing key rewrites the pool's entries, not the account or its roles.
         rotated <- run True [] "k2" [cluster, installed]
         changed csiOnly rotated @?= ["nagare-workload-identity", "nagare-workload-identity-pool", "nagare-workload-identity-provider"]
+    , testCase "the Forge verifier's identity comes with the controller's, moves none of its entries, and is kept" $ do
+        raw <- BS.readFile "../../infra/pulumi/resource-catalog.json" >>= either (assertFailure . show) pure . decodeCloudCatalog
+        let cluster = platform "kubeconfig" []
+            driver = platform "cloud" [cloudMember "nagare-csi-snapshots"]
+            both = platform "cloud" [cloudMember "nagare-csi-snapshots", cloudMember "nagare-forge-verifier"]
+            declares requested csi scopes = forgeCloudDeclared requested (csiCloudPhase csi scopes) scopes
+            entries forge = do
+              let catalog = withForgeVerifier forge (withCsiSnapshots True raw)
+              keys <- federationKeys "acme" "intranet" "123456789012" [] True forge ("https://kubernetes.default.svc.cluster.local", object ["keys" .= [String "k1"]])
+              pure [(nameText (catalogNativeName entry), federationEntryKeys catalog keys entry) | entry <- selectedCloudCatalog False False False False False catalog]
+        [declares True True [], declares True True [cluster], declares True True [cluster, driver], declares False True [cluster, driver], declares False True [cluster, both], declares True False [cluster]] @?= [False, True, True, False, True, False]
+        off <- either (assertFailure . T.unpack) pure (entries False)
+        on <- either (assertFailure . T.unpack) pure (entries True)
+        take (length off) on @?= off
+        [map fst keys | (_, keys) <- drop (length off) on] @?= replicate 4 ["nagare:forgeVerifier"]
     , testCase "a live object or another pool provider refuses the first install" $ do
         let clean = LiveCsiIdentity {namespacePresent = False, accountPresent = False, roleBindings = [], poolProviders = ["kubernetes"]}
             claimed = LiveCsiIdentity {namespacePresent = True, accountPresent = True, roleBindings = ["admin"], poolProviders = ["kubernetes", "other"]}

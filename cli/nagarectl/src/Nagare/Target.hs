@@ -106,6 +106,7 @@ import Nagare.Target.Acme
 import Nagare.Target.AuthIssuer (AuthIssuer, authIssuerText, authIssuerVariable, parseAuthIssuer)
 import Nagare.Target.ContentDomains (contentDomainsVariable, parseContentDomains, renderContentDomains)
 import Nagare.Target.ContextFile (ctxOr, ctxRaw, mapOr, mapRaw, parseContextEnv, shellQuote)
+import Nagare.Target.ContextName
 import Nagare.Target.EnTenants (EnTenantDeclaration, parseEnTenantDeclarations, renderEnTenantDeclarations)
 import Nagare.Target.ImageReference (parseImageDigestReference)
 import Nagare.Target.Kinds
@@ -114,71 +115,6 @@ import System.Directory (canonicalizePath, createDirectoryIfMissing, doesDirecto
 import System.Environment (lookupEnv)
 import System.FilePath (dropExtension, takeExtension, (<.>), (</>))
 import Text.Read (readMaybe)
-
--- | The name of a stored context. It is used verbatim as a filename
--- (@<name>.env@) and as the value of the @current-context@ pointer, so it is
--- restricted to a single safe path segment: non-empty, and composed only of
--- ASCII letters, digits, '-', '_', and '.', with no '/', no leading '.', and
--- not "." or "..". 'mkContextName' is the only way to build one.
-newtype ContextName = ContextName Text
-  deriving stock (Eq, Ord, Show)
-
-contextNameText :: ContextName -> Text
-contextNameText (ContextName t) = t
-
-defaultContextName :: ContextName
-defaultContextName = ContextName "default"
-
-mkContextName :: Text -> Either Text ContextName
-mkContextName raw
-  | T.null raw = Left "context name must not be empty"
-  | T.any (== '/') raw = Left "context name must not contain '/'"
-  | raw == "." || raw == ".." = Left "context name must not be '.' or '..'"
-  | T.isPrefixOf "." raw = Left "context name must not start with '.'"
-  | T.all isSafe raw = Right (ContextName raw)
-  | otherwise = Left "context name may use only letters, digits, '-', '_', '.'"
-  where
-    isSafe c = isAsciiLower c || isAsciiUpper c || isDigit c || c `elem` ['-', '_', '.']
-
--- | The nagare user-level config root: @${XDG_CONFIG_HOME:-$HOME/.config}/nagare@.
--- An unset OR empty XDG_CONFIG_HOME falls back to @$HOME/.config@, matching shell
--- @${VAR:-default}@. With HOME also unset, the root is relative @.config/nagare@;
--- callers that touch the store should set HOME or XDG_CONFIG_HOME.
-nagareConfigDir :: IO FilePath
-nagareConfigDir = do
-  xdg <- lookupEnv "XDG_CONFIG_HOME"
-  home <- lookupEnv "HOME"
-  let base = case xdg of
-        Just p | not (null p) -> p
-        _ -> maybe ".config" (</> ".config") home
-  pure (base </> "nagare")
-
--- | The nagare user-level state root: @${XDG_STATE_HOME:-$HOME/.local/state}/nagare@.
--- EP-90 uses this for per-context Pulumi backend and home directories.
-nagareStateDir :: IO FilePath
-nagareStateDir = do
-  xdg <- lookupEnv "XDG_STATE_HOME"
-  home <- lookupEnv "HOME"
-  let base = case xdg of
-        Just p | not (null p) -> p
-        _ -> maybe ".local/state" (</> ".local" </> "state") home
-  pure (base </> "nagare")
-
-contextsDir :: IO FilePath
-contextsDir = (</> "contexts") <$> nagareConfigDir
-
-contextFilePath :: ContextName -> IO FilePath
-contextFilePath name = do
-  dir <- contextsDir
-  pure (dir </> T.unpack (contextNameText name) <.> "env")
-
-currentContextPath :: IO FilePath
-currentContextPath = (</> "current-context") <$> nagareConfigDir
-
--- | The per-context Pulumi-state directory name. EP-87 reserves this hook; EP-90
--- owns the absolute backend path, stack naming, and config projection.
-contextStateDirName :: ContextName -> Text
-contextStateDirName = contextNameText
 
 -- | List stored contexts by filename, sorted for stable CLI output. Invalid
 -- filenames are ignored so a stray file in the config directory cannot crash
@@ -343,6 +279,11 @@ data TargetProfile = TargetProfile
   , csiSnapshotsEnabled :: !Bool
   -- ^ NAGARE_CSI_SNAPSHOTS_ENABLED; opt in to the persistent disk CSI driver
   -- and volume snapshots (EP-299). Cloud-only, and needs 'projectNumber'.
+  , forgeNamespace :: !Text
+  -- ^ NAGARE_FORGE_NAMESPACE; the one namespace Kotei's Forge restores pinned
+  -- snapshots in (EP-300). Empty is off; it needs 'csiSnapshotsEnabled'.
+  , forgeAccount :: !Text
+  -- ^ NAGARE_FORGE_ACCOUNT; Kotei's service account, @namespace/name@.
   , projectNumber :: !Text
   -- ^ NAGARE_PROJECT_NUMBER; the project's numeric number, which the admin API
   -- compares with the state bucket's owner. Empty when the API is off.
@@ -535,6 +476,8 @@ renderContextShellEnv name tp penv =
     , line "NAGARE_LIFECYCLE_EVENTS_ENABLED" (boolToken (tp ^. #lifecycleEventsEnabled))
     , line "NAGARE_LIFECYCLE_DELIVERY" (boolToken (tp ^. #lifecycleDelivery))
     , line "NAGARE_CSI_SNAPSHOTS_ENABLED" (boolToken (tp ^. #csiSnapshotsEnabled))
+    , line "NAGARE_FORGE_NAMESPACE" (tp ^. #forgeNamespace)
+    , line "NAGARE_FORGE_ACCOUNT" (tp ^. #forgeAccount)
     , line "NAGARE_PROJECT_NUMBER" (tp ^. #projectNumber)
     , line "NAGARE_EXTERNAL_DOMAIN_TLS_ENABLED" (boolToken (tp ^. #externalDomainTlsEnabled))
     , line "NAGARE_NIX_CACHE_BUCKET" (tp ^. #nixCacheBucket)
@@ -716,6 +659,8 @@ profileFromContextMap ctx =
       lifecycleEventsEnabled = mapRaw ctx "NAGARE_LIFECYCLE_EVENTS_ENABLED" == Just "1"
       lifecycleDelivery = mapRaw ctx "NAGARE_LIFECYCLE_DELIVERY" == Just "1"
       csiSnapshotsEnabled = either (error . T.unpack) id (parseCsiSnapshotsEnabled (mapRaw ctx "NAGARE_CSI_SNAPSHOTS_ENABLED"))
+      forgeNamespace = mapOr ctx "NAGARE_FORGE_NAMESPACE" ""
+      forgeAccount = mapOr ctx "NAGARE_FORGE_ACCOUNT" ""
       projectNumber = mapOr ctx "NAGARE_PROJECT_NUMBER" ""
       nixCacheBucket = mapOr ctx "NAGARE_NIX_CACHE_BUCKET" (project <> "-nagare-nix-cache")
       nixCacheNarSizeThreshold = either (error . T.unpack) id (parseNixCacheNarSizeThreshold (T.pack <$> mapRaw ctx "NAGARE_NIX_CACHE_NAR_SIZE_THRESHOLD"))
@@ -760,6 +705,8 @@ profileFromContextMap ctx =
         , lifecycleEventsEnabled = lifecycleEventsEnabled
         , lifecycleDelivery = lifecycleDelivery
         , csiSnapshotsEnabled = csiSnapshotsEnabled
+        , forgeNamespace = forgeNamespace
+        , forgeAccount = forgeAccount
         , projectNumber = projectNumber
         , nixCacheBucket = nixCacheBucket
         , nixCacheNarSizeThreshold = nixCacheNarSizeThreshold
@@ -807,6 +754,8 @@ resolveProfileFrom ctx = do
   lifecycleEventsEnabled <- (== Just "1") <$> ctxRaw ctx "NAGARE_LIFECYCLE_EVENTS_ENABLED"
   lifecycleDelivery <- (== Just "1") <$> ctxRaw ctx "NAGARE_LIFECYCLE_DELIVERY"
   csiSnapshotsEnabled <- either (ioError . userError . T.unpack) pure . parseCsiSnapshotsEnabled =<< ctxRaw ctx "NAGARE_CSI_SNAPSHOTS_ENABLED"
+  forgeNamespace <- ctxOr ctx "NAGARE_FORGE_NAMESPACE" ""
+  forgeAccount <- ctxOr ctx "NAGARE_FORGE_ACCOUNT" ""
   projectNumber <- ctxOr ctx "NAGARE_PROJECT_NUMBER" ""
   nixCacheBucket <- ctxOr ctx "NAGARE_NIX_CACHE_BUCKET" (project <> "-nagare-nix-cache")
   nixCacheNarSizeThreshold <- either (ioError . userError . T.unpack) pure . parseNixCacheNarSizeThreshold . fmap T.pack =<< ctxRaw ctx "NAGARE_NIX_CACHE_NAR_SIZE_THRESHOLD"
@@ -854,6 +803,8 @@ resolveProfileFrom ctx = do
       , lifecycleEventsEnabled = lifecycleEventsEnabled
       , lifecycleDelivery = lifecycleDelivery
       , csiSnapshotsEnabled = csiSnapshotsEnabled
+      , forgeNamespace = forgeNamespace
+      , forgeAccount = forgeAccount
       , projectNumber = projectNumber
       , nixCacheBucket = nixCacheBucket
       , nixCacheNarSizeThreshold = nixCacheNarSizeThreshold
@@ -924,6 +875,10 @@ resolveActiveTarget arg = do
                 .~ (storedProfile ^. #lifecycleDelivery)
                 & #csiSnapshotsEnabled
                 .~ (storedProfile ^. #csiSnapshotsEnabled)
+                & #forgeNamespace
+                .~ (storedProfile ^. #forgeNamespace)
+                & #forgeAccount
+                .~ (storedProfile ^. #forgeAccount)
                 & #projectNumber
                 .~ (storedProfile ^. #projectNumber)
                 & #nixCacheBucket

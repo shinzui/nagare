@@ -21,7 +21,7 @@ import Nagare.Dsl.Prelude
 import Nagare.Inventory.Bootstrap (withLeadingDependencies)
 import Nagare.Inventory.BucketCloudScope (CloudBucketTarget (..))
 import Nagare.Inventory.Components.CsiSnapshots
-import Nagare.Inventory.CsiCloudAccess (csiCloudDeclared)
+import Nagare.Inventory.CsiCloudAccess (csiCloudDeclared, forgeNamespaceKept, forgeSelection)
 import Nagare.Inventory.KubernetesTransport (KubernetesRuntimeConfig (..), invokeKubectl)
 import Nagare.Platform.Workspace (PlatformWorkspace)
 import Nagare.Resource.Inventory qualified as ResourceInventory
@@ -68,19 +68,22 @@ buildCsiSnapshotCrdStageCandidate active workspace cluster snapshot
           <*> Resource.mkName (contextNameText (active ^. #contextName))
     known = either (error . T.unpack) id
 
--- | Both scopes of the platform stage, or none. With the definitions accepted, their API must
+-- | Both scopes of the platform stage, or none; the image is the Forge verifier's. With the definitions accepted, their API must
 -- answer before anything that depends on it is planned.
 compilePlatformCsiSnapshots ::
   ActiveTarget ->
   FilePath ->
   Resource.ResourceId ->
+  Maybe (Text, Maybe Resource.ResourceId) ->
   ResourceInventory.ScopeSnapshot ->
   IO ([ResourceInventory.ScopeDeclaration], Members)
-compilePlatformCsiSnapshots active root cluster snapshot
+compilePlatformCsiSnapshots active root cluster forgeImage snapshot
   | not (declared active snapshot) = pure ([], Map.empty)
   | otherwise = do
       let profile = active ^. #profile
           context = contextNameText (active ^. #contextName)
+      selected <- either dieT pure (forgeSelection profile)
+      either dieT pure (forgeNamespaceKept selected (map snd (Map.elems (ResourceInventory.snapshotScopes snapshot))))
       when (Map.member csiSnapshotCrdScopeId (ResourceInventory.snapshotScopes snapshot)) $ do
         contextId <- either dieT pure (Resource.mkContextId context)
         let clusterGuard = fmap (fmap (const ())) (guardKubernetesContext active)
@@ -97,6 +100,7 @@ compilePlatformCsiSnapshots active root cluster snapshot
             , target = CloudBucketTarget {project = profile ^. #project, context = context, projectNumber = profile ^. #projectNumber}
             , region = profile ^. #region
             , zone = profile ^. #zone
+            , forge = (\selection (image, imagePublication) -> ForgeInput {selection, image, imagePublication}) <$> selected <*> forgeImage
             }
           >>= orDie
       pure ([crdScope, scope], Map.union crdNative native)

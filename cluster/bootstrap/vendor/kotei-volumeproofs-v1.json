@@ -1,0 +1,206 @@
+{
+  "apiVersion": "apiextensions.k8s.io/v1",
+  "kind": "CustomResourceDefinition",
+  "metadata": {
+    "name": "volumeproofs.storage.kotei.dev"
+  },
+  "spec": {
+    "group": "storage.kotei.dev",
+    "scope": "Namespaced",
+    "names": {
+      "kind": "VolumeProof",
+      "listKind": "VolumeProofList",
+      "plural": "volumeproofs",
+      "singular": "volumeproof"
+    },
+    "versions": [
+      {
+        "name": "v1",
+        "served": true,
+        "storage": true,
+        "subresources": {
+          "status": {}
+        },
+        "additionalPrinterColumns": [
+          {
+            "name": "Close requested",
+            "type": "boolean",
+            "description": "Whether Kotei has closed the request",
+            "jsonPath": ".spec.closed"
+          },
+          {
+            "name": "Closed",
+            "type": "boolean",
+            "jsonPath": ".status.closed"
+          },
+          {
+            "name": "Detached",
+            "type": "boolean",
+            "jsonPath": ".status.detached"
+          },
+          {
+            "name": "Deleted",
+            "type": "boolean",
+            "jsonPath": ".status.deleted"
+          },
+          {
+            "name": "Valid until",
+            "type": "string",
+            "jsonPath": ".status.validUntil"
+          }
+        ],
+        "schema": {
+          "openAPIV3Schema": {
+            "type": "object",
+            "description": "Evidence about a snapshot or about one disk restored from it.",
+            "required": [
+              "spec"
+            ],
+            "properties": {
+              "apiVersion": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string"
+              },
+              "metadata": {
+                "type": "object"
+              },
+              "spec": {
+                "type": "object",
+                "description": "Complete for a claim's proof and empty for a snapshot's proof.",
+                "properties": {
+                  "request": {
+                    "type": "string",
+                    "maxLength": 64,
+                    "pattern": "^[0-9a-f]{64}$",
+                    "description": "SHA-256 of the attempt's canonical intent."
+                  },
+                  "job": {
+                    "type": "string",
+                    "maxLength": 63,
+                    "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+                    "description": "Name of the only Job whose Pod may use the claim."
+                  },
+                  "source": {
+                    "type": "string",
+                    "maxLength": 63,
+                    "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+                    "description": "Name of the snapshot the claim is restored from."
+                  },
+                  "bytes": {
+                    "type": "integer",
+                    "format": "int64",
+                    "minimum": 1,
+                    "description": "Exact size of the claim."
+                  },
+                  "closed": {
+                    "type": "boolean",
+                    "description": "Set once, when the attempt is over. A closed request never reopens."
+                  }
+                },
+                "x-kubernetes-validations": [
+                  {
+                    "rule": "[has(self.job), has(self.source), has(self.bytes), has(self.closed)].all(x, x == has(self.request))",
+                    "message": "a claim's proof needs request, job, source, bytes and closed; a snapshot's proof has none of them"
+                  },
+                  {
+                    "rule": "has(self.request) == has(oldSelf.request) && (!has(self.request) || (self.request == oldSelf.request && self.job == oldSelf.job && self.source == oldSelf.source && self.bytes == oldSelf.bytes && (self.closed || !oldSelf.closed)))",
+                    "message": "spec is immutable, except that closed may change from false to true"
+                  }
+                ]
+              },
+              "status": {
+                "type": "object",
+                "description": "One complete observation, written only by the platform's verifier.",
+                "properties": {
+                  "verifier": {
+                    "type": "string",
+                    "description": "Name of the verifier that made the observation."
+                  },
+                  "approval": {
+                    "type": "string",
+                    "description": "SHA-256 of the approved receipt."
+                  },
+                  "validUntil": {
+                    "type": "string",
+                    "format": "date-time",
+                    "description": "The observation proves nothing after this time."
+                  },
+                  "fenced": {
+                    "type": "boolean",
+                    "description": "The platform enforces the admission rules in this namespace."
+                  },
+                  "manifest": {
+                    "type": "string",
+                    "description": "Snapshot: SHA-256 of the approved content manifest."
+                  },
+                  "origin": {
+                    "type": "string",
+                    "description": "Snapshot: SHA-256 of the source disk's provider handle."
+                  },
+                  "backing": {
+                    "type": "string",
+                    "description": "SHA-256 of the provider snapshot's handle."
+                  },
+                  "pinned": {
+                    "type": "boolean",
+                    "description": "Snapshot: protected from deletion."
+                  },
+                  "quantum": {
+                    "type": "integer",
+                    "format": "int64",
+                    "description": "Snapshot: allocation step in bytes."
+                  },
+                  "request": {
+                    "type": "string",
+                    "description": "Claim: the request this observation is about."
+                  },
+                  "uid": {
+                    "type": "string",
+                    "description": "Claim: UID of the claim. Kept after deletion."
+                  },
+                  "volumeUid": {
+                    "type": "string",
+                    "description": "Claim: UID of the volume. Kept after deletion."
+                  },
+                  "disk": {
+                    "type": "string",
+                    "description": "Claim: SHA-256 of the restored disk's provider handle. Kept after deletion."
+                  },
+                  "bytes": {
+                    "type": "integer",
+                    "format": "int64",
+                    "description": "Claim: size of the restored disk."
+                  },
+                  "exclusive": {
+                    "type": "boolean",
+                    "description": "Claim: nothing else can write to the disk."
+                  },
+                  "detached": {
+                    "type": "boolean",
+                    "description": "Claim: no Pod, node or machine uses the disk. Not true while an open request has no volume."
+                  },
+                  "closed": {
+                    "type": "boolean",
+                    "description": "Claim: the request is closed and no claim of this name can be created."
+                  },
+                  "deleted": {
+                    "type": "boolean",
+                    "description": "Claim: closed, and the provider confirms that no disk remains."
+                  }
+                }
+              }
+            },
+            "x-kubernetes-validations": [
+              {
+                "rule": "has(self.spec.request) ? self.metadata.name == 'forge-' + self.spec.request.substring(0, 48) : !self.metadata.name.startsWith('forge-')",
+                "message": "a claim's proof is named forge- plus the first 48 characters of its request, and no other proof may start with forge-"
+              }
+            ]
+          }
+        }
+      }
+    ]
+  }
+}

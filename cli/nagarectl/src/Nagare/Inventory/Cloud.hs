@@ -28,6 +28,7 @@ module Nagare.Inventory.Cloud
   , withContentDomains
   , withAppBuckets
   , withCsiSnapshots
+  , withForgeVerifier
   , contentDomainComponentName
   , withTunnelPerimeter
   , tunnelWebRuleKeys
@@ -155,6 +156,10 @@ data CloudCatalog = CloudCatalog
   , catalogCsiSnapshots :: ![CloudCatalogEntry]
   -- ^ The declared entries, empty until 'withCsiSnapshots', with the pool when no
   -- bucket already declares it.
+  , catalogForgeVerifierEnabled :: ![CloudCatalogEntry]
+  -- ^ The Forge verifier's account and grants (EP-300).
+  , catalogForgeVerifier :: ![CloudCatalogEntry]
+  -- ^ The declared entries, empty until 'withForgeVerifier'.
   }
   deriving stock (Eq, Show, Generic)
 
@@ -195,7 +200,7 @@ decodeCloudCatalog bytes = do
   catalog <- first T.pack (parseEither parser value)
   -- The template is checked as one instantiation, so its names are valid and
   -- its parents resolve.
-  instantiated <- fmap (withCsiSnapshots True) $ withAppBuckets [("example", [("nagare-wl-example", True)])] =<< withContentDomains ["example-org"] =<< withDelegatedDeployers ["example"] catalog
+  instantiated <- fmap (withForgeVerifier True . withCsiSnapshots True) $ withAppBuckets [("example", [("nagare-wl-example", True)])] =<< withContentDomains ["example-org"] =<< withDelegatedDeployers ["example"] catalog
   unless
     (all (T.isInfixOf "{deployer}" . templateNativeName) (catalogDelegatedDeployerTemplate catalog))
     (Left "cloud catalog has a delegated deployer entry that is not per deployer")
@@ -240,6 +245,8 @@ decodeCloudCatalog bytes = do
         <*> pure []
         <*> o .:? "csiSnapshotsEnabled" .!= []
         <*> pure []
+        <*> o .:? "forgeVerifierEnabled" .!= []
+        <*> pure []
 
 -- | Every entry the catalog holds, instantiated delegated deployers included.
 catalogEntries :: CloudCatalog -> [CloudCatalogEntry]
@@ -255,6 +262,7 @@ catalogEntries catalog =
     <> catalogContentDomains catalog
     <> catalogAppBuckets catalog
     <> catalogCsiSnapshots catalog
+    <> catalogForgeVerifier catalog
 
 -- | The Pulumi name of one delegated deployer's component, as
 -- @infra/pulumi/index.ts@ names it.
@@ -308,6 +316,10 @@ withCsiSnapshots True catalog =
           <> catalogCsiSnapshotsEnabled catalog
     }
 
+-- | Declare the Forge verifier, which needs the CSI controller's read role and pool.
+withForgeVerifier :: Bool -> CloudCatalog -> CloudCatalog
+withForgeVerifier declared catalog = catalog {catalogForgeVerifier = if declared then catalogForgeVerifierEnabled catalog else []}
+
 instantiateWith :: [(Text, Text)] -> Text -> [CloudCatalogTemplateEntry] -> Either Text [CloudCatalogEntry]
 instantiateWith replacements label template = forM template $ \entry -> do
   let replace raw = foldl' (\acc (placeholder, value) -> T.replace placeholder value acc) raw replacements
@@ -339,6 +351,7 @@ selectedCloudCatalog cacheEnabled imageEnabled cdnEnabled adminApiEnabled lifecy
     <> catalogContentDomains catalog
     <> catalogAppBuckets catalog
     <> catalogCsiSnapshots catalog
+    <> catalogForgeVerifier catalog
 
 -- | A tunnel context's perimeter (ADR 34): no internet-facing firewall rule, and no Cloud DNS zone or
 -- record, since the domain's DNS is on Cloudflare. A context moved onto the tunnel names its retained

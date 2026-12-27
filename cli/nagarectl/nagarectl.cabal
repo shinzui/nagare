@@ -401,6 +401,7 @@ library
     Nagare.Target.Acme
     Nagare.Target.ContentDomains
     Nagare.Target.ContextFile
+    Nagare.Target.ContextName
     Nagare.Target.EnTenants
     Nagare.Target.ImageReference
     Nagare.Target.Kinds

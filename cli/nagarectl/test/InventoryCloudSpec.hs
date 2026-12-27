@@ -150,6 +150,11 @@ inventoryCloudTests =
         -- Enabling adds entries and moves none of the buckets'.
         filter (`notElem` map (nameText . catalogNativeName) (catalogCsiSnapshotsEnabled catalog)) (names (withCsiSnapshots True withBucket)) @?= names withBucket
         map (nameText . catalogNativeName) (catalogCsiSnapshotsEnabled catalog) @?= map (component <>) ["", "-sa", "-change-role", "-read-role", "-change", "-read", "-attach-as-node", "-federation"]
+    , testCase "the Forge verifier adds only its read-only identity (EP-300)" $ do
+        catalog <- withCsiSnapshots True <$> (BC.readFile "../../infra/pulumi/resource-catalog.json" >>= expectRight . decodeCloudCatalog)
+        let names = map (nameText . catalogNativeName) . selectedCloudCatalog False False False False False
+        names (withForgeVerifier False catalog) @?= names catalog
+        names (withForgeVerifier True catalog) @?= names catalog <> map ("nagare-forge-verifier" <>) ["", "-sa", "-read", "-federation"]
     , testCase "the admin API's feed read is admitted only with both the admin API and the worker (EP-279)" $ do
         catalog <- BC.readFile "../../infra/pulumi/resource-catalog.json" >>= expectRight . decodeCloudCatalog
         let apiFeed = "nagare-lifecycle-worker-api-feed"

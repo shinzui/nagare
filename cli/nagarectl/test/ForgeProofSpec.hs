@@ -218,12 +218,14 @@ forgeProofTests =
             found ^. #objects @?= before ^. #objects
         | what <- ["configmaps", "volumeproofs", "persistentvolumeclaims", "persistentvolumes", "pods", "volumeattachments", "google"]
         ]
-    , testCase "nothing is proved while the admission policy does not refuse a foreign claim" $ do
+    , testCase "nothing is proved while the admission rules do not refuse what they should" $ do
         world <- newWorld
-        modifyIORef' world (#policy .~ False)
-        report <- verifyOnce site (simulated world) =<< newMemory
-        found <- right report
+        modifyIORef' world (#policies .~ [])
+        found <- newMemory >>= verifyOnce site (simulated world) >>= right
         (found ^. #written, sort (map fst (found ^. #withheld))) @?= ([], ["base", claimName'])
+        modifyIORef' world (#policies .~ [shapePolicyName "forge"])
+        without <- newMemory >>= verifyOnce site (simulated world) >>= right
+        (without ^. #written, map fst (without ^. #withheld)) @?= (["base"], [claimName'])
     , testCase "a request that closes during a round is not answered from before it closed" $ do
         world <- newWorld
         modifyIORef' world (#duringDisks .~ Map.adjust (touched . closing) proofPath)
@@ -241,10 +243,12 @@ forgeProofTests =
         status <- statusOf world "base"
         status ^. #pinned @?= Just False
     , testCase "only the policy's own refusal counts" $ do
-        refusedBy closedRefusal (422, object ["message" .= denial closedRefusal]) @?= True
-        refusedBy closedRefusal (422, object ["message" .= denial foreignRefusal]) @?= False
-        refusedBy closedRefusal (403, object ["message" .= ("exceeded quota: " <> closedRefusal)]) @?= False
-        refusedBy closedRefusal (201, object ["message" .= denial closedRefusal]) @?= False
+        let ours = requestPolicyName "forge"
+        refusedBy ours closedRefusal (422, object ["message" .= denial ours closedRefusal]) @?= True
+        refusedBy ours closedRefusal (422, object ["message" .= denial ours differsRefusal]) @?= False
+        refusedBy ours closedRefusal (422, object ["message" .= denial (requestPolicyName "other") closedRefusal]) @?= False
+        refusedBy ours closedRefusal (403, object ["message" .= ("exceeded quota: " <> closedRefusal)]) @?= False
+        refusedBy ours closedRefusal (201, object ["message" .= denial ours closedRefusal]) @?= False
     , testCase "a page of disks with a warning is not a list" $ do
         diskPage (object ["kind" .= text "compute#diskList", "items" .= [disk'], "nextPageToken" .= text "more"]) @?= Right ([disk'], Just "more")
         void (left (diskPage (object ["kind" .= text "compute#diskList", "warning" .= object ["code" .= text "UNREACHABLE"]])))
@@ -263,7 +267,7 @@ data World = World
   , objects :: !(Map Text Value)
   , disks :: ![Value]
   , failing :: ![Text]
-  , policy :: !Bool
+  , policies :: ![Text]
   , duringDisks :: !(Map Text Value -> Map Text Value)
   }
   deriving stock (Generic)
@@ -288,7 +292,7 @@ newWorld =
             ]
       , disks = []
       , failing = []
-      , policy = True
+      , policies = [shapePolicyName "forge", requestPolicyName "forge"]
       , duringDisks = id
       }
   where
@@ -305,8 +309,8 @@ statusOf world name = do
     Just value -> right (parseProof value) >>= maybe (assertFailure "no status") pure . view #status
     Nothing -> assertFailure "no proof"
 
-denial :: Text -> Text
-denial reason = "persistentvolumeclaims \"x\" is forbidden: ValidatingAdmissionPolicy 'nagare-forge-claims' with binding 'nagare-forge-claims' denied request: " <> reason
+denial :: Text -> Text -> Text
+denial policy reason = "persistentvolumeclaims \"x\" is forbidden: ValidatingAdmissionPolicy '" <> policy <> "' with binding '" <> policy <> "' denied request: " <> reason
 
 -- | An API server that keeps versions and enforces the claim policy, and a Google.
 simulated :: IORef World -> Access
@@ -337,15 +341,15 @@ simulated world = Access {api = \method path body -> answer method path body, go
               | otherwise -> missing
             ("POST", Just value)
               | query == "?dryRun=All" -> do
-                  enforced <- (^. #policy) <$> readIORef world
+                  enforced <- (^. #policies) <$> readIORef world
                   let shut = (Map.lookup proofPath objects >>= valueAt ["spec", "closed"]) == Just (Bool True)
-                  pure $
-                    if not enforced
-                      then (201, value)
-                      else
-                        if textAt ["spec", "dataSource", "name"] value /= Just "base"
-                          then (422, object ["message" .= denial foreignRefusal])
-                          else if shut && nameOf value == Just claimName' then (422, object ["message" .= denial closedRefusal]) else (201, value)
+                      refusals =
+                        [(shapePolicyName "forge", shapeRefusal) | valueAt ["spec", "accessModes"] value /= Just (toJSON [text "ReadWriteOncePod"])]
+                          <> [(requestPolicyName "forge", closedRefusal) | shut, nameOf value == Just claimName']
+                          <> [(requestPolicyName "forge", differsRefusal) | nameOf value == Just claimName', textAt ["spec", "dataSource", "name"] value /= Just "base"]
+                  pure $ case [found | found@(policy, _) <- refusals, policy `elem` enforced] of
+                    (policy, reason) : _ -> (422, object ["message" .= denial policy reason])
+                    [] -> (201, value)
               | Just name <- nameOf value -> store (path <> "/" <> name) (setAt ["metadata", "resourceVersion"] "1" (setAt ["metadata", "uid"] (String ("uid-" <> name)) value))
             ("PUT", Just value)
               | Just at <- T.stripSuffix "/status" path

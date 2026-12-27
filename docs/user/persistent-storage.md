@@ -299,8 +299,26 @@ nagarectl storage unpin-snapshot APP VOLUME SNAPSHOT_ID --save-plan ./unpin
 
 A pinned copy cannot be pruned, even after its expiry. Unpinning is refused while a claim, an unfinished
 Forge request or a Google disk made from the copy exists, or while one of those lists cannot be read. A
-snapshot has one approval for good: to approve a new receipt, take a new snapshot. Nagare does not serve
-the proofs that Forge waits for yet, so a pin alone does not enable it.
+snapshot has one approval for good: to approve a new receipt, take a new snapshot.
+
+**Give Forge its namespace.** Forge uses a restored disk only after Nagare proves, from Google's records,
+which snapshot it came from and that nothing else can use it. Name one namespace, and the Kubernetes
+account Kotei runs as:
+
+```bash
+nagarectl context create NAME --force --forge-namespace forge --forge-account kotei/kotei --save-plan ./forge
+nagarectl context apply ./forge --yes
+nagarectl platform bootstrap --save-plan ./bootstrap
+```
+
+The next reviewed bootstrap creates the namespace with a quota (20 claims, 500 GiB of `nagare-pd`, 40
+pods), a network policy that allows nothing by default, Kotei's rights in it, and the rules every claim
+and pod there must pass. It also starts `forge-verifier` in `nagare-csi`, with a Google identity that can
+only read disks and snapshots. `kubectl -n forge get volumeproofs.storage.kotei.dev` shows its proofs.
+Each lasts five minutes, so if the verifier stops, Forge stops taking disks. A snapshot is restored
+only in its own namespace, so deploy the workload that fills the source disk there too. It has no network
+unless you allow it, and `storage restore` is refused there. The namespace and the
+account cannot be changed or cleared once installed.
 
 If the application's repository is gone, add `--namespace NS`; the commands then work from the accepted
 inventory and need no config.
@@ -324,6 +342,7 @@ refused for the same reason.
 | `csi-status` or an error says | Do this |
 | --- | --- |
 | `pending` | Run the remaining bootstrap stages. |
+| Forge waits for a proof | Read `kubectl -n nagare-csi logs deploy/forge-verifier`. It names each proof it withheld and why. |
 | `disk controller` not available | Read the `pd-controller` pods in `nagare-csi`. A Google permission error usually means the identity has not propagated; wait a few minutes. |
 | `driver registration` missing | Read the `pd-node` pod in `nagare-csi` on the node. |
 | "Not held by any live Kubernetes volume or snapshot" | A Google disk or copy has no owner in the cluster and is still billed. Check its ID in Google Cloud before you delete it. |

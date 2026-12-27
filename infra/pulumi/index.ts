@@ -9,6 +9,7 @@ import { NagareContentDomain, contentDomainSlug, parseContentDomains } from "./s
 import { NagareWorkloadIdentity, parseWorkloadIdentity, workloadIdentityPoolId } from "./src/components/NagareWorkloadIdentity";
 import { NagareAppBucket, appBucketComponentName, parseAppBuckets } from "./src/components/NagareAppBucket";
 import { NagareCsiSnapshots, parseCsiSnapshots } from "./src/components/NagareCsiSnapshots";
+import { NagareForgeVerifier, parseForgeVerifier } from "./src/components/NagareForgeVerifier";
 import { buildSshCommand } from "./src/outputs";
 import { parseCdnCertificateMode } from "./src/cdnCertificateMode";
 import { resolveVmShape } from "./src/vmShape";
@@ -77,6 +78,8 @@ if (appBucketsCfg.length > 0 && workloadIdentityCfg === undefined) throw new Err
 // derives it once the cluster is accepted; absent, so an existing stack previews unchanged.
 const csiSnapshotsCfg = parseCsiSnapshots(cfg.get("csiSnapshots"));
 if (csiSnapshotsCfg !== undefined && workloadIdentityCfg === undefined) throw new Error("nagare:csiSnapshots needs nagare:workloadIdentity");
+const forgeVerifierCfg = parseForgeVerifier(cfg.get("forgeVerifier"));
+if (forgeVerifierCfg !== undefined && csiSnapshotsCfg === undefined) throw new Error("nagare:forgeVerifier needs nagare:csiSnapshots");
 // EP-243: set only while a move has disabled the web rules; absent, the rules are unchanged.
 const webRulesDisabledCfg = cfg.getBoolean("webRulesDisabled") ?? false;
 
@@ -248,7 +251,7 @@ if ((appBucketsCfg.length > 0 || csiSnapshotsCfg !== undefined) && workloadIdent
             entry,
         }, { dependsOn: identity === undefined ? apiServices : [...apiServices, identity] });
     }
-    if (csiSnapshotsCfg !== undefined && shouldDeclareResource("nagare:env:NagareCsiSnapshots", "nagare-csi-snapshots")) new NagareCsiSnapshots("nagare-csi-snapshots", {
+    const csiSnapshots = csiSnapshotsCfg !== undefined && shouldDeclareResource("nagare:env:NagareCsiSnapshots", "nagare-csi-snapshots") ? new NagareCsiSnapshots("nagare-csi-snapshots", {
         gcpProject,
         projectNumber,
         zone,
@@ -256,7 +259,13 @@ if ((appBucketsCfg.length > 0 || csiSnapshotsCfg !== undefined) && workloadIdent
         poolId: workloadIdentityPoolId(pulumi.getStack()),
         nodeServiceAccountEmail: perimeter.serviceAccountEmail,
         config: csiSnapshotsCfg,
-    }, { dependsOn: identity === undefined ? apiServices : [...apiServices, identity] });
+    }, { dependsOn: identity === undefined ? apiServices : [...apiServices, identity] }) : undefined;
+    if (forgeVerifierCfg !== undefined && shouldDeclareResource("nagare:env:NagareForgeVerifier", "nagare-forge-verifier")) new NagareForgeVerifier("nagare-forge-verifier", {
+        gcpProject,
+        projectNumber,
+        poolId: workloadIdentityPoolId(pulumi.getStack()),
+        config: forgeVerifierCfg,
+    }, { dependsOn: [...apiServices, ...(identity === undefined ? [] : [identity]), ...(csiSnapshots === undefined ? [] : [csiSnapshots])] });
 }
 
 // Integration Point 1 — the stable core stack-output names. The exported

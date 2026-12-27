@@ -8,6 +8,7 @@ import Data.Aeson.KeyMap qualified as KM
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as LBS
+import Data.Either (isLeft)
 import Data.Foldable (toList)
 import Data.Generics.Labels ()
 import Data.IORef
@@ -16,6 +17,7 @@ import Data.List.NonEmpty (NonEmpty (..))
 import Data.Map.Strict qualified as Map
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
+import InventoryTransactionSpec (fixtureBinding)
 import Nagare.Dsl.Prelude hiding ((.=))
 import Nagare.Inventory.Adapter
 import Nagare.Inventory.Adapters.AttachedDisks
@@ -24,8 +26,9 @@ import Nagare.Inventory.Adapters.Pulumi
 import Nagare.Inventory.BucketCloudScope (CloudBucketTarget (..))
 import Nagare.Inventory.Cloud (NativeRegistration (..), RegistrationClass (ManagedRegistration))
 import Nagare.Inventory.Components.CsiSnapshots
-import Nagare.Inventory.CsiCloudAccess (csiAccountEmail, csiReservationConflicts, csiResourcePrefix)
+import Nagare.Inventory.CsiCloudAccess (ForgeNamespace (..), csiAccountEmail, csiReservationConflicts, csiResourcePrefix, forgeNamespaceKept, forgeVerifierEmail)
 import Nagare.Inventory.CsiRestore (verifyScript)
+import Nagare.Inventory.DataService (acceptedAppNamespace)
 import Nagare.Inventory.Digest (contentDigest)
 import Nagare.Inventory.Journal (FailureClass (KnownNoEffect), mkOperationId)
 import Nagare.Ops.CsiSnapshots
@@ -50,6 +53,7 @@ csiSnapshotsTests =
     , testCase "the classes, region and context prefix are the reviewed ones" classes
     , testCase "the controllers start after the policy, the classes and the definitions, and the node driver after its account" ordering
     , testCase "an unchanged payload recompiles to the accepted scopes, so a repeat bootstrap writes nothing" recompiled
+    , testCase "a Forge namespace adds the verifier, its rules and Kotei's rights after them, and moves no driver member (EP-300)" forgeMembers
     , testCase "a zone outside the region, or a quote in a setting, refuses" refusedSettings
     , testCase "a DaemonSet is ready only at its current generation on at least one node" daemonSets
     , testCase "a restore's check takes a refused connection as blocked and an open one as a way out" isolationCheck
@@ -167,6 +171,43 @@ recompiled = do
   (crds, _) <- compileCsiSnapshotCrds "../.." theCluster >>= expect
   (crdsAgain, _) <- compileCsiSnapshotCrds "../.." theCluster >>= expect
   encodeCanonicalScope crds @?= encodeCanonicalScope crdsAgain
+
+forgeMembers :: IO ()
+forgeMembers = do
+  (plain, plainNative) <- compiled
+  (scope, native) <- compileCsiSnapshots input {forge = Just forgeInput} >>= expect
+  noStatus native
+  csiReservationConflicts True (Map.singleton (scopeId scope) scope) [] @?= []
+  Map.restrictKeys native (Map.keysSet plainNative) @?= plainNative
+  let member api kind space name = head ([r | r <- managed scope, r ^. #address == ok (kubernetesAddress theCluster api kind space name)] <> error (T.unpack ("missing " <> kind <> " " <> name)))
+      after resource = [target' | OrderedAfter target' <- toList (resource ^. #dependencies)]
+      rules = [member "admissionregistration.k8s.io/v1" kind Nothing (rule <> ".forge") | kind <- ["ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding"], rule <- ["nagare-forge-shape", "nagare-forge-request"]]
+      limits = [member "v1" "ResourceQuota" (Just "forge") "forge", member "networking.k8s.io/v1" "NetworkPolicy" (Just "forge") "deny-by-default"]
+      rights = member "rbac.authorization.k8s.io/v1" "RoleBinding" (Just "forge") "kotei-forge"
+      verifier = member "apps/v1" "Deployment" (Just "nagare-csi") "forge-verifier"
+      definition = member "apiextensions.k8s.io/v1" "CustomResourceDefinition" Nothing "volumeproofs.storage.kotei.dev"
+      added = [value | (key, (_, bytes)) <- Map.toList native, Map.notMember key plainNative, Right value <- [eitherDecodeStrict bytes]]
+      strings = concatMap allStrings added
+      metadata = member "networking.k8s.io/v1" "NetworkPolicy" (Just "nagare-csi") "forge-verifier"
+  length (managed plain) @?= Map.size plainNative
+  assertBool "Kotei's rights follow every limit" (all ((`elem` after rights) . (^. #identity)) (rules <> limits))
+  assertBool "the rules follow the definition" (all ((definition ^. #identity `elem`) . after) rules)
+  assertBool "the verifier follows its egress limit and its image" (all (`elem` after verifier) [metadata ^. #identity, ok (mkResourceId "platform:release-images/image/admin")])
+  assertBool "Kotei is the subject its rules name" ("system:serviceaccount:personal:kotei" `elem` concatMap (T.split (== '\'')) strings)
+  let credentials = [text | text <- strings, "external_account" `T.isInfixOf` text]
+  length credentials @?= 1
+  assertBool "the verifier's own account, not the driver's" (all (\text -> forgeVerifierEmail "proj" "demo" `T.isInfixOf` text && not (csiAccountEmail "proj" "demo" `T.isInfixOf` text)) credentials)
+  assertBool "no placeholder is left" (not (any (T.isInfixOf "@V") strings || any (T.isInfixOf "@K") strings || any (T.isInfixOf "@N") strings))
+  -- The app that fills the source disk may run there, and nothing may join the driver.
+  let snapshot = either (error . show) id (mkScopeSnapshot fixtureBinding (Map.singleton (scopeId scope) (ok (mkScopeGeneration 1), scope)) Map.empty)
+      space = member "v1" "Namespace" Nothing "forge"
+  acceptedAppNamespace snapshot "forge" @?= Right (theCluster, space ^. #identity)
+  [isLeft (acceptedAppNamespace snapshot name) | name <- ["nagare-csi", "other"]] @?= [True, True]
+  -- An installed namespace stays: neither clearing nor renaming the setting removes it.
+  let wanted = forgeInput ^. #selection
+  forgeNamespaceKept (Just wanted) [scope] @?= Right ()
+  forgeNamespaceKept Nothing [plain] @?= Right ()
+  [isLeft (forgeNamespaceKept change [scope]) | change <- [Nothing, Just (wanted & #namespace .~ "other")]] @?= [True, True]
 
 refusedSettings :: IO ()
 refusedSettings = do
@@ -362,7 +403,11 @@ input =
     , target = CloudBucketTarget {project = "proj", context = "demo", projectNumber = "123456789012"}
     , region = "us-west1"
     , zone = "us-west1-a"
+    , forge = Nothing
     }
+
+forgeInput :: ForgeInput
+forgeInput = ForgeInput {selection = ForgeNamespace {namespace = "forge", accountNamespace = "personal", accountName = "kotei"}, image = "registry.example/nagare/admin@sha256:" <> T.replicate 64 "a", imagePublication = Just (ok (mkResourceId "platform:release-images/image/admin"))}
 
 expectation :: CsiExpectation
 expectation = CsiExpectation {region = "us-west1", zone = "us-west1-a"}
