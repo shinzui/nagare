@@ -37,8 +37,8 @@ let
       location = "https://github.com/shinzui/en.git";
       owner = "shinzui";
       repo = "en";
-      rev = "5bb3f80d2bd54854c2d875bd89183d08d59b2106";
-      hash = "sha256-mn3cxWwrNFc1XrPHmjmQLfa/WGFx0zh8CbvrTgW+IiA=";
+      rev = "ac85e1cc75af4bcd04bb7b6fc5b39afcfc5169db";
+      hash = "sha256-59zg9Gp1IqTa6i7/usd3rZcSf9IOwcQTNTdF2BuiH6U=";
     };
     biscuit-haskell = {
       location = "https://github.com/eclipse-biscuit/biscuit-haskell.git";
@@ -86,7 +86,7 @@ let
     hl.dontHaddock (hl.dontCheck (hfinal.callCabal2nix name src (argumentsFor name)));
 
   shomeiPackages = [ "shomei-core" "shomei-jwt" "shomei-webauthn" "shomei-postgres" "shomei-migrations" "shomei-servant" "shomei-server" "shomei-client" ];
-  enPackages = [ "en-core" "en-biscuit" "en-migrations" "en-postgres" "en-servant" "en-server" "en-client" ];
+  enPackages = [ "en-core" "en-metrics" "en-biscuit" "en-migrations" "en-postgres" "en-servant" "en-server" "en-client" ];
 
   # The cabal solve read Hackage's latest revisions, whose bounds admit the
   # pinned versions; the set's packages carry older revisions or none, so

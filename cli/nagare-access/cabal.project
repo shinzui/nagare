@@ -91,9 +91,10 @@ source-repository-package
 source-repository-package
   type: git
   location: https://github.com/shinzui/en.git
-  tag: 5bb3f80d2bd54854c2d875bd89183d08d59b2106
+  tag: ac85e1cc75af4bcd04bb7b6fc5b39afcfc5169db
   subdir:
     en-core
+    en-metrics
     en-migrations
     en-postgres
     en-servant

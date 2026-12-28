@@ -219,6 +219,7 @@ EOF
 write_en_packages() {
   cat <<'EOF'
   en/en-core
+  en/en-metrics
   en/en-biscuit
   en/en-migrations
   en/en-postgres
