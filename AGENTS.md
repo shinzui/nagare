@@ -144,6 +144,16 @@ which defer to the user's scope:
   rehearsal on a disposable local context reads the seeded data back unchanged, and the real
   intranet context upgrades and passes the deploy-and-login check. No per-release local and cloud
   evidence chain is re-run.
+
+## Clean up after work
+
+When work finishes, delete the data it created: image archives, review, drill and rehearsal state,
+containers and images, Colima profiles with their data disks (`colima delete -p NAME --data`), and
+temp folders. Save evidence first and delete only by exact name.
+
+If a future plan needs an item, keep it and record its name, size and that plan. The last plan using
+it deletes it.
+
 ## Git conventions
 
 - **Conventional Commits.** Every commit message follows the Conventional
