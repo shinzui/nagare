@@ -81,6 +81,7 @@ import Data.List (sortOn)
 import Data.List.NonEmpty (NonEmpty)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Data.Set (Set)
 import Data.Text qualified as T
 import Nagare.Dsl.Prelude hiding ((.=))
 import Nagare.Inventory.Actor (Actor, ReviewSource)
@@ -617,6 +618,9 @@ data SourceInput = SourceInput
   , convergedBefore :: !(Map ScopeId ScopeRevision)
   -- ^ The scopes' converged revisions in the head this release replaces.
   , operations :: !(Map OperationId (NonEmpty ResourceId))
+  , owners :: !(Map OperationId (Set ScopeId))
+  -- ^ The scopes that own each operation's resources in the review's
+  -- declarations. A resource ID names the scope that created it instead.
   , steps :: ![OperationView]
   -- ^ The review's operations, in review order (EP-276).
   , actor :: !Actor

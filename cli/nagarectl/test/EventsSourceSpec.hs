@@ -160,7 +160,7 @@ eventsSourceTests =
             decodeSourceFacts bytes @?= Right facts
             assertBool "an unknown field is refused" (isLeft (decodeSourceFacts (either (error . T.unpack) id (canonicalValue (addField (toJSON facts))))))
         , testCase "producers' items assemble once per key and refuse a key naming two facts" $ do
-            let input = SourceInput (fixtureBinding ^. #identity) tx1 (contentDigest "review") "operator-cli" Map.empty Map.empty Map.empty Map.empty [] anonymousOperator Nothing Map.empty Map.empty [] Map.empty Map.empty
+            let input = SourceInput (fixtureBinding ^. #identity) tx1 (contentDigest "review") "operator-cli" Map.empty Map.empty Map.empty Map.empty Map.empty [] anonymousOperator Nothing Map.empty Map.empty [] Map.empty Map.empty
                 producing items = sourceProducer (const items)
             assembleFacts input [] @?= Right Nothing
             fmap (fmap (^. #controls)) (assembleFacts input [producing [Control (control "a" 1)], producing [Control (control "a" 1)]]) @?= Right (Just [control "a" 1])
@@ -308,7 +308,7 @@ eventsSourceTests =
     , testGroup
         "platform upgrade (EP-276)"
         [ testCase "a transition review commits one control; an ordinary review none" $ do
-            let input identity = SourceInput (fixtureBinding ^. #identity) tx1 (contentDigest "review") identity Map.empty Map.empty Map.empty Map.empty [] anonymousOperator Nothing Map.empty Map.empty [] Map.empty Map.empty
+            let input identity = SourceInput (fixtureBinding ^. #identity) tx1 (contentDigest "review") identity Map.empty Map.empty Map.empty Map.empty Map.empty [] anonymousOperator Nothing Map.empty Map.empty [] Map.empty Map.empty
                 produced identity = (transitionProducer ^. #produce) (input identity)
             [(control ^. #channel, control ^. #version, control ^. #body) | Control control <- produced "nagare-transition:v0.26.0->v0.27.0"]
               @?= [(transitionChannel, 1, object ["from" .= ("v0.26.0" :: Text), "to" .= ("v0.27.0" :: Text)])]

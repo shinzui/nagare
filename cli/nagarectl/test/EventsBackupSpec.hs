@@ -371,7 +371,7 @@ eventsBackupTests =
         kindsOf both @?= [ChangeApplied, DatabaseBackupAccepted, DatabaseBackupCompleted]
         assertCrossReferenced both
     , testCase "a later revision keeping the pins, a volume run and a recorded manual receipt announce nothing; a new manual record announces completion and acceptance" $ do
-        let input scopes' = SourceInput (fixtureBinding ^. #identity) (ok (mkTransactionId "tx-1")) (contentDigest "review") "operator-cli" Map.empty Map.empty Map.empty Map.empty [] anonymousOperator Nothing Map.empty Map.empty [] Map.empty (Map.fromList scopes')
+        let input scopes' = SourceInput (fixtureBinding ^. #identity) (ok (mkTransactionId "tx-1")) (contentDigest "review") "operator-cli" Map.empty Map.empty Map.empty Map.empty Map.empty [] anonymousOperator Nothing Map.empty Map.empty [] Map.empty (Map.fromList scopes')
             revision = ScopeRevision (ok (mkScopeGeneration 2)) (contentDigest "scope")
             produced = (backupProducer ^. #produce) . input
             receiptScope = ok (mkScopeId Platform "receipt-1")

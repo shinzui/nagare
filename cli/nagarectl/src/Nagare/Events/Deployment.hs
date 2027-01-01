@@ -26,6 +26,7 @@ import Data.Aeson (toJSON)
 import Data.Generics.Labels ()
 import Data.List (sortOn)
 import Data.Map.Strict qualified as Map
+import Data.Set qualified as Set
 import Data.Text qualified as T
 import Nagare.Dsl.Prelude
 import Nagare.Events.Source
@@ -108,7 +109,8 @@ isRollback previous desired = case previous of
   Nothing -> False
 
 -- | A digest over the completion proofs of this transaction's operations on
--- the scope: the readiness every workload and hook proved.
+-- the scope's resources, whichever scope their IDs name: the readiness every
+-- workload and hook proved.
 readinessProof :: SourceInput -> ScopeId -> ContentDigest
 readinessProof input scope =
   contentDigest . either (error . T.unpack) id . canonicalValue . toJSON $
@@ -119,6 +121,6 @@ readinessProof input scope =
       , eventTransaction event == input ^. #transaction
       , Just operation <- [eventOperation event]
       , Completed proof <- [eventState event]
-      , Just resources <- [Map.lookup operation (input ^. #operations)]
-      , any (\resource -> (scopeIdText scope <> "/") `T.isPrefixOf` resourceIdText resource) resources
+      , Just owners <- [Map.lookup operation (input ^. #owners)]
+      , Set.member scope owners
       ]

@@ -214,6 +214,7 @@ emptyInput transaction =
     , desiredRevisions = Map.empty
     , convergedBefore = Map.empty
     , operations = Map.empty
+    , owners = Map.empty
     , steps = []
     , actor = OperatorActor Nothing
     , source = Nothing
