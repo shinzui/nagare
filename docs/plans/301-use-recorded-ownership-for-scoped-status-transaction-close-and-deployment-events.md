@@ -10,6 +10,18 @@ provenance:
     model: "gpt-6.3-astra"
     harness: "codex-cli"
     at: 2027-01-01T15:44:06Z
+  reviews:
+    - model: "claude-fable-5-2"
+      harness: "claude-code"
+      at: 2027-01-01T16:03:08Z
+      verdict: "changes-requested"
+      note: "Claims match the tree at ab9d7f8e; M1 could refuse a close with no other exit and the ownership lookup left operations on non-managed declarations unowned"
+  revisions:
+    - model: "claude-fable-5-2"
+      harness: "claude-code"
+      at: 2027-01-01T16:04:01Z
+      mode: "update"
+      note: "Close decides an ownership move as one unit instead of refusing; ownership lookup covers every declaration; mutation base pinned"
 ---
 
 # Use recorded ownership for scoped status, transaction close and deployment events
@@ -33,7 +45,7 @@ Keep every existing resource ID, live object and historical record intact.
 
 ## Progress
 
-- [ ] M1 (AC-4). Closing a stopped update keeps the application revision when a transferred member took effect. The next plan uses absence evidence only for the exact owner and revision that earned it.
+- [ ] M1 (AC-4). Closing a stopped update keeps the application revision when a transferred member took effect. A stopped ownership move always closes, with exactly one owner. The next plan uses absence evidence only for the exact owner and revision that earned it.
 - [ ] M2 (AC-1 through AC-3). Scoped status matches full status filtered by owner, including retained and collected history. The former owner sees none of the transferred members.
 - [ ] M3 (AC-4). A converged release publishes one application deployment event whose readiness digest covers the completed operations on its resources, including transferred IDs.
 
@@ -60,6 +72,14 @@ status, close and deployment paths. Preserve the separate decisions about which 
 deploy a new deploy may close, which database sessions drained and how failed changes are
 labelled. The scope review below explains those boundaries.
 
+2027-01-01. Decide a stopped ownership move as one unit, and never refuse a readable review.
+Scopes joined by a member whose owner differs between the review's base and desired revisions
+share one disposition. Counting the move's verification against both scopes is not enough:
+when it never ran and only one side had an effect of its own, the two still split. Refusing
+such a close would leave no exit. Resume cannot advance, an attestation is refused once every
+operation is proved, and the transaction blocks every later plan on the context, which is
+what ADR 26 exists to prevent. Close refuses only when ownership evidence is missing or corrupt.
+
 
 ## Outcomes & Retrospective
 
@@ -70,6 +90,8 @@ A scope is one owner's declaration of its resources. The inventory store's head 
 accepted revision of each scope and, separately, the last revision proved to have converged.
 Admission accepts the desired revisions before the operations finish. Closing a stopped
 transaction decides which changed scopes keep those revisions. It never proves convergence.
+A retained member is a resource that left the desired inventory while its live object, its
+incarnation, was kept. The head records who owned it then (`retainedOwner`).
 
 In `cli/nagare-dsl/src/Nagare/Resource/Types.hs`, `mintResourceId` embeds the creating scope
 in a stable ID. In `cli/nagarectl/src/Nagare/Inventory/Plan/Lifecycle.hs`, `ApproveTransfer`
@@ -115,7 +137,9 @@ can fool this test. Changing it would change automatic recovery authority in
 session proofs. The supported transfer check excludes the app database executor.
 Neither supplies IR-70's three paths. Likewise `resourceOwner` in
 `cli/nagare-core/src/Nagare/Events/ChangeOutcome.hs` labels a failed operation separately
-from a converged deployment.
+from a converged deployment. It still parses the ID, so a failed change of
+`application:hanmoto-ui` is published under `standalone:service-hanmoto-ui`. That stays
+open after this plan.
 
 
 ## Plan of Work
@@ -140,17 +164,23 @@ Group each classified operation once per distinct affected owner across all
 For `closedRetainedRemoved`, use `retentionOwner` and `migrationProofOwner` on the
 corresponding proofs. Remove only additions of reverting scopes. Preserve existing rules
 for genuine zero-operation changes, unknown effects, incomplete migrations, attestation
-and replay of an already journalled close.
+and replay of an already journalled close. An attested close keeps every scope and uses
+no ownership, so a failed lookup must not block it.
 
 Distinguish a stopped transfer itself from an update after transfer. Compare base and
 desired ownership for members of changed scopes using the review's exact base revisions.
-When ownership moves in this review, a split decision can restore the old owner while
-keeping the new one, or lose both. Count the transfer operation against both scopes
-participating in that handoff. Test a two-scope transfer with an interrupted companion
-operation and recompose the resulting inventory to prove it has exactly one owner.
-If the proposed dispositions would leave inconsistent ownership, fail before publishing
-a close record and identify the affected scopes. Once the transfer has converged,
-only the new owner participates in later updates to this resource.
+When ownership moves in this review, deciding each scope alone can restore the old owner
+while keeping the new one, or lose both. Join the scopes on either side of each moved
+member into one unit and evaluate the existing rule once over the unit's operations. The
+unit reverts when none took effect or one of its migrations is incomplete. Otherwise every
+scope in it keeps its desired revision. A scope with no moved member is a unit of one, so
+its result does not change. Test a two-scope transfer whose verification never started
+while a create in the new owner completed and a dependent update was refused: both keep.
+Test the same transfer with no effect at all: both revert. Recompose each resulting head
+to prove the member has exactly one owner. Once the transfer has converged, only the new
+owner participates in later updates to this resource. Amend ADR 26 in the same change:
+decision 2 reads an operation's scope from the review's declarations and decides an
+ownership move as one unit.
 
 In `cli/nagare-core/src/Nagare/Inventory/Plan/History.hs` pass the loaded
 `InventoryHistory` into `loadUnstartedApplicationCreates` from both planning and
@@ -167,8 +197,10 @@ that selecting the old owner or changing the revision cannot reuse the proof.
 In `cli/nagarectl/src/Nagare/Inventory/Status.hs` expose a pure selection function over
 the composed inventory, history, optional exact resource ID and optional accepted scope.
 Have `runInventoryStatus` in `cli/nagarectl/app/Nagare/Cli/Commands/Inventory/Status.hs`
-use its result for both the observation inputs and the output lists. Keep the full inventory
-available for dependency, consumer and provider lookups. Take managed owners directly
+use its result for both the observation inputs and the output lists. Delete `wanted` rather
+than repair it, so the compiler names each of its ten uses. No test reaches this command's
+wiring. Keep the full inventory available for dependency, consumer and provider lookups.
+Take managed owners directly
 from composed declarations, including resources created by combining contributions from
 several scopes. For external declarations and observed children use their containing scope,
 as the dependency trace already does. Preserve unscoped reads and the exact-ID path for
@@ -230,12 +262,12 @@ only the unrelated proof must leave it unchanged.
 ## Concrete Steps
 
 Run from the repository root in the development shell (`nix develop` if needed).
-Save the pre-implementation commit for the mutation check. First run the relevant
-regressions against unchanged production code and observe the failures described
-above. Repeat after each milestone. Keep the new tests in the named groups.
+The base for the mutation check is `ab9d7f8e`, the commit that added this plan. Only
+documentation changed between it and the first code commit. First run the relevant
+regressions against unchanged production code and observe the failures described above.
+Repeat after each milestone. Keep the new tests in the named groups.
 
 ```bash
-base=$(git rev-parse HEAD)
 (
   cd cli/nagarectl
   pattern='/close by per-operation proof/ || /inventory status/ || /a scoped status report/ || /Events.Deployment/ || /Helm scope transfer/'
@@ -254,15 +286,17 @@ the affected builds and the selected tests.
 just gate-commit
 ```
 
-When preparing an authorized landing, use the saved base for the whole change.
-Review any mutation patches affected by the close edits in
-`cli/nagarectl/test/mutations/`. These deliberately introduce old defects. Each
+When preparing an authorized landing, use that base for the whole change. The check
+selects the patches in `cli/nagarectl/test/mutations/` that touch a file this work
+edits. At the base, 27 do: eleven in `Execute/Close.hs`, seven in `Inventory/Status.hs`,
+five in `Execute/Admission.hs`, two in `Events/Deployment.hs` and one each in
+`Plan/History.hs` and `Execute/Abandon.hs`. These deliberately introduce old defects. Each
 selected defect must still fail its test. If a patch no longer applies, preserve
 its original defect when updating its context. Stop on a surviving defect or
 a refused gate. Start the fast gate on a clean tree and land only the gated commit.
 
 ```bash
-just mutation-check HEAD "$base"
+just mutation-check HEAD ab9d7f8e
 git status --short
 just gate-fast HEAD
 just land HEAD
@@ -274,7 +308,8 @@ just land HEAD
 M1 passes when the read-back head and next plan prove both sides of AC-4's close
 decision. Also check a reverted retention with a transferred ID, a migration that
 did not finish, an operation spanning owners and re-entry after a failed head write.
-An unreadable owner must never become an empty list of effects.
+An unreadable owner must never become an empty list of effects. No arrangement of proved
+operations may leave a stopped transfer that close refuses.
 
 M2 passes when the selected IDs, observed health and returned findings agree for
 both owners. The former scope, if still accepted, sees only its own remaining members.
@@ -300,7 +335,8 @@ domain mapping are ready. Release history can have unknown health. All three IDs
 still begin with `standalone:service-hanmoto-ui/`. If the application has changed,
 compare the two views at the same revision and retain the original three-member
 fixture as the regression. Record the evidence against AC-1 through AC-4 in IR-70
-when resolving it. Shipping the fix and settling a pending external deployment
+when resolving it, and note there that failed changes are still labelled by the ID's
+minting scope. Shipping the fix and settling a pending external deployment
 are separate operator actions.
 
 
@@ -308,8 +344,9 @@ are separate operator actions.
 
 The tests use disposable stores and simulated providers. Rerun with fresh fixtures.
 No migration, rewrite of old events or repair of previously closed transactions is
-part of this work. If ownership evidence is absent, conflicting or corrupt, fail
-before committing a close or convergence. Preserve the active transaction. A retry
+part of this work. If ownership evidence is absent or corrupt, fail before committing
+a close or convergence and preserve the active transaction. The same command succeeds
+once the evidence can be read. A readable review always receives a disposition. A retry
 after a committed close must load the immutable close record and finish its head
 write without recomputing ownership from a newer head. Stop and report any real
 guard refusal.
@@ -318,20 +355,32 @@ guard refusal.
 ## Interfaces and Dependencies
 
 Add a small pure module `cli/nagare-core/src/Nagare/Inventory/Ownership.hs` and expose
-it in `cli/nagare-core/nagare-core.cabal`. Build a checked `Map ResourceId ScopeId`
-from managed declarations and expose a lookup for the distinct owners of a planned
-operation's nonempty list of IDs. Reject ambiguous or missing managed ownership.
+it in `cli/nagare-core/nagare-core.cabal`. Build a checked ownership map over every
+composed declaration: a managed one by its `owner`, an external one or an observed child
+by each scope that declares it, the rule M2 uses. A declared operation may affect a
+declaration that is not managed. The `operation-reference` check in
+`cli/nagare-dsl/src/Nagare/Resource/Inventory.hs` requires only that it is declared. A map
+of managed members alone would leave such an operation without an owner and refuse its
+close and its convergence. Expose a lookup for the distinct owners of a planned
+operation's nonempty list of IDs.
 Use the historical proof for a collection (`reviewCollections`) and the migration
 source proof for migration stages. Keep historical and desired lookups distinct.
+Every ID in a verified review then resolves, so treat two managed owners or an
+unresolved ID as corrupt evidence and refuse.
 Use `composedDeclarations` from `cli/nagare-dsl/src/Nagare/Resource/Inventory.hs`
-and propagate composition errors. The convenience function `historyDeclarations`
-discards those errors.
+and propagate composition errors. For the accepted head, `historyComposition` in
+`cli/nagare-core/src/Nagare/Inventory/Plan/Types.hs` already does. `historyDeclarations`
+beside it discards those errors.
 
 A review document stores scope revisions. Its published bundle contains the
 corresponding desired bytes keyed by digest. Decode each once with `decodeScopeMember`
 in `cli/nagare-core/src/Nagare/Inventory/ScopeMember.hs`, which checks the digest and
 scope identity. Carry the already loaded desired scope members through the in-memory
-`ReviewedPlan` in `cli/nagare-core/src/Nagare/Inventory/Plan/Types.hs`. Update both
+`ReviewedPlan` in `cli/nagare-core/src/Nagare/Inventory/Plan/Types.hs`. Carry them as
+the bytes the bundle already holds and decode where ownership is read, at close and at
+convergence. The verification functions run on every apply and resume, and the Labs
+intranet has 665 scopes, so decoding there would repeat the history load's work for
+each command. This cost was not measured. Update both
 verification functions in `cli/nagarectl/src/Nagare/Inventory/Plan/Validation.hs`,
 the constructor in `cli/nagarectl/src/Nagare/Inventory/Execute/Abandon.hs` and exports
 in `cli/nagarectl/src/Nagare/Inventory/Plan.hs`. Reuse unchanged revisions. Load
