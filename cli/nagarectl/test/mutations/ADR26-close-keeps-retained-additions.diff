@@ -1,12 +1,12 @@
 diff --git a/cli/nagarectl/src/Nagare/Inventory/Execute/Close.hs b/cli/nagarectl/src/Nagare/Inventory/Execute/Close.hs
 --- a/cli/nagarectl/src/Nagare/Inventory/Execute/Close.hs
 +++ b/cli/nagarectl/src/Nagare/Inventory/Execute/Close.hs
-@@ -362,7 +362,7 @@
-         , headActiveTransaction = Nothing
+@@ -583,7 +583,7 @@ releaseClosedTransaction locked record = attempt (3 :: Int)
          , headExecutorClaim = Nothing
-         , headAccepted = Map.foldrWithKey revert (headAccepted headValue) (closedScopes record)
+         , headAccepted = accepted headValue
+         , headConverged = Map.restrictKeys (headConverged headValue) (Map.keysSet (accepted headValue))
 -        , headRetained = Map.withoutKeys (headRetained headValue) (closedRetainedRemoved record)
 +        , headRetained = headRetained headValue
          }
-     revert scope disposition accepted = case disposition of
-       RevertTo (Just revision) -> Map.insert scope revision accepted
+     accepted headValue = Map.foldrWithKey revert (headAccepted headValue) (closedScopes record)
+     revert scope disposition revisions = case disposition of

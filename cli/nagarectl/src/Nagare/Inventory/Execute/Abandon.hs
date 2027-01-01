@@ -103,7 +103,7 @@ abandonMigration store exit input = do
       case bundle of
         Left err -> pure (failure "review" (showText err))
         Right published -> do
-          let reviewed = ReviewedPlan (reviewBundleDocument published) (reviewBundleNative published)
+          let reviewed = ReviewedPlan (reviewBundleDocument published) (reviewBundleNative published) (reviewBundleScopes published)
               states = operationStates transaction events
               fences =
                 [ entry

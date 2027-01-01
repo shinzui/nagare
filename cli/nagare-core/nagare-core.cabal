@@ -97,6 +97,7 @@ library
     Nagare.Inventory.Migration.Types
     Nagare.Inventory.ObjectBucket
     Nagare.Inventory.ObservationNative
+    Nagare.Inventory.Ownership
     Nagare.Inventory.Plan.CloseRecord
     Nagare.Inventory.Plan.History
     Nagare.Inventory.Plan.Publication

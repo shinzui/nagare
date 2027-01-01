@@ -474,7 +474,7 @@ retentionCoverage store historyAt document = do
   unstartedResult <- case historical of
     Right loaded
       | not (Map.null absences) ->
-          loadUnstartedApplicationCreates store (Set.fromList (map absenceOwner (Map.elems absences))) (historyHead loaded)
+          loadUnstartedApplicationCreates store (Set.fromList (map absenceOwner (Map.elems absences))) loaded
     _ -> pure (Right Set.empty)
   pure $ do
     history <- first showText historical

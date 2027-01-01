@@ -41,6 +41,7 @@ module Nagare.Inventory.Plan.Types
   , reviewedDocument
   , reviewedFenceRecord
   , reviewedNativeBundles
+  , reviewedScopeMembers
   , revisionEntries
   )
 where
@@ -410,7 +411,7 @@ reviewedFenceRecord ::
   ReviewedPlan ->
   ReviewOperation ->
   Either Text (Maybe DataFenceRecord)
-reviewedFenceRecord (ReviewedPlan document members) =
+reviewedFenceRecord (ReviewedPlan document members _) =
   fenceRecordFromMembers document members
 
 fenceRecordFromMembers ::
@@ -451,13 +452,20 @@ data ReviewError = ReviewError
   }
   deriving stock (Eq, Show, Generic)
 
-data ReviewedPlan = ReviewedPlan !ReviewDocument !(Map ContentDigest ByteString)
+-- | A verified review: its document, its private native members and the bytes
+-- of its desired scope members, each by digest.
+data ReviewedPlan = ReviewedPlan !ReviewDocument !(Map ContentDigest ByteString) !(Map ContentDigest ByteString)
 
 reviewedDocument :: ReviewedPlan -> ReviewDocument
-reviewedDocument (ReviewedPlan document _) = document
+reviewedDocument (ReviewedPlan document _ _) = document
 
 reviewedNativeBundles :: ReviewedPlan -> Map ContentDigest ByteString
-reviewedNativeBundles (ReviewedPlan _ bundles) = bundles
+reviewedNativeBundles (ReviewedPlan _ bundles _) = bundles
+
+-- | The desired scope members as the bundle holds them. They are decoded only
+-- where ownership is read, since apply and resume verify a review every time.
+reviewedScopeMembers :: ReviewedPlan -> Map ContentDigest ByteString
+reviewedScopeMembers (ReviewedPlan _ _ scopes) = scopes
 
 instance ToJSON LifecycleDecisionKind where toJSON = genericToJSON defaultOptions
 

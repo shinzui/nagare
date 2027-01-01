@@ -136,6 +136,26 @@ before, and `--dry-run` closes nothing. The deploy then runs its hooks under a n
 Job and scope beside the failed one, and retires the failed attempt's scope with its Job retained;
 deletion stays the separate reviewed collection.
 
+## Amendment, 2027-01-01: a scope's operations come from the review's declarations
+
+Decision 2 decides a changed scope from the operations "on it". Close matched them by the start of each
+resource ID, but an ID keeps the scope that created the resource when a reviewed transfer gives it another
+owner. An application holding only transferred members therefore had no operations, and a close reverted its
+revision while its writes stood ([IR-70](../improvement-requests/select-a-scopes-resources-by-owner-not-by-id-prefix.md),
+[EP-301](../plans/301-use-recorded-ownership-for-scoped-status-transaction-close-and-deployment-events.md)).
+
+- An operation belongs to every scope that owns one of its resources in the review's desired declarations. A
+  collection uses its retention proof's owner and a migration stage its source proof's owner.
+- Scopes that a member moved between, from the review's base to its desired revisions, are decided as one unit:
+  all revert when none of their operations had an effect or one of their migrations is incomplete, and otherwise
+  all keep the desired revision. Deciding each alone could leave the member with two owners or with none.
+- A never-started create (decision 3) is proved for one owner at one revision. A later plan uses the proof only
+  while that scope owns the resource and its accepted revision is the one the close left.
+- Close leaves converged revisions as they were, except that of a scope it keeps retired. Such a scope is no longer
+  accepted, and a head with no active transaction that still names its converged revision cannot be read.
+- Close refuses with `ownership-evidence` only when those declarations cannot be read, and succeeds once they
+  can. A readable review always closes. An attested close keeps every scope and reads no ownership.
+
 
 ## Planned amendment (2026-11-20) — Scope of the proposed stateless apply exception
 

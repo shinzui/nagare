@@ -74,7 +74,7 @@ import Nagare.Inventory.Store
 
 verifyReview :: StoreSnapshot -> ReviewBundle -> Either (NonEmpty ReviewError) ReviewedPlan
 verifyReview snapshot bundle =
-  if null errors then Right (ReviewedPlan document (bundleNative bundle)) else Left (NE.fromList errors)
+  if null errors then Right (ReviewedPlan document (bundleNative bundle) (bundleScopes bundle)) else Left (NE.fromList errors)
   where
     document = bundleDocument bundle
     headValue = storeSnapshotHead snapshot
@@ -113,7 +113,7 @@ verifyReview snapshot bundle =
 
 verifyActiveReview :: StoreSnapshot -> Text -> ReviewBundle -> Either (NonEmpty ReviewError) ReviewedPlan
 verifyActiveReview snapshot transaction bundle =
-  if null errors then Right (ReviewedPlan document (bundleNative bundle)) else Left (NE.fromList errors)
+  if null errors then Right (ReviewedPlan document (bundleNative bundle) (bundleScopes bundle)) else Left (NE.fromList errors)
   where
     document = bundleDocument bundle
     headValue = storeSnapshotHead snapshot

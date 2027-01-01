@@ -47,6 +47,7 @@ import Nagare.Inventory.Journal
   , transactionIdText
   , validateJournal
   )
+import Nagare.Inventory.Ownership (composedOwnership, resourceOwners)
 import Nagare.Inventory.Plan.CloseRecord (CloseRecord (closedDesired, closedNeverStarted), closedRecordDigest, loadCloseRecord)
 import Nagare.Inventory.Plan.Publication (loadPublishedReview)
 import Nagare.Inventory.Plan.Types
@@ -127,8 +128,6 @@ import Nagare.Resource.Types
   , ScopeKind (Application, Standalone)
   , mkContentDigest
   , nameText
-  , resourceIdText
-  , scopeIdText
   , scopeKind
   )
 import Nagare.Resource.Wire (decodeScope, encodeCanonicalScope)
@@ -321,7 +320,7 @@ loadInventoryPlanningHistoryFrom ::
   CompositionCandidate ->
   IO (Either StoreError InventoryHistory)
 loadInventoryPlanningHistoryFrom store history candidate = do
-  unstarted <- loadUnstartedApplicationCreates store selected (historyHead history)
+  unstarted <- loadUnstartedApplicationCreates store selected history
   pure ((\proof -> history {historyUnstartedCreates = proof}) <$> unstarted)
   where
     -- A retirement may also leave never-started members behind (F58).
@@ -335,12 +334,16 @@ loadInventoryPlanningHistoryFrom store history candidate = do
             _ -> []
         ]
 
+-- | The selected scopes' creates that a close proved never started. The proof
+-- is for one owner at one revision: the resource must still belong, in the
+-- accepted declarations, to a selected scope whose accepted revision is the
+-- one the closed review left (IR-70).
 loadUnstartedApplicationCreates ::
   InventoryStore ->
   Set ScopeId ->
-  HeadManifest ->
+  InventoryHistory ->
   IO (Either StoreError (Set ResourceId))
-loadUnstartedApplicationCreates store selectedOwners headValue
+loadUnstartedApplicationCreates store selectedOwners history
   | not (isNothing (headActiveTransaction headValue)) || Set.null incomplete =
       pure (Right Set.empty)
   | otherwise = do
@@ -356,14 +359,16 @@ loadUnstartedApplicationCreates store selectedOwners headValue
           -- is final, so any later event naming it voids the proof.
           let final event = not (any (\later -> eventTransaction later == eventTransaction event && eventSequence later > eventSequence event) events)
           closes <- traverse (loadCloseRecord store) [digest | event <- events, final event, Just digest <- [closedRecordDigest (eventTransaction event) [event]]]
-          let closed =
-                Set.unions
-                  [ Set.filter (\resource -> any (\scope -> ownedBy scope resource && Map.lookup scope (headAccepted headValue) == Map.lookup scope (closedDesired record)) (Set.toList selectedOwners)) (closedNeverStarted record)
-                  | Right record <- closes
-                  ]
-              ownedBy scope resource = (scopeIdText scope <> "/") `T.isPrefixOf` resourceIdText resource
-          pure (Right closed)
+          pure $ do
+            ownership <- first (StoreInvalidObject "head.json") (composedOwnership (fmap snd (historyAccepted history)))
+            let proved record resource = any (earned record) (either (const Set.empty) id (resourceOwners ownership resource))
+                earned record scope =
+                  Set.member scope selectedOwners
+                    && isJust (Map.lookup scope (headAccepted headValue))
+                    && Map.lookup scope (headAccepted headValue) == Map.lookup scope (closedDesired record)
+            pure (Set.unions [Set.filter (proved record) (closedNeverStarted record) | Right record <- closes])
   where
+    headValue = historyHead history
     incomplete =
       Map.keysSet
         ( Map.filterWithKey

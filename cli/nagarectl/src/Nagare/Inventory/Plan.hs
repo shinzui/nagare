@@ -63,6 +63,7 @@ module Nagare.Inventory.Plan
   , ReviewedPlan
   , reviewedDocument
   , reviewedNativeBundles
+  , reviewedScopeMembers
   , reviewedFenceRecord
   , prepareReview
   , prepareReviewWithPayloadIdentity
@@ -160,6 +161,7 @@ import Nagare.Inventory.Plan.Types
   , reviewedDocument
   , reviewedFenceRecord
   , reviewedNativeBundles
+  , reviewedScopeMembers
   , withReviewEffects
   )
 import Nagare.Inventory.Plan.Validation

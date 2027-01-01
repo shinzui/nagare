@@ -9,7 +9,9 @@
 -- one head: the transaction ends, scopes the review did not change are
 -- untouched, a changed scope in which nothing took effect reverts to the
 -- review's base (with its own retained additions removed), and every other
--- changed scope keeps its desired revision. Close never writes to a provider,
+-- changed scope keeps its desired revision. Scopes a member moved between are
+-- decided together, and an operation belongs to the scopes that own its
+-- resources in the review's declarations (IR-70). Close never writes to a provider,
 -- converges nothing and binds no incarnation.
 module Nagare.Inventory.Execute.Close
   ( CloseInput (..)
@@ -28,7 +30,8 @@ import Data.Aeson
 import Data.Aeson.Types (Parser)
 import Data.ByteString (ByteString)
 import Data.Either (isRight)
-import Data.List (find)
+import Data.Generics.Labels ()
+import Data.List (find, foldl', partition)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict (Map)
@@ -72,13 +75,18 @@ import Nagare.Inventory.Journal
   , transactionIdText
   )
 import Nagare.Inventory.OperationStep (OperationStep (..), nextOperation)
+import Nagare.Inventory.Ownership (Ownership, composedOwnership, desiredScopes, movedBetween, operationOwners)
 import Nagare.Inventory.Plan
-  ( ReviewDocument (reviewBaseRevisions, reviewDesiredRevisions, reviewMigrations, reviewOperations, reviewRetentions)
+  ( MigrationProof (migrationProofOwner)
+  , RetentionProof (retentionOwner)
+  , ReviewDocument (reviewBaseRevisions, reviewDesiredRevisions, reviewMigrations, reviewOperations, reviewRetentions)
   , ReviewOperation (reviewAdapterIdentity, reviewAdapterVersion, reviewPlannedOperation)
   , ReviewedPlan
   , loadPublishedReview
   , reviewBundleDocument
+  , reviewBundleScopes
   , reviewedDocument
+  , reviewedScopeMembers
   , verifyActiveReview
   )
 import Nagare.Inventory.Plan.CloseRecord
@@ -91,12 +99,13 @@ import Nagare.Inventory.Plan.CloseRecord
   , loadCloseRecord
   , publishCloseRecord
   )
+import Nagare.Inventory.ScopeMember (decodeScopeMember)
 import Nagare.Inventory.Store
   ( HeadManifest (..)
   , InventoryStore
   , LockedStore
   , ObservedHead
-  , ScopeRevision
+  , ScopeRevision (revisionDigest)
   , lockedStore
   , observeHead
   , observedHeadManifest
@@ -104,6 +113,7 @@ import Nagare.Inventory.Store
   , readObject
   , readReviewSnapshot
   , replaceObservedHead
+  , scopeKey
   , withProcessLock
   )
 import Nagare.Resource.Types
@@ -114,7 +124,6 @@ import Nagare.Resource.Types
   , digestText
   , mkContentDigest
   , resourceIdText
-  , scopeIdText
   )
 import Nagare.Resource.Wire (canonicalValue)
 
@@ -213,7 +222,7 @@ closeTransactionWith scope store registry input = do
           case [(operation, reason, resolvesBy) | (operation, ClassUnknown reason resolvesBy) <- Map.toList classes] of
             unknowns@(_ : _)
               | Just attestation <- closeAttestation input ->
-                  commitClose lock (attestedRecord attestation (closeRecordFor transaction (closeReview input) document classes Set.empty))
+                  commitClose lock (attestedRecord transaction (closeReview input) document classes attestation)
               | otherwise ->
                   pure
                     ( Left
@@ -229,7 +238,7 @@ closeTransactionWith scope store registry input = do
             [] ->
               neverStartedAbsent registry entries classes >>= \case
                 Left unconfirmed -> pure (Left unconfirmed)
-                Right absent -> commitClose lock (closeRecordFor transaction (closeReview input) document classes absent)
+                Right absent -> commitProved lock transaction (closeReview input) document (reviewedScopeMembers reviewed) classes absent
 
 -- | Publish the record, journal it and write the head. The journal event is
 -- the commit point: a repeat only redoes the head write.
@@ -282,7 +291,7 @@ closeRolledBack lock transaction = case reviewDigestOf transaction of
                         , let operation = reviewPlannedOperation entry
                         ]
                 case [operation | (operation, ClassUnknown _ _) <- Map.toList classes] of
-                  [] -> commitClose lock (closeRecordFor transaction review document classes Set.empty)
+                  [] -> commitProved lock transaction review document (reviewBundleScopes bundle) classes Set.empty
                   unknowns -> pure (failure "unknown-operation" ("a fenced rollback left unproved operations: " <> T.pack (show unknowns)))
 
 -- | Whether resume could still progress, and why. Resume runs the same serial
@@ -421,70 +430,119 @@ neverStartedAbsent registry entries classes = do
       Just (ObservationUnavailable reason) -> [reason]
       Just _ -> []
 
-closeRecordFor :: TransactionId -> ContentDigest -> ReviewDocument -> Map OperationId OperationClass -> Set ResourceId -> CloseRecord
-closeRecordFor transaction review document classes absent =
-  CloseRecord
-    { closedTransaction = transaction
-    , closedReview = review
-    , closedClasses = classes
-    , closedScopes = dispositions
-    , closedDesired = desired
-    , closedRetainedRemoved =
-        Set.fromList
-          [ resource
-          | resource <- Map.keys (reviewRetentions document) <> Map.keys (reviewMigrations document)
-          , any reverted [Map.lookup scope dispositions | scope <- changed, ownedBy scope resource]
-          ]
-    , -- A partial create's absent members are proved absent at close too.
-      closedNeverStarted = absent <> Set.fromList [resource | ClassPartial _ gone <- Map.elems classes, resource <- gone]
-    , closedAttestation = Nothing
-    }
+-- | What close reads of ownership: who owns each resource at the review's
+-- desired revisions, and the scopes each member that changed owner moved
+-- between.
+data ReviewedOwnership = ReviewedOwnership
+  { desired :: !Ownership
+  , moves :: ![Set ScopeId]
+  }
+  deriving stock (Generic)
+
+-- | Read ownership from the review's own declarations, never from a resource
+-- ID (IR-70). Only a review that changed two scopes can move a member, and
+-- only the base revisions it replaced are read from the store.
+reviewedOwnership :: InventoryStore -> ReviewDocument -> Map ContentDigest ByteString -> IO (Either Text ReviewedOwnership)
+reviewedOwnership store document members = case desiredScopes document members of
+  Left reason -> pure (Left reason)
+  Right scopes -> do
+    replaced <- if length changed < 2 then pure (Right Map.empty) else sequence <$> Map.traverseWithKey readBase (Map.restrictKeys base (Set.fromList changed))
+    pure $ do
+      owned <- composedOwnership scopes
+      earlier <- replaced
+      moved <-
+        if Map.null earlier
+          then pure []
+          else (`movedBetween` owned) <$> composedOwnership (Map.union earlier (Map.restrictKeys scopes (Map.keysSet base `Set.difference` Set.fromList changed)))
+      pure (ReviewedOwnership owned moved)
+  where
+    base = reviewBaseRevisions document
+    changed = changedScopes document
+    readBase scope revision = do
+      found <- readObject store (scopeKey (revisionDigest revision))
+      pure (first showText (found >>= decodeScopeMember scope (revisionDigest revision)))
+
+-- | The scopes whose revision the review changes, adds or removes.
+changedScopes :: ReviewDocument -> [ScopeId]
+changedScopes document = [scope | scope <- Set.toList (Map.keysSet base <> Map.keysSet desired), Map.lookup scope base /= Map.lookup scope desired]
   where
     base = reviewBaseRevisions document
     desired = reviewDesiredRevisions document
-    changed = [scope | scope <- Set.toList (Map.keysSet base <> Map.keysSet desired), Map.lookup scope base /= Map.lookup scope desired]
-    dispositions = Map.fromList [(scope, disposition scope) | scope <- changed]
-    disposition scope
-      | all noEffect (classesOf scope) = RevertTo (Map.lookup scope base)
-      | migrationIncomplete scope = RevertTo (Map.lookup scope base)
-      | otherwise = KeepDesired
-    -- F81: a migration accepted half done names members whose data was never
-    -- moved. Unless every stage completed, the scope keeps its source.
-    migrationIncomplete scope =
-      or
-        [ Map.lookup (plannedOperationId operation) classes /= Just ClassCompleted
-        | entry <- reviewOperations document
-        , let operation = reviewPlannedOperation entry
-        , case plannedAction operation of
-            MigrateResource _ -> True
-            _ -> False
-        , any (ownedBy scope) (NE.toList (plannedResources operation))
-        ]
-    classesOf scope =
-      [ cls
-      | entry <- reviewOperations document
-      , let operation = reviewPlannedOperation entry
-      , any (ownedBy scope) (NE.toList (plannedResources operation))
-      , Just cls <- [Map.lookup (plannedOperationId operation) classes]
-      ]
+
+-- | Record the proved classes and decide each changed scope. A resource whose
+-- owner cannot be resolved refuses the close: it is missing evidence, never a
+-- scope without effects.
+commitProved :: LockedStore s -> TransactionId -> ContentDigest -> ReviewDocument -> Map ContentDigest ByteString -> Map OperationId OperationClass -> Set ResourceId -> IO (Either (NonEmpty AdmissionError) CloseRecord)
+commitProved lock transaction review document members classes absent = do
+  ownership <- reviewedOwnership (lockedStore lock) document members
+  case ownership >>= \known -> closeRecordFor transaction review document known classes absent of
+    Left reason -> pure (failure "ownership-evidence" ("the scopes this transaction affected cannot be read: " <> reason <> "; close again once they can"))
+    Right record -> commitClose lock record
+
+closeRecordFor :: TransactionId -> ContentDigest -> ReviewDocument -> ReviewedOwnership -> Map OperationId OperationClass -> Set ResourceId -> Either Text CloseRecord
+closeRecordFor transaction review document ownership classes absent = do
+  operations <- traverse (owned . reviewPlannedOperation) (reviewOperations document)
+  let dispositions = Map.fromList [(scope, disposition) | unit <- units, let decide = unitDisposition operations unit, scope <- Set.toList unit, let disposition = decide scope]
+      reverted scope = case Map.lookup scope dispositions of
+        Just (RevertTo _) -> True
+        _ -> False
+  pure
+    CloseRecord
+      { closedTransaction = transaction
+      , closedReview = review
+      , closedClasses = classes
+      , closedScopes = dispositions
+      , closedDesired = reviewDesiredRevisions document
+      , closedRetainedRemoved =
+          Map.keysSet (Map.filter (reverted . retentionOwner) (reviewRetentions document))
+            <> Map.keysSet (Map.filter (reverted . migrationProofOwner) (reviewMigrations document))
+      , -- A partial create's absent members are proved absent at close too.
+        closedNeverStarted = absent <> Set.fromList [resource | ClassPartial _ gone <- Map.elems classes, resource <- gone]
+      , closedAttestation = Nothing
+      }
+  where
+    owned operation = (operation,) <$> operationOwners document (ownership ^. #desired) operation
+    -- Scopes a member moved between share one disposition: deciding each alone
+    -- could restore the old owner beside the new one, or lose both.
+    units = foldl' join (map Set.singleton (changedScopes document)) (ownership ^. #moves)
+    join sets move = case partition (Set.disjoint move) sets of
+      (_, []) -> sets
+      (apart, touching) -> Set.unions touching : apart
+    unitDisposition operations unit
+      | all noEffect unitClasses = revert
+      | migrationIncomplete = revert
+      | otherwise = const KeepDesired
+      where
+        revert scope = RevertTo (Map.lookup scope (reviewBaseRevisions document))
+        unitOperations = [operation | (operation, owners) <- operations, not (Set.disjoint unit owners)]
+        unitClasses = [cls | operation <- unitOperations, Just cls <- [Map.lookup (plannedOperationId operation) classes]]
+        -- F81: a migration accepted half done names members whose data was never
+        -- moved. Unless every stage completed, the scope keeps its source.
+        migrationIncomplete =
+          or
+            [ Map.lookup (plannedOperationId operation) classes /= Just ClassCompleted
+            | operation <- unitOperations
+            , MigrateResource _ <- [plannedAction operation]
+            ]
     noEffect cls = case cls of
       ClassNeverStarted -> True
       ClassRefused -> True
       ClassReverted -> True
       ClassNoEffect _ -> True
       _ -> False
-    ownedBy scope resource = (scopeIdText scope <> "/") `T.isPrefixOf` resourceIdText resource
-    reverted = \case
-      Just (RevertTo _) -> True
-      _ -> False
 
 -- | An attested close accepts nothing: every changed scope keeps the
 -- admitted desired revision, no retained entry is removed and no create is
--- recorded as never-started, so the next plan re-observes every member.
-attestedRecord :: Attestation -> CloseRecord -> CloseRecord
-attestedRecord attestation record =
-  record
-    { closedScopes = Map.map (const KeepDesired) (closedScopes record)
+-- recorded as never-started, so the next plan re-observes every member. It
+-- decides no scope by its effects, so it reads no ownership.
+attestedRecord :: TransactionId -> ContentDigest -> ReviewDocument -> Map OperationId OperationClass -> Attestation -> CloseRecord
+attestedRecord transaction review document classes attestation =
+  CloseRecord
+    { closedTransaction = transaction
+    , closedReview = review
+    , closedClasses = classes
+    , closedScopes = Map.fromList [(scope, KeepDesired) | scope <- changedScopes document]
+    , closedDesired = reviewDesiredRevisions document
     , closedRetainedRemoved = Set.empty
     , closedNeverStarted = Set.empty
     , closedAttestation = Just attestation
@@ -492,7 +550,9 @@ attestedRecord attestation record =
 
 -- | The single head write of a close: clear the transaction and claim, revert
 -- reverted scopes to the review's base and remove their retained additions.
--- Converged revisions and incarnations are untouched. Retried like a journal
+-- Incarnations are untouched, and so is every converged revision but that of
+-- a scope the close keeps retired: a head with no active transaction that
+-- still names one is invalid, and no command could read it. Retried like a journal
 -- head advance; a head that no longer names the transaction is already
 -- released.
 releaseClosedTransaction :: LockedStore s -> CloseRecord -> IO Bool
@@ -521,10 +581,12 @@ releaseClosedTransaction locked record = attempt (3 :: Int)
         { headGeneration = headGeneration headValue + 1
         , headActiveTransaction = Nothing
         , headExecutorClaim = Nothing
-        , headAccepted = Map.foldrWithKey revert (headAccepted headValue) (closedScopes record)
+        , headAccepted = accepted headValue
+        , headConverged = Map.restrictKeys (headConverged headValue) (Map.keysSet (accepted headValue))
         , headRetained = Map.withoutKeys (headRetained headValue) (closedRetainedRemoved record)
         }
-    revert scope disposition accepted = case disposition of
-      RevertTo (Just revision) -> Map.insert scope revision accepted
-      RevertTo Nothing -> Map.delete scope accepted
-      KeepDesired -> accepted
+    accepted headValue = Map.foldrWithKey revert (headAccepted headValue) (closedScopes record)
+    revert scope disposition revisions = case disposition of
+      RevertTo (Just revision) -> Map.insert scope revision revisions
+      RevertTo Nothing -> Map.delete scope revisions
+      KeepDesired -> revisions
