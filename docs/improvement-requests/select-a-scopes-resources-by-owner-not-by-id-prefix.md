@@ -6,7 +6,7 @@ generated:
   by: process:claude-code/claude-opus-5-6
   at: "2027-01-01T15:10:00Z"
 requestId: IR-70
-status: proposed
+status: in-progress
 targetPlan: mori://shinzui/nagare/plans/301-use-recorded-ownership-for-scoped-status-transaction-close-and-deployment-events
 origin: mori://tan/tan-ng-labs/plans/47-auto-deploy-hanmoto-ui-to-labs-through-kotei
 reviews:
@@ -119,6 +119,25 @@ Changing the resource IDs of transferred applications is not requested. They ide
 
 [ExecPlan 301](../plans/301-use-recorded-ownership-for-scoped-status-transaction-close-and-deployment-events.md)
 addresses transaction close and recovery first, followed by scoped status and deployment events.
+
+## Evidence
+
+Implemented on 2027-01-01 in `37ee4961`, `e31759ac` and `f463ceec`. Not yet in a release.
+
+- **AC-1, AC-2.** The "scoped by owner" tests in `cli/nagarectl/test/InventoryStatusSpec.hs` compare each owner's
+  scoped findings, health included, with the full status filtered by owner. They also record which resources are
+  observed. The contract test in `cli/nagarectl/test/Nagare/Test/ContractCommands.hs` covers the document. A scope
+  that is no longer accepted is still refused as `unknown_scope`. The intranet check in AC-1 has not been run.
+- **AC-3.** The same tests cover retained members, assessments and collected entries. Retained members and their DNS
+  and CDN bindings are selected by `retainedOwner`, and collected entries by `tombstoneOwner`, so no collection lacks
+  an owner.
+- **AC-4.** Neither path was safe. The "transferred members" tests in `cli/nagarectl/test/InventoryCloseSpec.hs`
+  reproduced the wrong revert, and those in `cli/nagarectl/test/EventsDeploymentSpec.hs` showed that no event was
+  published at all. Both now use the owner in the review's declarations.
+
+Three ID comparisons remain. A failed change is still labelled by the scope that created the resource
+(`resourceOwner` in `cli/nagare-core/src/Nagare/Events/ChangeOutcome.hs`). `hookScopeOf` and `ownerPrefix` serve
+other decisions, which ExecPlan 301 explains.
 
 ## Until then
 

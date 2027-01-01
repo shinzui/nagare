@@ -22,6 +22,11 @@ provenance:
       at: 2027-01-01T16:04:01Z
       mode: "update"
       note: "Close decides an ownership move as one unit instead of refusing; ownership lookup covers every declaration; mutation base pinned"
+    - model: "claude-opus-5-6"
+      harness: "claude-code"
+      at: 2027-01-01T16:37:32Z
+      mode: "implement"
+      note: "Milestones 1 to 3 implemented; the intranet confirmation is open"
 ---
 
 # Use recorded ownership for scoped status, transaction close and deployment events
@@ -45,9 +50,10 @@ Keep every existing resource ID, live object and historical record intact.
 
 ## Progress
 
-- [ ] M1 (AC-4). Closing a stopped update keeps the application revision when a transferred member took effect. A stopped ownership move always closes, with exactly one owner. The next plan uses absence evidence only for the exact owner and revision that earned it.
-- [ ] M2 (AC-1 through AC-3). Scoped status matches full status filtered by owner, including retained and collected history. The former owner sees none of the transferred members.
-- [ ] M3 (AC-4). A converged release publishes one application deployment event whose readiness digest covers the completed operations on its resources, including transferred IDs.
+- [x] M1 (AC-4). Closing a stopped update keeps the application revision when a transferred member took effect. A stopped ownership move always closes, with exactly one owner. The next plan uses absence evidence only for the exact owner and revision that earned it. 2027-01-01, `37ee4961`: 21 close tests pass. Before the change, 6 of the first 7 transferred-member cases failed.
+- [x] M2 (AC-1 through AC-3). Scoped status matches full status filtered by owner, including retained and collected history. The former owner sees none of the transferred members. 2027-01-01, `f463ceec`: 7 "scoped by owner" tests pass, and 3 of them fail when accepted resources are selected by prefix again.
+- [x] M3 (AC-4). A converged release publishes one application deployment event whose readiness digest covers the completed operations on its resources, including transferred IDs. 2027-01-01, `e31759ac`: the `Events` groups pass. Before the change, 3 transferred-member cases published no event.
+- [ ] Field confirmation (AC-1). Scoped and full status of `application:hanmoto-ui` agree on the Labs intranet. Not run: the active context was the default, and this plan forbids switching to one for the test.
 
 
 ## Surprises & Discoveries
@@ -58,6 +64,11 @@ and `deployments` produces no candidate. M3 therefore tests the actual feed.
 
 The close record has a second consumer. `loadUnstartedApplicationCreates` repeats the prefix
 test when a later plan needs proof that a create never started. M1 covers both ends.
+
+A close that kept a retired scope wrote a head nothing could read. The close left the scope's
+converged revision behind, and the head parser rejects one that is not accepted once no
+transaction is active: `converged scopes must also be accepted when no transaction is active`.
+Deciding a transfer as one unit makes this easy to reach, so M1 also drops that revision.
 
 
 ## Decision Log
@@ -82,6 +93,13 @@ what ADR 26 exists to prevent. Close refuses only when ownership evidence is mis
 
 
 ## Outcomes & Retrospective
+
+Close, scoped status and deployment events now find a resource's scope from recorded ownership,
+and no ID, stored format or contract changed. At `f463ceec` the fast gate is green and all 27
+mutation records the change touches still fail their tests. The intranet confirmation remains,
+and it needs a release that carries the fix. So do the three ID comparisons this plan left alone,
+of which the failed-change label is the one an operator can see. The close rules, including the
+converged revision of a scope kept retired, moved to ADR 26.
 
 
 ## Context and Orientation
