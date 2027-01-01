@@ -1,5 +1,8 @@
 # Bundle Update Log
 
+## 2027-01-01
+* **Addition**: Filed [IR-70](select-a-scopes-resources-by-owner-not-by-id-prefix.md) from mori://tan/tan-ng-labs. `inventory status --scope` selects resources by ID prefix, so hanmoto-ui, whose resources kept their `standalone:` IDs through an ownership transfer, reports no findings and Kotei cannot confirm its releases.
+
 ## 2026-12-27
 * **Update**: Audit: [IR-68](keep-failing-backup-receipts-from-starving-the-collector.md) stays in-progress. A Planning section records the cause ExecPlan 297 found and the later fixes in v0.35.2 and v0.36.0; AC-5's intranet proof is open.
 * **Update**: Audit: [IR-56](make-scheduled-database-backups-incremental.md) stays in-progress. Its Planning section now records EP-292's cost measurement, VM-loss drill and v0.33.0 rollout; AC-6's day of Labs figures is open.
