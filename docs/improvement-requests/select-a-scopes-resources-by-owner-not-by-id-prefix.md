@@ -6,7 +6,7 @@ generated:
   by: process:claude-code/claude-opus-5-6
   at: "2027-01-01T15:10:00Z"
 requestId: IR-70
-status: in-progress
+status: completed
 targetPlan: mori://shinzui/nagare/plans/301-use-recorded-ownership-for-scoped-status-transaction-close-and-deployment-events
 origin: mori://tan/tan-ng-labs/plans/47-auto-deploy-hanmoto-ui-to-labs-through-kotei
 reviews:
@@ -122,7 +122,7 @@ addresses transaction close and recovery first, followed by scoped status and de
 
 ## Evidence
 
-Implemented on 2027-01-01 in `37ee4961`, `e31759ac` and `f463ceec`. Not yet in a release.
+Implemented on 2027-01-01 in `37ee4961`, `e31759ac` and `f463ceec`. Released in v0.37.1, which the intranet runs.
 
 - **AC-1, AC-2.** The "scoped by owner" tests in `cli/nagarectl/test/InventoryStatusSpec.hs` compare each owner's
   scoped findings, health included, with the full status filtered by owner. They also record which resources are
@@ -130,8 +130,8 @@ Implemented on 2027-01-01 in `37ee4961`, `e31759ac` and `f463ceec`. Not yet in a
   that is no longer accepted is still refused as `unknown_scope`. On the intranet,
   the "Kotei release pipeline for hanmoto-ui" session ran the scoped status at 19:47 UTC on 2027-01-01 with v0.37.0
   and with a local development build of this fix. v0.37.0 returned no findings. The fixed build returned the three
-  resources, all converged, with the service and domain mapping ready and the release history's health unknown. It
-  remains to repeat this with the released binary.
+  resources, all converged, with the service and domain mapping ready and the release history's health unknown. With the
+  released v0.37.1, the scoped status and the full status list the same three findings.
 - **AC-3.** The same tests cover retained members, assessments and collected entries. Retained members and their DNS
   and CDN bindings are selected by `retainedOwner`, and collected entries by `tombstoneOwner`, so no collection lacks
   an owner.
