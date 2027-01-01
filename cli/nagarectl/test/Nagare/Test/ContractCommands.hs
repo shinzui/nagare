@@ -30,21 +30,21 @@ import Nagare.Contract.V1 (DeployPreview, ImagePublicationResult (..), Outcome (
 import Nagare.Dsl.Config (encodeStaticSite)
 import Nagare.Dsl.Prelude
 import Nagare.Dsl.Static.Types (StaticBuild (NoBuild), StaticSite, mkFilePathText)
-import Nagare.Inventory.Adapter (AdapterExecution (..), AdapterRegistry, mkAdapterRegistry)
+import Nagare.Inventory.Adapter (AdapterExecution (..), AdapterRegistry, ResourceObservation (ObservedPresent), mkAdapterRegistry, observationSet)
 import Nagare.Inventory.Adapters.Kubernetes (KubernetesAdapterOps (..), KubernetesMutation (..), KubernetesState (..), mkKubernetesAdapter, unstamped)
 import Nagare.Inventory.Command (applyInventoryWithFactory, convergeInventoryCandidateResult, loadTargetSnapshot, openInventoryForPlanning, openTargetStore, openedSnapshot, planInventoryCandidateLoaded, planInventoryCandidateWith)
 import Nagare.Inventory.Digest (contentDigest)
 import Nagare.Inventory.Execute (TransactionResult (..))
 import Nagare.Inventory.Kubernetes (bindKubernetesObject)
 import Nagare.Inventory.KubernetesReview (kubernetesSpecsFromReview)
-import Nagare.Inventory.Plan (InventoryHistory, ReviewBundle, ReviewDocument (..), ReviewInventory, loadReviewBundle, reviewBundleDocument)
+import Nagare.Inventory.Plan (InventoryHistory (historyAccepted), ReviewBundle, ReviewDocument (..), ReviewInventory, loadInventoryHistory, loadReviewBundle, reviewBundleDocument)
 import Nagare.Inventory.Publications (readPublications)
 import Nagare.Inventory.Site (compileStaticSiteScope, recordReviewedSiteInputs)
 import Nagare.Inventory.Status qualified as Status
 import Nagare.Inventory.Store (InventoryStore, ScopeRevision (..), StoreError (StoreAuthRequired), initializeStore, readHead)
 import Nagare.Inventory.Store.Counters (Counter (..), collectStoreCounters, countOf)
 import Nagare.Inventory.Store.GcloudAuth (gcloudLoginRequired)
-import Nagare.Resource.Inventory (CompositionCandidate, Declaration (..), Executor (KubernetesExecutor), ManagedResource, ResourceBundle (..), ScopeChange (ReplaceScope), ScopeDeclaration, composeInventory, mkScopeDeclaration, scopeConfigDigest, scopeOverrides, snapshotScopes, withScopeConfigDigest, withScopeOverrides)
+import Nagare.Resource.Inventory (CompositionCandidate, Declaration (..), Executor (KubernetesExecutor), ManagedResource, ResourceBundle (..), ScopeChange (ReplaceScope), ScopeDeclaration, composeInventory, composeSnapshot, mkScopeDeclaration, mkScopeSnapshot, scopeConfigDigest, scopeOverrides, snapshotScopes, withScopeConfigDigest, withScopeOverrides)
 import Nagare.Resource.Kubernetes (KubernetesInput (..))
 import Nagare.Resource.Policy (DataPolicy (Stateless), LifecyclePolicy (DeleteWhenUnreferenced), Sensitivity (Private))
 import Nagare.Resource.Types qualified as Resource
@@ -115,15 +115,19 @@ contractCommandTests =
         (_, result) <- convergeInventoryCandidateResult (fixturePlan fixture) (fixtureApply fixture) (fixtureTarget fixture) (fixtureCandidate fixture)
         store <- openTargetStore (fixtureTarget fixture)
         headValue <- readHead store >>= either (fail . show) (maybe (fail "no head") pure)
-        let other = ok (Resource.mkScopeId Resource.Application "other")
+        history <- loadInventoryHistory store >>= either (fail . show) pure
+        let inventory = ok (composeSnapshot (ok (mkScopeSnapshot fixtureBinding (Map.map (\(revision, scope) -> (revisionGeneration revision, scope)) (historyAccepted history)) Map.empty)))
+            selection = ok (Status.selectStatus history inventory Nothing (Just fixtureOwner))
+            observed = Status.selectedFindings selection Map.empty inventory (ok (observationSet [(member' ^. #identity, ObservedPresent (ok (Resource.mkPhysicalIdentity "uid"))) | member' <- selection ^. #managed])) (Map.singleton fixtureMember (Just True))
+            other = ok (Resource.mkScopeId Resource.Application "other")
             finding owner resource =
               Status.DriftFinding resource owner KubernetesExecutor (member ^. #address) Status.ConfigurationDrift Status.HealthReady Nothing Nothing (Just "changed")
-            drift = [finding fixtureOwner fixtureMember, finding other (Resource.mintResourceId other (ok (Resource.mkLogicalKey "config")) (ok (Resource.mkName "configmap")))]
+            drift = observed <> [finding other (Resource.mintResourceId other (ok (Resource.mkLogicalKey "config")) (ok (Resource.mkName "configmap")))]
             scoped = inventoryStatusReport fixtureBinding "2026-10-16T12:00:00Z" True headValue (Just fixtureOwner) drift
             everything = inventoryStatusReport fixtureBinding "2026-10-16T12:00:00Z" True headValue Nothing drift
         assertBool "fixture converged" (case result of Converged _ -> True; _ -> False)
-        (map (^. #scope) (scoped ^. #scopes), map (^. #scope) (scoped ^. #findings), length (everything ^. #findings))
-          @?= (["application:command-fixture"], ["application:command-fixture"], 2)
+        (map (^. #scope) (scoped ^. #scopes), map (\found -> (found ^. #scope, found ^. #resource)) (scoped ^. #findings), length (everything ^. #findings))
+          @?= (["application:command-fixture"], [("application:command-fixture", "standalone:service-command-fixture/config/configmap")], 2)
         validateToJSON scoped @?= []
     , testCase "a read refusal is a bare problem document with exit 2 (unknown scope, F107)" $ do
         let refuse spec detailText = do
@@ -270,8 +274,10 @@ fixtureActive = ActiveTarget (ok (mkContextName "contract-commands")) (initProfi
 fixtureOwner :: Resource.ScopeId
 fixtureOwner = ok (Resource.mkScopeId Resource.Application "command-fixture")
 
+-- | The application took this member over from the standalone service its ID
+-- names (IR-70).
 fixtureMember :: Resource.ResourceId
-fixtureMember = Resource.mintResourceId fixtureOwner (ok (Resource.mkLogicalKey "config")) (ok (Resource.mkName "configmap"))
+fixtureMember = Resource.mintResourceId (ok (Resource.mkScopeId Resource.Standalone "service-command-fixture")) (ok (Resource.mkLogicalKey "config")) (ok (Resource.mkName "configmap"))
 
 member :: ManagedResource
 native :: ByteString

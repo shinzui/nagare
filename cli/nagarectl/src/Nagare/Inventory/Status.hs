@@ -31,9 +31,16 @@ module Nagare.Inventory.Status
   , summarizeActiveTransaction
   , signedScheduledBackups
   , missingStatusObservers
+  , StatusSelection (..)
+  , selectStatus
+  , selectedFindings
+  , selectedRetainedFindings
+  , selectedAssessments
+  , unobservedScopes
   )
 where
 
+import Control.Monad (filterM)
 import Data.Aeson (ToJSON (..), object, (.=))
 import Data.ByteString (ByteString)
 import Data.Generics.Labels ()
@@ -55,6 +62,7 @@ import Nagare.Inventory.Journal
 import Nagare.Inventory.KubernetesReview (kubernetesSpecsFromReview, replacementMembers)
 import Nagare.Inventory.KubernetesSources (hasPackagedSource, loadKubernetesSources, renderedFromTemplate, validateSuppliedKubernetesMembers)
 import Nagare.Inventory.ObservationNative
+import Nagare.Inventory.Ownership (composedOwnership, resourceOwners)
 import Nagare.Inventory.Plan
 import Nagare.Inventory.Plan.Types (historyDeclarations)
 import Nagare.Inventory.Store
@@ -787,6 +795,79 @@ signedScheduledBackups universe selected =
       )
       universe
   ]
+
+-- | What one status run observes and reports, selected before anything is
+-- observed. An ID can be accepted, retained and collected at once, by
+-- different owners, so each history is selected on its own.
+data StatusSelection = StatusSelection
+  { declared :: ![Declaration]
+  , managed :: ![ManagedResource]
+  , retained :: !(Map ResourceId (Store.RetainedIncarnation, ManagedResource))
+  , collected :: !(Map ResourceId DeletionTombstone)
+  }
+  deriving stock (Eq, Show, Generic)
+
+-- | Select one resource, one accepted scope's resources, or everything. A
+-- scope's resources are those it owns: by the composed declarations for
+-- accepted ones, and by the recorded owner for retained and collected ones.
+-- Their IDs say only which scope created them (IR-70).
+selectStatus :: InventoryHistory -> ValidatedInventory -> Maybe ResourceId -> Maybe ScopeId -> Either Text StatusSelection
+selectStatus history inventory resource scope = do
+  ownership <- composedOwnership (inventoryScopes inventory)
+  let chosen declaration = (\owners -> named (declarationId declaration) && heldBy owners) <$> resourceOwners ownership (declarationId declaration)
+  declarations <- filterM chosen (inventoryDeclarations inventory)
+  pure
+    StatusSelection
+      { declared = declarations
+      , managed = [member | Managed member <- declarations]
+      , retained = Map.filterWithKey (\identity (incarnation, _) -> named identity && recordedBy (retainedOwner incarnation)) (historyRetained history)
+      , collected = Map.filterWithKey (\identity tombstone -> named identity && recordedBy (tombstoneOwner tombstone)) (headCollected (historyHead history))
+      }
+  where
+    named identity = maybe True (== identity) resource
+    heldBy owners = maybe True (`Set.member` owners) scope
+    recordedBy = heldBy . Set.singleton
+
+-- | The findings of the selected accepted resources, with the health read for
+-- each. Drift is classified over the whole inventory.
+selectedFindings :: StatusSelection -> Map ResourceId PhysicalIdentity -> ValidatedInventory -> ObservationSet -> Map ResourceId (Maybe Bool) -> [DriftFinding]
+selectedFindings selection incarnations inventory observations health =
+  [ finding {findingHealth = observedHealth health (findingResource finding) (findingHealth finding)}
+  | finding <- classifyDriftWith incarnations inventory observations
+  , Set.member (findingResource finding) identities
+  ]
+  where
+    identities = Set.fromList (map (^. #identity) (selection ^. #managed))
+
+selectedRetainedFindings :: StatusSelection -> InventoryHistory -> ObservationSet -> Map ResourceId (Maybe Bool) -> [RetainedFinding]
+selectedRetainedFindings selection history observations health =
+  [ finding {retainedHealth = observedHealth health (retainedResource finding) (retainedHealth finding)}
+  | finding <- retainedFindings history observations
+  , Map.member (retainedResource finding) (selection ^. #retained)
+  ]
+
+observedHealth :: Map ResourceId (Maybe Bool) -> ResourceId -> HealthCategory -> HealthCategory
+observedHealth health resource unread = case Map.lookup resource health of
+  Just (Just True) -> HealthReady
+  Just (Just False) -> HealthNotReady
+  _ -> unread
+
+-- | The assessments of the selected retained members. Their consumers come
+-- from the whole inventory: another scope's use still blocks a collection.
+selectedAssessments :: StatusSelection -> InventoryHistory -> ValidatedInventory -> ObservationSet -> [CollectionAssessment]
+selectedAssessments selection history inventory observations =
+  filter ((`Map.member` (selection ^. #retained)) . collectionResource) (assessCollections history inventory observations)
+
+-- | The scopes and executors whose reported members could not be observed. An
+-- observation is complete when there are none.
+unobservedScopes :: [DriftFinding] -> [RetainedFinding] -> [(ScopeId, Executor)]
+unobservedScopes findings retainedOnes =
+  Set.toAscList
+    ( Set.fromList
+        ( [(findingOwner finding, findingExecutor finding) | finding <- findings, findingCategory finding == UnknownObservation]
+            <> [(retainedScope finding, retainedExecutor finding) | finding <- retainedOnes, retainedObservation finding `elem` ["unknown", "unavailable"]]
+        )
+    )
 
 -- | Executors that @inventory status@ would leave unobserved. Every executor
 -- needs a read-only observer, or a context holding its members can never

@@ -82,7 +82,11 @@ not freely available for another scope to claim.
 ## Resource identity and dependencies
 
 Each resource has a stable **logical ID** derived from its minting scope,
-logical key, and role. Its **address** says where the provider object lives,
+logical key, and role. The minting scope is the one that created the resource.
+It is not always the owner: a reviewed transfer gives the resource to another
+scope and keeps the ID, so `application:shop` can own
+`standalone:service-shop/shop/service`. Read the owner from the `owner` field of
+`inventory status --json` or `inventory explain`, not from the ID. Its **address** says where the provider object lives,
 such as a Kubernetes kind, namespace, and name. Its **physical identity** names
 one actual incarnation, such as a Kubernetes UID.
 
@@ -181,6 +185,9 @@ transaction, executor claim, open release transition, and accepted and converged
 scope revisions. It reads only the store head and observes no provider, so it is
 the quick check that no transaction is open before a change. `status` reports accepted and converged
 revisions, live findings, retained members, and collection assessments.
+`status --scope SCOPE` observes and reports only what that accepted scope owns,
+whatever scope the IDs name. Retained members and collected entries are selected
+by the owner recorded when they left the inventory.
 `explain` narrows observation to one resource and exposes its owner,
 dependencies, consumers, and lifecycle information. Copy `RESOURCE_ID` from
 inventory output rather than substituting a provider name.
@@ -224,7 +231,8 @@ transaction.
 If resume cannot make progress, `inventory close` can end a stopped transaction
 after classifying its operations from proof. A changed scope with no effects
 returns to the review's base revision; a scope with landed effects keeps its
-desired revision so those resources remain owned. Close does not mutate
+desired revision so those resources remain owned. Scopes that a stopped transfer
+moved a resource between are kept or returned together. Close does not mutate
 providers, claim convergence, or bind new incarnations. Unknown effects and
 active data fences or migrations require their own recovery steps. The
 [runbook](../runbooks/inventory-operations.md#close-a-stopped-transaction)

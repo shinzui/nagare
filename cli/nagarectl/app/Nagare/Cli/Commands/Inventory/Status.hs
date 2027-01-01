@@ -145,12 +145,10 @@ runInventoryStatus mctx requested json gcOutput scopeArg = do
       )
   inventory <- either (dieT . T.pack . show) pure (ResourceInventory.composeSnapshot snapshot)
   selected <- traverse (either dieT pure . Resource.mkResourceId . T.pack) requested
+  selection <- either dieT pure (InventoryStatus.selectStatus history inventory selected selectedScope)
   let allManaged = [resource | ResourceInventory.Managed resource <- ResourceInventory.inventoryDeclarations inventory]
       byId = Map.fromList [(resource ^. #identity, resource) | resource <- allManaged]
-      wanted resource =
-        maybe True (== resource) selected
-          && maybe True (\scope -> (Resource.scopeIdText scope <> "/") `T.isPrefixOf` Resource.resourceIdText resource) selectedScope
-      retainedMembers = Map.filterWithKey (\resource _ -> wanted resource) (InventoryPlan.historyRetained history)
+      retainedMembers = selection ^. #retained
   forM_ selected $ \resource ->
     unless
       ( Map.member resource byId
@@ -159,9 +157,10 @@ runInventoryStatus mctx requested json gcOutput scopeArg = do
       )
       (dieT "resource is absent from accepted and historical inventory")
   let binding = ResourceInventory.inventoryBinding inventory
-      declarations = filter (wanted . ResourceInventory.declarationId) (ResourceInventory.inventoryDeclarations inventory)
+      declarations = selection ^. #declared
       scopes = Map.elems (ResourceInventory.inventoryScopes inventory)
-      managed = filter (\resource -> wanted (resource ^. #identity)) allManaged
+      managed = selection ^. #managed
+      managedIds = Set.fromList (map (^. #identity) managed)
   native <- InventoryObservation.loadObservationNative store managed >>= either dieT pure
   retainedNative <-
     InventoryObservation.loadObservationNative store (map snd (Map.elems retainedMembers))
@@ -216,9 +215,9 @@ runInventoryStatus mctx requested json gcOutput scopeArg = do
       )
   allDns <- either dieT pure (dnsSpecsFromDeclarations (ResourceInventory.inventoryDeclarations inventory))
   allCloudflare <- either dieT pure (cloudflareBindingsFromDeclarations (ResourceInventory.inventoryDeclarations inventory))
-  let retainedCdn = Map.filterWithKey (\resource _ -> wanted resource) (retainedCdnResources history)
-      dnsSpecs = Map.union (Map.filterWithKey (\resource _ -> wanted resource) allDns) (historicalDnsBindings retainedCdn)
-      cloudflareSpecs = Map.union (Map.filterWithKey (\resource _ -> wanted resource) allCloudflare) (historicalCloudflareBindings retainedCdn)
+  let retainedCdn = Map.restrictKeys (retainedCdnResources history) (Map.keysSet retainedMembers)
+      dnsSpecs = Map.union (Map.restrictKeys allDns managedIds) (historicalDnsBindings retainedCdn)
+      cloudflareSpecs = Map.union (Map.restrictKeys allCloudflare managedIds) (historicalCloudflareBindings retainedCdn)
   hostInputs <-
     if null (ids ResourceInventory.HostExecutor)
       then pure Nothing
@@ -485,59 +484,12 @@ runInventoryStatus mctx requested json gcOutput scopeArg = do
           (error . T.unpack)
           (\value -> value)
           (InventoryAdapter.observationSet (retainedKubeFacts <> retainedHelmFacts <> retainedBrokerFacts <> retainedCdnFacts))
-      healthById = Map.fromList (healthPairs <> helmHealthPairs)
-      findings =
-        [ finding
-            { InventoryStatus.findingHealth = case Map.lookup (InventoryStatus.findingResource finding) healthById of
-                Just (Just True) -> InventoryStatus.HealthReady
-                Just (Just False) -> InventoryStatus.HealthNotReady
-                _ -> InventoryStatus.findingHealth finding
-            }
-        | finding <- InventoryStatus.classifyDriftWith incarnations inventory observations
-        , wanted (InventoryStatus.findingResource finding)
-        ]
-      retainedHealthById = Map.fromList (retainedHealthPairs <> retainedHelmHealthPairs)
-      retainedFindings =
-        [ finding
-            { InventoryStatus.retainedHealth = case Map.lookup (InventoryStatus.retainedResource finding) retainedHealthById of
-                Just (Just True) -> InventoryStatus.HealthReady
-                Just (Just False) -> InventoryStatus.HealthNotReady
-                _ -> InventoryStatus.retainedHealth finding
-            }
-        | finding <- InventoryStatus.retainedFindings history retainedObservations
-        , wanted (InventoryStatus.retainedResource finding)
-        ]
-      collectionAssessments =
-        filter
-          (wanted . InventoryStatus.collectionResource)
-          (InventoryStatus.assessCollections history inventory retainedObservations)
-      collectedEntries = filter (wanted . fst) (Map.toAscList (InventoryStore.headCollected (InventoryPlan.historyHead history)))
-      unavailable =
-        Set.toAscList
-          ( Set.fromList
-              ( [ InventoryStatus.findingExecutor finding
-                | finding <- findings
-                , InventoryStatus.findingCategory finding == InventoryStatus.UnknownObservation
-                ]
-                  <> [ InventoryStatus.retainedExecutor finding
-                     | finding <- retainedFindings
-                     , InventoryStatus.retainedObservation finding `elem` ["unknown", "unavailable"]
-                     ]
-              )
-          )
-      missingScopes =
-        Set.toAscList
-          ( Set.fromList
-              ( [ (InventoryStatus.findingOwner finding, InventoryStatus.findingExecutor finding)
-                | finding <- findings
-                , InventoryStatus.findingCategory finding == InventoryStatus.UnknownObservation
-                ]
-                  <> [ (InventoryStatus.retainedScope finding, InventoryStatus.retainedExecutor finding)
-                     | finding <- retainedFindings
-                     , InventoryStatus.retainedObservation finding `elem` ["unknown", "unavailable"]
-                     ]
-              )
-          )
+      findings = InventoryStatus.selectedFindings selection incarnations inventory observations (Map.fromList (healthPairs <> helmHealthPairs))
+      retainedFindings = InventoryStatus.selectedRetainedFindings selection history retainedObservations (Map.fromList (retainedHealthPairs <> retainedHelmHealthPairs))
+      collectionAssessments = InventoryStatus.selectedAssessments selection history inventory retainedObservations
+      collectedEntries = Map.toAscList (selection ^. #collected)
+      missingScopes = InventoryStatus.unobservedScopes findings retainedFindings
+      unavailable = Set.toAscList (Set.fromList (map snd missingScopes))
       providers =
         [ Aeson.object
             [ "executor" Aeson..= InventoryAdapter.adapterExecutor adapter
