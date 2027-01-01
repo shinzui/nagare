@@ -7,6 +7,7 @@ generated:
   at: "2027-01-01T15:10:00Z"
 requestId: IR-70
 status: proposed
+targetPlan: mori://shinzui/nagare/plans/301-use-recorded-ownership-for-scoped-status-transaction-close-and-deployment-events
 origin: mori://tan/tan-ng-labs/plans/47-auto-deploy-hanmoto-ui-to-labs-through-kotei
 reviews:
   - kind: model
@@ -113,6 +114,11 @@ One shared helper that answers "which resources does this scope own" would serve
 stop the comparison from returning.
 
 Changing the resource IDs of transferred applications is not requested. They identify live objects and their history.
+
+## Planning
+
+[ExecPlan 301](../plans/301-use-recorded-ownership-for-scoped-status-transaction-close-and-deployment-events.md)
+addresses transaction close and recovery first, followed by scoped status and deployment events.
 
 ## Until then
 

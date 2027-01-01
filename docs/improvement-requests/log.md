@@ -1,6 +1,9 @@
 # Bundle Update Log
 
 ## 2027-01-01
+
+* **Update**: Linked [IR-70](select-a-scopes-resources-by-owner-not-by-id-prefix.md) to ExecPlan 301 for transaction close, scoped status and deployment events.
+
 * **Addition**: Filed [IR-70](select-a-scopes-resources-by-owner-not-by-id-prefix.md) from mori://tan/tan-ng-labs. `inventory status --scope` selects resources by ID prefix, so hanmoto-ui, whose resources kept their `standalone:` IDs through an ownership transfer, reports no findings and Kotei cannot confirm its releases.
 
 ## 2026-12-27
