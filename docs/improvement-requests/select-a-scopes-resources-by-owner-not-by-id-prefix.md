@@ -127,7 +127,11 @@ Implemented on 2027-01-01 in `37ee4961`, `e31759ac` and `f463ceec`. Not yet in a
 - **AC-1, AC-2.** The "scoped by owner" tests in `cli/nagarectl/test/InventoryStatusSpec.hs` compare each owner's
   scoped findings, health included, with the full status filtered by owner. They also record which resources are
   observed. The contract test in `cli/nagarectl/test/Nagare/Test/ContractCommands.hs` covers the document. A scope
-  that is no longer accepted is still refused as `unknown_scope`. The intranet check in AC-1 has not been run.
+  that is no longer accepted is still refused as `unknown_scope`. On the intranet,
+  the "Kotei release pipeline for hanmoto-ui" session ran the scoped status at 19:47 UTC on 2027-01-01 with v0.37.0
+  and with a local development build of this fix. v0.37.0 returned no findings. The fixed build returned the three
+  resources, all converged, with the service and domain mapping ready and the release history's health unknown. It
+  remains to repeat this with the released binary.
 - **AC-3.** The same tests cover retained members, assessments and collected entries. Retained members and their DNS
   and CDN bindings are selected by `retainedOwner`, and collected entries by `tombstoneOwner`, so no collection lacks
   an owner.
